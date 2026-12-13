@@ -25,6 +25,6 @@ bool VerifyShrincsPoP(const std::vector<unsigned char>& pk, const std::vector<un
 bool PQSuiteAvailable(unsigned char suite);
 
 // Full regtest profile, including the comparison suite. Run after ECC initialization.
-bool CheckP2MRBackends();
+bool CheckP2MRBackends(bool legacy = false);
 
 #endif // DOGECOIN_SCRIPT_PQVERIFY_H

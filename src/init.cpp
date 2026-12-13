@@ -1237,8 +1237,8 @@ bool AppInitSanityChecks()
     globalVerifyHandle.reset(new ECCVerifyHandle());
     if ((Params().GetConsensus(0).P2MRHeight != std::numeric_limits<int>::max() ||
          Params().GetConsensus(0).HasLegacyP2MR()) &&
-        !CheckP2MRBackends())
-        return InitError("P2MR regtest requires K, S, F and H known answers and liboqs 0.12.0.");
+        !CheckP2MRBackends(Params().GetConsensus(0).HasLegacyP2MR()))
+        return InitError("P2MR regtest requires all profile known answers (including P-521 for legacy) and liboqs 0.12.0.");
 
     // Sanity check
     if (!InitSanityCheck())
@@ -1258,10 +1258,10 @@ static bool CheckPQProfile(const CChainParams& chain)
     const auto file = dir / "pq-profile";
     const bool legacy = rules.HasLegacyP2MR();
     const std::string expected = rules.LegacyP2MRStart ?
-        strprintf("regtest:%s:legacy-p2-coinbase-v1:KFS:18:legacy-v1:%d:%d:%d:%d:%d", chain.GenesisBlock().GetHash().GetHex(),
+        strprintf("regtest:%s:legacy-p521-coinbase-v2:KPFS:18+19:legacy-v1+v2:%d:%d:%d:%d:%d", chain.GenesisBlock().GetHash().GetHex(),
                   rules.LegacyP2MRStart, rules.LegacyP2MRExpiry,
                   Consensus::LEGACY_PQ_WINDOW, Consensus::LEGACY_PQ_THRESHOLD, Consensus::LEGACY_PQ_DELAY) : legacy ?
-        strprintf("regtest:%s:legacy-p0:KFS:18:legacy-v1:%d", chain.GenesisBlock().GetHash().GetHex(), rules.LegacyP2MRHeight) :
+        strprintf("regtest:%s:legacy-p521-fixed:KPFS:18+19:legacy-v1+v2:%d", chain.GenesisBlock().GetHash().GetHex(), rules.LegacyP2MRHeight) :
         strprintf("regtest:%s:v0-dummy-only:P1:KFSH:spend-v1:pop-v1:%d:%d",
         chain.GenesisBlock().GetHash().GetHex(), rules.SegwitHeight, rules.P2MRHeight);
     if (boost::filesystem::exists(file)) {

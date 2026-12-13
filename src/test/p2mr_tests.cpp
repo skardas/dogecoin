@@ -173,9 +173,14 @@ BOOST_AUTO_TEST_CASE(legacy_coinbase_signal)
     CMutableTransaction tx;
     tx.vin.resize(1);
     tx.vin[0].prevout.SetNull();
-    const auto bytes = ParseHex("6a09446f676550512f7631");
+    const auto bytes = ParseHex("6a09446f676550512f7632");
     const CScript marker(bytes.begin(), bytes.end());
     BOOST_CHECK(marker == LegacyP2MRVoteScript());
+    auto prior = marker;
+    prior.back() = '1';
+    tx.vout.emplace_back(0, prior);
+    BOOST_CHECK(!HasLegacyP2MRVote(CTransaction(tx)));
+    tx.vout.clear();
     tx.vout.emplace_back(1, marker);
     BOOST_CHECK(!HasLegacyP2MRVote(CTransaction(tx)));
     tx.vout[0].nValue = 0;
@@ -233,6 +238,67 @@ BOOST_AUTO_TEST_CASE(legacy_positive_signature_cache)
     BOOST_REQUIRE(mempool.CheckP2MRSignature(key.suite, key.pk, otherSig, other));
     BOOST_CHECK_EQUAL(block.calls, 1);
     BOOST_CHECK_EQUAL(mempool.calls, 7); // A non-storing miss never populates the cache.
+}
+
+#ifdef ENABLE_LIBOQS
+BOOST_AUTO_TEST_CASE(legacy_p521_strict)
+{
+    const auto pk = ParseHex(KAT_P_PK);
+    const auto sig = ParseHex(KAT_P_SIG);
+    const unsigned char P = P2MR_SUITE_P521;
+    BOOST_REQUIRE(PQVerifySignature(P, pk, sig, uint256()));
+    BOOST_CHECK(!PQVerifySignature(P, pk, sig, uint256S("01")));
+    BOOST_CHECK(!PQVerifySignature(P, pk, ParseHex(KAT_P_HIGH_S), uint256()));
+    for (size_t offset : {0U, 66U}) {
+        for (unsigned char value : {0, 255}) {
+            auto invalid = sig;
+            std::fill_n(invalid.begin() + offset, 66, value);
+            BOOST_CHECK(!PQVerifySignature(P, pk, invalid, uint256()));
+        }
+    }
+    for (unsigned char prefix : {0, 4, 6, 7}) {
+        auto invalid = pk;
+        invalid[0] = prefix;
+        BOOST_CHECK(!PQVerifySignature(P, invalid, sig, uint256()));
+    }
+    auto overflow = pk;
+    overflow[1] |= 2;
+    BOOST_CHECK(!PQVerifySignature(P, overflow, sig, uint256()));
+    BOOST_CHECK(!PQVerifySignature(P, pk, bytes_t(sig.begin(), sig.end() - 1), uint256()));
+}
+#endif
+
+BOOST_AUTO_TEST_CASE(legacy_extended_envelope)
+{
+    CScript old;
+    old << bytes_t(32, 1) << OP_NOP10 << OP_DROP;
+    for (int i = 0; i < 9; ++i) old << OP_2DROP;
+    CScript extended(old);
+    old << OP_1;
+    extended << OP_DROP << OP_1;
+    BOOST_REQUIRE(old.IsLegacyP2MR());
+    BOOST_CHECK(!old.IsExtendedLegacyP2MR());
+    BOOST_REQUIRE(extended.IsExtendedLegacyP2MR());
+    extended[44] = OP_NOP;
+    BOOST_CHECK(!extended.IsLegacyP2MR());
+
+    bytes_t p = {0, P2MR_CONTROL_BYTE, 1, P2MR_SUITE_P521};
+    p.resize(36 + 67 + 132);
+    CScript ss;
+    ss << p;
+    for (int i = 0; i < 17; ++i) ss << OP_0;
+    CScriptWitness stack;
+    ScriptError err;
+    int64_t cost;
+    BOOST_CHECK(!DecodeLegacyP2MR(ss, stack, &err)); // v1 never accepts P
+    BOOST_CHECK(!DecodeLegacyP2MR(ss, stack, &err, true)); // missing padding
+    ss << OP_0;
+    BOOST_REQUIRE(DecodeLegacyP2MR(ss, stack, &err, true));
+    BOOST_REQUIRE(GetP2MRInputCost(stack, cost, &err, true));
+    BOOST_CHECK_EQUAL(cost, 500);
+    BOOST_CHECK(!GetP2MRInputCost(stack, cost, &err)); // witness v2 unchanged
+    ss << OP_0;
+    BOOST_CHECK(!DecodeLegacyP2MR(ss, stack, &err, true));
 }
 
 BOOST_AUTO_TEST_CASE(legacy_canonical_envelope)
@@ -339,6 +405,7 @@ BOOST_AUTO_TEST_CASE(p2mr_backend_profile)
 {
 #ifdef ENABLE_LIBOQS
     BOOST_CHECK(CheckP2MRBackends());
+    BOOST_CHECK(CheckP2MRBackends(true));
 #else
     BOOST_CHECK(!CheckP2MRBackends());
 #endif
@@ -621,6 +688,7 @@ BOOST_AUTO_TEST_CASE(p2mr_profile_benchmark)
         }
     };
     run("K", 0, {k});
+    run("P", 0, {{P2MR_SUITE_P521, ParseHex(KAT_P_PK), ParseHex(KAT_P_SIG)}});
     run("F", 0, {f});
     run("H", 0, {h});
     for (const char* hex : SHRINCS_SIGS) {

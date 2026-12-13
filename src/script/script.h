@@ -622,10 +622,15 @@ public:
     bool IsPayToScriptHash() const;
     bool IsPayToWitnessScriptHash() const;
     // Private legacy template. OP_NOP10 retains its old meaning everywhere else.
+    // The extended template drops one extra stack item. The spent output,
+    // never a byte supplied by the spender, selects the envelope.
+    bool IsExtendedLegacyP2MR() const { return size() == 46 && IsLegacyP2MR(); }
+
     bool IsLegacyP2MR() const
     {
-        if (size() != 45 || (*this)[0] != 32 || (*this)[33] != OP_NOP10 ||
-            (*this)[34] != OP_DROP || (*this)[44] != OP_1) return false;
+        if (size() != 45 && !(size() == 46 && (*this)[44] == OP_DROP)) return false;
+        if ((*this)[0] != 32 || (*this)[33] != OP_NOP10 ||
+            (*this)[34] != OP_DROP || back() != OP_1) return false;
         for (size_t i = 35; i < 44; ++i)
             if ((*this)[i] != OP_2DROP) return false;
         return true;

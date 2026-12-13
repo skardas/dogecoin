@@ -1,13 +1,36 @@
 # DogePQ P2MR regtest prototype — tests and measurements
 
-## Legacy P2 signaling on pq-legacy-p2mr
+## Optional P-521 on fresh legacy regtest chains
+
+The 45-byte output retains the original 18 pushes and K/F/S rules. An
+extended 46-byte output inserts one extra OP_DROP before the final OP_1.
+Only that exact template accepts 19 pushes, up to four distinct suites
+and P (private ID 0x52). The two extra hash tags are DogePQ/LegacyLeaf/v2
+and DogePQ/LegacySpend/v2. Do not mix v1 and v2 roots or signatures.
+The witness profile is unchanged. Use fresh data directories and upgraded
+validators. Old nodes do not enforce the new template. Never fund it on a
+public network.
+
+P verifies low-S ECDSA on secp521r1 over SHA-512 of the 32-byte signer
+message using the test image's OpenSSL library. Use compressed SEC1 keys
+(67 bytes) and two big-endian scalars (66 bytes each). P costs 500
+provisional units. The maximum KPFS leaf costs 1,425 and occupies 9,641
+scriptSig bytes with stateless S at depth eight. P is classical, not PQ.
+
+The Python harness signs the new policies. KP, PF, PS and PFS require
+every listed key. For OR, commit separate leaves before funding. The test
+spends each side of P OR K, P OR F, P OR S and P OR (F AND S).
+Any classical-only path removes the PQ requirement. No production wallet,
+mainnet deployment or witness activation is included.
+
+## Legacy signaling on pq-legacy-p2mr
 
 Use a fresh regtest directory per deployment. Start both validators with
 `-legacyp2mrdeployment=40:80` and add `-signallegacyp2mr=1` only to voting
 miners. Never combine this option with fixed heights. Start and exclusive
 expiry must span 1–100 complete periods of 20 blocks. A voting miner
 adds a zero-value Dogecoin coinbase output with exact script
-`6a09446f676550512f7631` during voting. Base version stays 4. Multiple matching
+`6a09446f676550512f7632` during voting. Old v1 votes do not count. Base version stays 4. Multiple matching
 outputs count once. Use a fresh directory when switching from the old
 version-bit profile. Pools constructing their own coinbase can read
 `legacyp2mrvotescript` and `legacyp2mrvoting` from `getblocktemplate`.
@@ -26,7 +49,7 @@ both AuxPoW RPCs, expiry, alternate histories, restart and reindex.
 Set P2MR_LEGACY_SIGNALING=sustained to exercise 57 votes within the old
 observer's 100-block warning window. Both runs inspect its debug log.
 
-## Legacy P1 on pq-legacy-p2mr
+## Historical P1 baseline (18 pushes)
 
 Run `qa/rpc-tests/p2mr-legacy.py` with the prototype as DOGECOIND and an unmodified v1.14.9 binary as DOGECOIND_LEGACY. The Docker runner includes it. Use fresh regtest data and `-legacyp2mrheight=90` alone. The two witness height options conflict with this mode. No public activation or opcode assignment exists.
 

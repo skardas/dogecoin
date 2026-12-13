@@ -506,7 +506,7 @@ unsigned int GetP2SHSigOpCount(const CTransaction& tx, const CCoinsViewCache& in
 const CScript& LegacyP2MRVoteScript()
 {
     static const CScript script = CScript() << OP_RETURN <<
-        std::vector<unsigned char>{'D', 'o', 'g', 'e', 'P', 'Q', '/', 'v', '1'};
+        std::vector<unsigned char>{'D', 'o', 'g', 'e', 'P', 'Q', '/', 'v', '2'};
     return script;
 }
 
@@ -610,12 +610,13 @@ static bool CheckP2MRCost(const CTransaction& tx, const CCoinsViewCache& inputs,
         CScriptWitness normalized;
         int64_t units;
         ScriptError err;
+        const bool extended = legacy && script.IsExtendedLegacyP2MR();
         if (legacy) {
             if (!script.IsLegacyP2MR()) continue;
-            if (!DecodeLegacyP2MR(in.scriptSig, normalized, &err))
+            if (!DecodeLegacyP2MR(in.scriptSig, normalized, &err, extended))
                 return state.Invalid(false, REJECT_INVALID, ScriptErrorString(err));
         } else if (script.size() != 34 || script[0] != OP_2 || script[1] != 32) continue;
-        if (!GetP2MRInputCost(legacy ? normalized : in.scriptWitness, units, &err))
+        if (!GetP2MRInputCost(legacy ? normalized : in.scriptWitness, units, &err, extended))
             return state.Invalid(false, REJECT_INVALID, ScriptErrorString(err));
         if (!AddP2MRCost(cost, units, MAX_P2MR_TX_COST))
             return state.Invalid(false, REJECT_INVALID, "bad-txns-p2mr-cost");

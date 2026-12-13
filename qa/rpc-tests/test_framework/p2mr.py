@@ -9,6 +9,7 @@ functional tests to build and sign real regtest transactions.
 
 Suites (private test fixtures, never mainnet identifiers):
   K = 0x50  ECDSA secp256k1, 64-byte compact r||s, low-S, signs SpendMsg  (python3-cryptography)
+  P = 0x52  ECDSA secp521r1 (extended legacy only, see p2mr_legacy.py)
   F = 0x53  Falcon-padded-1024                        (liboqs via ctypes)
   S = 0x54  SHRINCS 0.2.0 (test-only reference signer)
   H = 0x55  SPHINCS+-SHA2-128s-simple: regtest stand-in for a hash-based suite
@@ -23,7 +24,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, utils
 
 SUITE_K, SUITE_F, SUITE_S, SUITE_H = 0x50, 0x53, 0x54, 0x55
-SUITE_NAMES = {SUITE_K: "K", SUITE_F: "F", SUITE_S: "S", SUITE_H: "H"}
+SUITE_NAMES = {SUITE_K: "K", 0x52: "P", SUITE_F: "F", SUITE_S: "S", SUITE_H: "H"}
 LEAF_VERSION = 0xd0
 CONTROL_BYTE = 0xd1
 SPEND_CONTEXT = b"dogecoin/p2mr/v1"
