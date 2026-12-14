@@ -399,7 +399,7 @@ BOOST_AUTO_TEST_CASE(legacy_v2_envelope)
     ss << OP_0;
     BOOST_REQUIRE(DecodeLegacyP2MR(ss, stack, &err));
     BOOST_REQUIRE(GetP2MRInputCost(stack, cost, &err, true));
-    BOOST_CHECK_EQUAL(cost, 500);
+    BOOST_CHECK_EQUAL(cost, 2650);
     BOOST_CHECK(!GetP2MRInputCost(stack, cost, &err)); // witness v2 unchanged
     BOOST_CHECK_EQUAL(err, SCRIPT_ERR_P2MR_SUITE);
     BOOST_CHECK_EQUAL(cost, 0);
@@ -464,7 +464,7 @@ BOOST_AUTO_TEST_CASE(legacy_canonical_envelope)
     BOOST_REQUIRE_EQUAL(pack(max).size(), 9641);
     BOOST_REQUIRE(DecodeLegacyP2MR(pack(max), stack, &err));
     BOOST_REQUIRE(GetP2MRInputCost(stack, cost, &err, true));
-    BOOST_CHECK_EQUAL(cost, 1425);
+    BOOST_CHECK_EQUAL(cost, 3575);
     max.push_back(0);
     BOOST_CHECK(!DecodeLegacyP2MR(pack(max), stack, &err));
     BOOST_CHECK_EQUAL(err, SCRIPT_ERR_SCRIPT_SIZE);

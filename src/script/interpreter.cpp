@@ -1218,7 +1218,8 @@ bool P2MRSuiteSizes(unsigned char suite, const bytes_t& sig, size_t& pkLen, size
 {
     switch (suite) {
     case P2MR_SUITE_SECP256K1: units = 50; pkLen = 33; sigLen = 64;  return true;
-    case P2MR_SUITE_P521: units = 500; pkLen = 67; sigLen = 132; return true;
+    // P: 53 x K, matching measured OpenSSL P-521 verification time against libsecp256k1.
+    case P2MR_SUITE_P521: units = P2MR_P521_UNITS; pkLen = 67; sigLen = 132; return true;
     case P2MR_SUITE_FALCON: units = 125; pkLen = 1793; sigLen = 1280; return true;
     case P2MR_SUITE_SLHDSA: units = 550; pkLen = 32; sigLen = 7856; return true;
     case P2MR_SUITE_SHRINCS:
@@ -1354,7 +1355,7 @@ bool GetP2MRInputCost(const CScriptWitness& witness, int64_t& cost, ScriptError*
         const std::vector<unsigned char>& pk = stack[2 * i];
         const std::vector<unsigned char>& sig = stack[2 * i + 1];
         if (pk.size() != pkLen || sig.size() != sigLen) return set_error(serror, SCRIPT_ERR_P2MR_SUITE);
-        if (!AddP2MRCost(cost, units, MAX_P2MR_INPUT_COST))
+        if (!AddP2MRCost(cost, units, legacyV2 ? MAX_LEGACY_P2MR_INPUT_COST : MAX_P2MR_INPUT_COST))
             return set_error(serror, SCRIPT_ERR_P2MR_SUITE);
     }
     return set_success(serror);

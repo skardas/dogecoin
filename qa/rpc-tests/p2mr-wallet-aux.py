@@ -208,14 +208,14 @@ class WalletPresets(BitcoinTestFramework):
         mixed.check_policy(preview, "input_warning")
         assert preview["leaf_requires_pq"] and not preview["destination_requires_pq"]
         assert "warning" in preview
-        mixed.sweep(n, points[2], 0, "p2mr:" + ps.script.hex(), 1250, "stateless", destination_pq=True)
+        mixed.sweep(n, points[2], 0, "p2mr:" + ps.script.hex(), 3400, "stateless", destination_pq=True)
         address = n.getnewaddress()
-        for tree, point, cost, size in [(ks, points[0], 800, 6121), (ps, points[1], 1250, 6223)]:
+        for tree, point, cost, size in [(ks, points[0], 800, 6121), (ps, points[1], 3400, 6223)]:
             txid = tree.sweep(n, point, 0, address, cost, "stateless")
             assert_equal(len(bytes.fromhex(n.getrawtransaction(txid))), size)
         n.generate(1)
         assert_equal(n.getrawmempool(), [])
-        print("KS 6121 bytes / 800 units, PS 6223 bytes / 1250 units, classical bypass warnings passed")
+        print("KS 6121 bytes / 800 units, PS 6223 bytes / 3400 units, classical bypass warnings passed")
 
 
 class WalletUpgrade(BitcoinTestFramework):
@@ -466,7 +466,7 @@ class WalletPool(BitcoinTestFramework):
         fresh = jobs()
         print("Funding and cache checks passed")
         spends = {}
-        costs = [250, 550, 625, 200, 1425] if self.stateful else [175, 550, 625, 750, 1425]
+        costs = [250, 2700, 2775, 200, 3575] if self.stateful else [175, 2700, 2775, 750, 3575]
         modes = ["stateful" if self.stateful else "none", "none", "none",
                  "stateful" if self.stateful else "stateless", "stateless"]
         cases = list(zip(trees, points, [0, 0, 1, 2, 0], costs))
@@ -503,7 +503,7 @@ class WalletPool(BitcoinTestFramework):
         for j in ready:
             info = j["legacyp2mr"]
             assert_equal({t["txid"]: t["cost"] for t in info["spends"]}, spends)
-            assert_equal((info["cost"], info["txcostlimit"], info["blockcostlimit"]), (3050 if self.stateful else 3525, 20000, 200000))
+            assert_equal((info["cost"], info["txcostlimit"], info["blockcostlimit"]), (9500 if self.stateful else 9975, 20000, 200000))
         job = ready[1]
         if os.getenv("P2MR_POOL_CHURN") == "1":
             # Rotate one more payout than the FIFO holds. Check the exact
@@ -613,7 +613,7 @@ class WalletPool(BitcoinTestFramework):
         if self.stateful:
             assert_equal(s.position(), s.LIMIT)
             assert not recovered.spendlegacyp2mr(rollover, 0, 0, targets[0], 1)["shrincs_stateful_allowed"]
-            print("P5: KS and S stateful, recovered KPFS stateless, 3050 units")
+            print("P5: KS and S stateful, recovered KPFS stateless, 9500 units")
         print("Verified backup, five wallet spends, AuxPoW, late join and reorg recovery")
         print(json.dumps(check))
 
