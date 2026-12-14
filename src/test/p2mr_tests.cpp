@@ -811,6 +811,7 @@ BOOST_AUTO_TEST_CASE(p2mr_profile_benchmark)
         run("S", depth, {s});
         if (depth == 1 || depth == 0 || depth == 255) {
             run("KS", depth, {k,s});
+            run("PS", depth, {p,s});
             run("KFS", depth, {k,f,s});
             run("KPFS", depth, {k,p,f,s});
         }

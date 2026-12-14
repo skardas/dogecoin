@@ -42,9 +42,21 @@ class ColdPolicy:
         self.root, self.paths = merkle_root([leaf.hash for leaf in self.leaves])
         self.script = output(self.root, version == 2)
 
+    def check_policy(self, result, warning="warning"):
+        suites = [[k.suite for k in leaf.signers] for leaf in self.leaves]
+        bypass = [i for i, row in enumerate(suites) if not set(row).intersection((0x53, 0x54))]
+        preset = "KS" if suites == [[0x50, 0x54]] else "PS" if suites == [[0x52, 0x54]] else "custom"
+        assert_equal(result["wallet_preset"], preset)
+        assert_equal(result["classical_only_leaves"], bypass)
+        assert_equal(result["requires_pq"], not bypass)
+        assert_equal(warning in result, bool(bypass))
+        if bypass:
+            assert "classical-only" in result[warning]
+
     def register(self, n):
         args = [self.version, self.keys]
         preview = n.legacyp2mrpolicy(*args)
+        self.check_policy(preview)
         assert_equal(preview["scriptPubKey"], self.script.hex())
         assert not preview["registered"]
         ordered = hashlib.sha256(b"".join(leaf.hash for leaf in self.leaves)).digest()
@@ -83,13 +95,14 @@ class ColdPolicy:
                                   self.version, swapped, swapped_proofs)
         self.proofs = proofs
         saved = n.legacyp2mrpolicy(*args, proofs)
+        self.check_policy(saved)
         assert_equal(n.legacyp2mrpolicy(*args, proofs), saved)
         if len(self.leaves) == 3:
             assert_raises_jsonrpc(-8, "different leaf order", n.legacyp2mrpolicy, self.version, swapped)
         assert saved["registered"]
         return saved
 
-    def sweep(self, n, outpoint, chosen, destination, cost, mode, strict=None):
+    def sweep(self, n, outpoint, chosen, destination, cost, mode, strict=None, destination_pq=False):
         args = outpoint + [chosen, destination, 1]
         request = n.spendlegacyp2mr(*args)
         assert not request["complete"]
@@ -101,11 +114,8 @@ class ColdPolicy:
         assert_equal(tx.vin[0].prevout.hash, int(outpoint[0], 16))
         assert_equal(tx.vin[0].prevout.n, outpoint[1])
         assert_equal(tx.vout[0].nValue, 9 * COIN)
-        protected = destination.startswith("p2mr:")
-        expected_output = destination[5:] if protected else n.validateaddress(destination)["scriptPubKey"]
+        expected_output = destination[5:] if destination.startswith("p2mr:") else n.validateaddress(destination)["scriptPubKey"]
         assert_equal(tx.vout[0].scriptPubKey.hex(), expected_output)
-        assert_equal(request["destination_requires_pq"], protected)
-        assert_equal("warning" in request, not protected)
         leaf = self.leaves[chosen]
         assert_equal(request["leaf_index"], chosen)
         assert_equal(request["leaf_hash"], leaf.hash.hex())
@@ -143,6 +153,11 @@ class ColdPolicy:
                               n.spendlegacyp2mr, *args, short)
         result = n.spendlegacyp2mr(*args, signatures)
         assert result["complete"]
+        for response in (request, result):
+            self.check_policy(response, "input_warning")
+            assert_equal(response["destination_requires_pq"], destination_pq)
+            assert_equal("warning" in response, not destination_pq)
+            assert_equal(response["leaf_requires_pq"], request["leaf_requires_pq"])
         assert_equal((result["p2mrcost"], result["shrincs_mode"]), (cost, mode))
         payload = bytes([len(path)]) + stack[-1] + stack[-2] + b"".join(stack[:-2])
         tx.vin[0].scriptSig = envelope(payload, self.version == 2)
@@ -150,6 +165,56 @@ class ColdPolicy:
         txid = n.sendrawtransaction(result["hex"])
         assert_raises_jsonrpc(-8, "Unavailable", n.spendlegacyp2mr, *args)
         return txid
+
+
+class WalletPresets(BitcoinTestFramework):
+    """Compare real KS and PS spends and exercise both sides of a rollover."""
+
+    def __init__(self):
+        super().__init__()
+        self.num_nodes = 1
+        self.setup_clean_chain = True
+
+    def setup_network(self):
+        self.nodes = [start_node(0, self.options.tmpdir, ["-legacyp2mrheight=90", "-acceptnonstdtxn=0"])]
+
+    def run_test(self):
+        n = self.nodes[0]
+        n.generate(90)
+        genesis = bytes.fromhex(n.getblockhash(0))[::-1]
+        k, p, s = K1Key(), P521Key(), ShrincsKey()
+        ks = ColdPolicy(genesis, 1, [[k, s]])
+        ps = ColdPolicy(genesis, 2, [[p, s]])
+        mixed = ColdPolicy(genesis, 2, [[p, s], [p]])
+        for version, rows in [(1, [[s], [k]]), (2, [[p], [s]]), (2, [[k], [p, s], [k, p]]),
+                              (2, [[k, s]]), (2, [[k, s], [p, s]])]:
+            tree = ColdPolicy(genesis, version, rows)
+            tree.check_policy(n.legacyp2mrpolicy(version, tree.keys))
+        assert_raises_jsonrpc(-8, "Invalid suite", n.legacyp2mrpolicy, 1, ps.keys)
+        points = []
+        for tree in (ks, ps, mixed):
+            tree.register(n)
+            fund = n.fundlegacyp2mr(tree.script.hex(), 10)
+            tree.check_policy(fund)
+            points.append([n.sendrawtransaction(fund["hex"]), fund["vout"]])
+        saved = {item["scriptPubKey"]: item for item in n.listlegacyp2mr()}
+        for tree in (ks, ps, mixed):
+            tree.check_policy(saved[tree.script.hex()])
+        n.generate(1)
+        assert n.gettxout(*points[2])["p2mrenforced"]
+        # The same input can select PS while the destination also permits P alone.
+        preview = n.spendlegacyp2mr(*points[2], 0, "p2mr:" + mixed.script.hex(), 1)
+        mixed.check_policy(preview, "input_warning")
+        assert preview["leaf_requires_pq"] and not preview["destination_requires_pq"]
+        assert "warning" in preview
+        mixed.sweep(n, points[2], 0, "p2mr:" + ps.script.hex(), 1250, "stateless", destination_pq=True)
+        address = n.getnewaddress()
+        for tree, point, cost, size in [(ks, points[0], 800, 6120), (ps, points[1], 1250, 6223)]:
+            txid = tree.sweep(n, point, 0, address, cost, "stateless")
+            assert_equal(len(bytes.fromhex(n.getrawtransaction(txid))), size)
+        n.generate(1)
+        assert_equal(n.getrawmempool(), [])
+        print("KS 6120 bytes / 800 units, PS 6223 bytes / 1250 units, classical bypass warnings passed")
 
 
 class WalletUpgrade(BitcoinTestFramework):
@@ -237,7 +302,7 @@ class WalletUpgrade(BitcoinTestFramework):
         assert_equal(change["scriptPubKey"]["type"], "pubkeyhash")
         assert "p2mrenforced" not in change
         assert_equal(wallet.getbalance(), fund["change_amount"])
-        spend = policy.sweep(wallet, point, 0, "p2mr:" + policy.script.hex(), 800, "stateless")
+        spend = policy.sweep(wallet, point, 0, "p2mr:" + policy.script.hex(), 800, "stateless", destination_pq=True)
         wallet.generate(1)
         sync_blocks(self.nodes)
         assert wallet.gettxout(spend, 0)["p2mrenforced"]
@@ -415,7 +480,8 @@ class WalletPool(BitcoinTestFramework):
                 recovered_tree = ColdPolicy(genesis, 2, [[k, p, f, restored]])
                 assert_equal(recovered_tree.script, tree.script)
                 tree = recovered_tree
-            txid = tree.sweep(n, pt, leaf, destination, cost, modes[i], peer if self.stateful else None)
+            txid = tree.sweep(n, pt, leaf, destination, cost, modes[i], peer if self.stateful else None,
+                              destination_pq=(i == 4))
             spends[txid] = cost
             if i == 0:
                 first_spend = txid
@@ -551,4 +617,7 @@ class WalletPool(BitcoinTestFramework):
 
 
 if __name__ == "__main__":
-    (WalletUpgrade if os.getenv("P2MR_WALLET_UPGRADE") == "1" else WalletPool)().main()
+    if os.getenv("P2MR_WALLET_PRESETS") == "1":
+        WalletPresets().main()
+    else:
+        (WalletUpgrade if os.getenv("P2MR_WALLET_UPGRADE") == "1" else WalletPool)().main()

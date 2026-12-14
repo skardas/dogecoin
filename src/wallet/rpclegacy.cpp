@@ -70,6 +70,13 @@ struct Leaf {
     std::vector<Signer> keys;
     uint256 hash;
     std::vector<uint256> path;
+
+    bool RequiresPQ() const
+    {
+        return std::any_of(keys.begin(), keys.end(), [](const Signer& signer) {
+            return signer.suite == P2MR_SUITE_SHRINCS || signer.suite == P2MR_SUITE_FALCON;
+        });
+    }
 };
 
 struct Policy {
@@ -78,7 +85,7 @@ struct Policy {
     uint256 root;
     uint256 orderedLeaves;
     CScript script;
-    bool requiresPQ = true;
+    UniValue classicalOnlyLeaves{UniValue::VARR};
     UniValue descriptors{UniValue::VARR};
 
     uint256 Build(size_t lo, size_t hi)
@@ -102,7 +109,6 @@ struct Policy {
             UniValue encoded(UniValue::VARR);
             leaf.body.push_back(row.size());
             unsigned char previous = 0;
-            bool pq = false;
             for (const auto& item : row.getValues()) {
                 const auto bytes = ReadHex(item, 1794);
                 Require(!bytes.empty(), "Missing suite");
@@ -115,7 +121,6 @@ struct Policy {
                 const bool s = suite == P2MR_SUITE_SHRINCS;
                 Require((k && bytes.size() == 34) || (p && bytes.size() == 68) ||
                         (f && bytes.size() == 1794) || (s && bytes.size() == 49), "Invalid suite or key size");
-                pq |= f || s;
                 Bytes key(bytes.begin() + 1, bytes.end());
                 const auto commitment = P2MRKeyCommitment(suite, key);
                 leaf.keys.push_back({suite, key, commitment});
@@ -123,7 +128,7 @@ struct Policy {
                 leaf.body.insert(leaf.body.end(), commitment.begin(), commitment.end());
                 encoded.push_back(HexStr(bytes));
             }
-            requiresPQ &= pq;
+            if (!leaf.RequiresPQ()) classicalOnlyLeaves.push_back(int(leaves.size()));
             leaf.hash = LegacyP2MRLeafHash(P2MRLeafHash(leaf.body), extended);
             Require(seen.insert(leaf.hash).second, "Repeated leaf");
             leaves.push_back(leaf);
@@ -155,14 +160,34 @@ struct Policy {
         return challenge;
     }
 
+    bool RequiresPQ() const { return classicalOnlyLeaves.size() == 0; }
+
+    // A preset describes the complete policy, never just the selected leaf.
+    std::string WalletPreset() const
+    {
+        const auto& keys = leaves.front().keys;
+        if (leaves.size() == 1 && keys.size() == 2 && keys[1].suite == P2MR_SUITE_SHRINCS) {
+            if (keys[0].suite == P2MR_SUITE_SECP256K1) return "KS";
+            if (keys[0].suite == P2MR_SUITE_P521) return "PS";
+        }
+        return "custom";
+    }
+
+    void DescribePolicy(UniValue& result, const char* warningField) const
+    {
+        result.pushKV("wallet_preset", WalletPreset());
+        result.pushKV("requires_pq", RequiresPQ());
+        result.pushKV("classical_only_leaves", classicalOnlyLeaves);
+        if (!RequiresPQ()) result.pushKV(warningField, "A classical-only path can bypass PQ signatures");
+    }
+
     UniValue Describe() const
     {
         UniValue result(UniValue::VOBJ);
         result.pushKV("scriptPubKey", HexStr(script));
         result.pushKV("version", extended ? 2 : 1);
         result.pushKV("leaves", descriptors);
-        result.pushKV("requires_pq", requiresPQ);
-        if (!requiresPQ) result.pushKV("warning", "A classical-only path can bypass PQ signatures");
+        DescribePolicy(result, "warning");
         return result;
     }
 };
@@ -184,6 +209,9 @@ UniValue LegacyPolicy(const JSONRPCRequest& request)
     if (request.fHelp || request.params.size() < 2 || request.params.size() > 3)
         throw std::runtime_error("legacyp2mrpolicy version leaves ( proofs )\n"
             "Legacy regtest. Each leaf is an array of hex suite||pubkey, sorted K/P/F/S.\n"
+            "Suggested KS: [[50||K,54||S]]. Optional PS (v2 only): [[52||P,54||S]].\n"
+            "wallet_preset identifies an exact single-leaf KS or PS policy, otherwise custom.\n"
+            "requires_pq is true only if classical_only_leaves (zero-based indices) is empty.\n"
             "Preview the script and per-key challenges. Supply matching nested signature arrays\n"
             "to register for watch-only monitoring. Back up the wallet and external keys separately.\n"
             "No automatic rescan. Use rescan after importing an existing policy.");
@@ -310,6 +338,8 @@ UniValue SpendLegacy(const JSONRPCRequest& request)
             "Sweep one confirmed input to an address or p2mr:<registered script hex>. Leaf index is zero-based.\n"
             "Supply a flat array of detached signatures in suite order to verify and finalize. Does not broadcast.\n"
             "Stateful SHRINCS requires -legacyp2mrstateful=1 and an external durable signer.\n"
+            "Check requires_pq and input_warning for the entire input tree, even if leaf_requires_pq is true.\n"
+            "Check destination_requires_pq and warning separately for the output.\n"
             "Preview returns shrincs_stateful_allowed. Finalization reports shrincs_mode and p2mrcost.");
     RequireProfile();
     LOCK2(cs_main, pwalletMain->cs_wallet);
@@ -336,7 +366,7 @@ UniValue SpendLegacy(const JSONRPCRequest& request)
     if (destination.compare(0, 5, "p2mr:") == 0) {
         const auto raw = ReadHex(UniValue(destination.substr(5)), 46);
         output = CScript(raw.begin(), raw.end());
-        destinationPQ = LoadPolicy(output).requiresPQ;
+        destinationPQ = LoadPolicy(output).RequiresPQ();
         Require(AllowP2MRFunding(output), "Inactive legacy P2MR funding");
     } else {
         const CBitcoinAddress address(destination);
@@ -363,12 +393,10 @@ UniValue SpendLegacy(const JSONRPCRequest& request)
     result.pushKV("input", ValueFromAmount(prev.nValue));
     result.pushKV("amount", ValueFromAmount(tx.vout[0].nValue));
     result.pushKV("fee", ValueFromAmount(fee));
-    result.pushKV("requires_pq", policy.requiresPQ);
+    policy.DescribePolicy(result, "input_warning");
     result.pushKV("leaf_index", chosen);
     result.pushKV("leaf_hash", HexStr(leaf.hash));
-    result.pushKV("leaf_requires_pq", std::any_of(leaf.keys.begin(), leaf.keys.end(), [](const Signer& signer) {
-        return signer.suite == P2MR_SUITE_SHRINCS || signer.suite == P2MR_SUITE_FALCON;
-    }));
+    result.pushKV("leaf_requires_pq", leaf.RequiresPQ());
     // Wallet acceptance only. Never derive signing state from chain or wallet data.
     const bool allowStateful = GetBoolArg("-legacyp2mrstateful", false);
     result.pushKV("shrincs_stateful_allowed", allowStateful);
