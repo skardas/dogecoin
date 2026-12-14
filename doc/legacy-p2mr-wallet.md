@@ -6,7 +6,7 @@ Use fresh directories, disposable keys and the liboqs-enabled build. Never fund 
 
 The four wallet RPCs require the legacy regtest profile. Use either `-legacyp2mrheight=90` or `-legacyp2mrdeployment=60:80`. For the voting fixture add `-signallegacyp2mr=1` to the miner. Enable `-txindex` on the node collecting historical evidence. Keep RPC access private.
 
-1. Generate independent keys on an external signer. Keep a separate backup of the secret keys and ordered policy. Construct 1–16 leaves. Each is an AND of distinct suites ordered by ID. Leaves are alternatives. Encode each key as the hex of the suite byte followed by the public key. Version 1 accepts K (50), F (53) and S (54). Version 2 adds P (52). These IDs are hex. S signing in this wallet uses **stateless SHRINCS only**. A classical-only branch bypasses PQ protection for the whole tree.
+1. Generate independent keys on an external signer. Keep a separate backup of the secret keys and ordered policy. Construct 1–16 leaves. Each is an AND of distinct suites ordered by ID. Leaves are alternatives. Encode each key as the hex of the suite byte followed by the public key. Version 1 accepts K (50), F (53) and S (54). Version 2 adds P (52). These IDs are hex. Registration always requires stateless SHRINCS. Spending defaults to stateless SHRINCS. A classical-only branch bypasses PQ protection for the whole tree.
 2. Call `legacyp2mrpolicy version leaves`. Check the full script, tree, network and every challenge on the signer. Split each interval of n leaves after the first ceil(n/2), recursively. Sort the two hashes at each branch. Preserve the original leaf order for indices and backups. Sign the raw 32-byte challenge using the suite's message rules. Compute O as SHA256 of the ordered concatenation of all versioned 32-byte leaf hashes. Check registration_version = 2 and ordered_leaves_hash = O. For each signer the challenge is SHA256 of ASCII DogePQ/WalletRegistration/v2 concatenated with the genesis hash in wire order, raw output script, O, versioned leaf hash and key commitment. There are no length prefixes. Swapping siblings can preserve the output script but changes O and every challenge. Obtain fresh proofs for pending v1 requests. Existing wallet records need no conversion.
 3. Call `legacyp2mrpolicy version leaves proofs` using the same nested array shape. The node checks all proofs and writes the public tree and watch record together. An identical registration is idempotent. A different leaf order for a registered script is rejected. Registration neither proves control of an existing coin nor changes consensus. `listlegacyp2mr` reveals hidden branches. Treat all policy responses and backups as confidential. Back up wallet.dat with `backupwallet` after registration. Restore offline into a separate datadir with the same profile and use `-rescan` on an unpruned node. A key dump alone omits these records. A wallet backup alone cannot sign.
 4. Check `active` and `requires_pq`. Use `fundlegacyp2mr scriptPubKey amount` with an unlocked funding wallet. Inspect the signed hex, recipient, fee and change before calling `sendrawtransaction`. Construction does not reserve the inputs. Wait for confirmation and verify `gettxout` reports `p2mrenforced=true`. Watch balances appear in `listunspent` with `spendable=false`. An ordinary P2PKH funding transaction exposes the public key.
@@ -14,6 +14,41 @@ The four wallet RPCs require the legacy regtest profile. Use either `-legacyp2mr
 6. Parse the unsigned transaction and verify the prevout, amount, fee, destination, tree, version, genesis, sequence and locktime on the signer. Recompute the signing messages. Never sign an RPC digest blindly. Repeat the same call with a final flat JSON array of detached signatures in leaf order. Verify the returned transaction independently before broadcasting. The node checks the envelope, signatures and minimum relay fee. Mempool admission and chain status can still change. Recheck coverage after every reorg.
 
 The executable example in [p2mr-wallet-aux.py](../qa/rpc-tests/p2mr-wallet-aux.py) builds and signs with independent Python encoders. Its disposable keys and test signer are unsuitable for custody.
+
+## P4 external SHRINCS signer
+
+Use only isolated regtest and disposable keys. The wallet accepts an externally
+generated stateful S spend if started with `-legacyp2mrstateful=1` alongside
+either legacy activation option. Omit it to keep the P3 wallet default.
+This setting never changes the profile marker, network rules, fees or voting.
+The detached signature's actual size and mode still determine its costs.
+
+Preview `spendlegacyp2mr` before asking the signer to reserve an index.
+Check `shrincs_stateful_allowed` and independently verify the transaction and
+signing messages. Finalization returns `shrincs_mode` (none, stateful or
+stateless) and the whole input's `p2mrcost`. A second validator with default
+wallet settings can relay and validate both signature modes.
+
+The [test signer](../qa/rpc-tests/test_framework/legacy_signer.py) creates a
+fresh 48-byte random seed and a private local SQLite journal for one unbalanced
+depth-eight key. Keep the seed, expected public key and ordered descriptor
+separate from the live journal. The node receives neither seed nor counter.
+Each key has one counter shared across all policies, outputs and wallets.
+Only a new random key starts at zero. The journal stores the public key,
+counter and a keyed integrity check. It uses BEGIN IMMEDIATE, rollback
+journaling and synchronous=EXTRA. An update must commit before signing.
+A crash, lost signature, replacement or failed send never frees an index.
+Nine reservations exhaust the stateful path. Further signatures are stateless.
+An explicit retirement burns all remaining indices.
+
+Resume only against the known current database. Missing, corrupt, mismatched
+or unwritable state aborts reservation. The explicit recovery API regenerates
+the key from the backup, checks the public key and signs statelessly without
+opening a journal. Restoring wallet.dat cannot restore the counter.
+A copied or rolled-back valid database can pass the integrity check. Never
+resume it. Disable old signing instances and use stateless recovery when
+freshness is uncertain. This fixture has no hardware monotonic counter,
+distributed lock, constant-time signer or physical power-loss certification.
 
 ## Pool behavior and verification
 
@@ -27,6 +62,9 @@ Run in the isolated environment built by [run.sh](../contrib/pq-docker/run.sh), 
 cd /src/qa/rpc-tests
 python3 -Bu p2mr-wallet-aux.py --srcdir=/src/src
 P2MR_LEGACY_SIGNALING=1 python3 -Bu p2mr-wallet-aux.py --srcdir=/src/src
+python3 -Bu p2mr-journal.py
+P2MR_STATEFUL=1 python3 -Bu p2mr-wallet-aux.py --srcdir=/src/src
+P2MR_STATEFUL=1 P2MR_LEGACY_SIGNALING=1 python3 -Bu p2mr-wallet-aux.py --srcdir=/src/src
 python3 pq_pool_evidence.py --legacy-p2mr "$FULL_DATADIR" "$LEGACY_DATADIR" "$AUX_HASH" "$TXID"
 ```
 
@@ -59,8 +97,8 @@ Linux x86-64, liboqs 0.12.0, isolated regtest, upstream v1.14.9 observer. Result
 | Unit binary | 273 cases passed, including independent hash constants, both envelope truncation loops and the 1,650-byte relay boundary | No independent implementation audit |
 | Strict relay and block connection | 31 spends under each activation mode, depth-eight KPFS at 9,641 scriptSig bytes, 1,425 units | CPU charges remain provisional across architectures |
 | Work limits | 20,000 and 200,000 accepted, 20,050 and 200,050 rejected, overflow mined next | Peak verification latency under sustained load |
-| Wallet | Five confirmed spends in each profile, including a registered rollover, restoration from a pre-funding backup, disconnect to 88 and reconsideration to 91 | External signer durability, wallet database fault handling and hardware recovery |
-| AuxPoW | Heights 60, 90 and 91 mined locally per profile. Jobs at 91 contained 3,525 units. All five peers compared the same serialized blocks at 89–91 | No operator or production parent-chain evidence |
+| Wallet | Five confirmed spends in each profile, including a registered rollover, restoration from a pre-funding backup, disconnect to 88 and reconsideration to 91 | Power-cut durability, wallet database fault handling and hardware recovery |
+| AuxPoW | Heights 60, 90 and 91 mined locally per profile. Default jobs at 91 contained 3,525 units. P4 jobs used 3,050 units for stateful KS, KP, PF, stateful S and recovered stateless KPFS. All five peers compared the same serialized blocks at 89–91 | No operator or production parent-chain evidence |
 | Existing paths | Ordinary getauxblock, createauxblock, wallet backup, sustained voting and witness boundary regressions passed | No public-network rollout or negotiation test |
 
 For a targeted coverage run, start with a fresh, completed liboqs build. Instrument the two objects in the disposable build only. Run the suites above, including `p2mr-legacy.py` in both modes, sustained voting, the legacy budget test and the existing regressions. Stop all test nodes before running gcov.

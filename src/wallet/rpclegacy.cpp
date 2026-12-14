@@ -12,6 +12,8 @@
 #include "rpc/server.h"
 #include "script/pqverify.h"
 #include "script/sigcache.h"
+#include "script/shrincs.h"
+#include "util.h"
 #include "txmempool.h"
 #include "utilstrencodings.h"
 #include "validation.h"
@@ -49,12 +51,14 @@ struct Signer {
     uint256 commitment;
 };
 
-Bytes ReadSignature(const UniValue& value, unsigned char suite)
+Bytes ReadSignature(const UniValue& value, unsigned char suite, bool allowStateful = false)
 {
     const auto sig = ReadHex(value, 5777);
-    if (suite == P2MR_SUITE_SHRINCS)
-        Require(sig.size() == 5777 && sig.front() == 255, "Only stateless SHRINCS is supported by this wallet");
-    else
+    if (suite == P2MR_SUITE_SHRINCS) {
+        if (!allowStateful)
+            Require(sig.size() == 5777 && sig.front() == 255, "Only stateless SHRINCS is allowed for this request");
+        Require(!sig.empty() && sig.size() == ShrincsSignatureSize(sig.front()), "Invalid SHRINCS signature length");
+    } else
         Require((suite == P2MR_SUITE_SECP256K1 && sig.size() == 64) ||
                 (suite == P2MR_SUITE_P521 && sig.size() == 132) ||
                 (suite == P2MR_SUITE_FALCON && sig.size() == 1280), "Wrong detached signature length");
@@ -296,7 +300,9 @@ UniValue SpendLegacy(const JSONRPCRequest& request)
     if (request.fHelp || request.params.size() < 5 || request.params.size() > 6)
         throw std::runtime_error("spendlegacyp2mr txid vout leaf address fee ( signatures )\n"
             "Sweep one confirmed input to an address or p2mr:<registered script hex>. Leaf index is zero-based.\n"
-            "Supply a flat array of detached signatures in suite order to verify and finalize. Does not broadcast.");
+            "Supply a flat array of detached signatures in suite order to verify and finalize. Does not broadcast.\n"
+            "Stateful SHRINCS requires -legacyp2mrstateful=1 and an external durable signer.\n"
+            "Preview returns shrincs_stateful_allowed. Finalization reports shrincs_mode and p2mrcost.");
     RequireProfile();
     LOCK2(cs_main, pwalletMain->cs_wallet);
     const uint256 txid = ParseHashV(request.params[0], "txid");
@@ -355,6 +361,10 @@ UniValue SpendLegacy(const JSONRPCRequest& request)
     result.pushKV("leaf_requires_pq", std::any_of(leaf.keys.begin(), leaf.keys.end(), [](const Signer& signer) {
         return signer.suite == P2MR_SUITE_SHRINCS || signer.suite == P2MR_SUITE_FALCON;
     }));
+    // Wallet acceptance only. Never derive signing state from chain or wallet data.
+    const bool allowStateful = GetBoolArg("-legacyp2mrstateful", false);
+    result.pushKV("shrincs_stateful_allowed", allowStateful);
+    const char* mode = "none";
     const bool finalize = request.params.size() == 6;
     if (finalize) Require(request.params[5].isArray() && request.params[5].size() == leaf.keys.size(), "Wrong signature count");
     Bytes payload{static_cast<unsigned char>(leaf.path.size()), P2MR_CONTROL_BYTE};
@@ -365,7 +375,9 @@ UniValue SpendLegacy(const JSONRPCRequest& request)
         const auto msg = P2MRSignMessage(key.suite, key.commitment, digest);
         messages.push_back(HexStr(msg));
         if (!finalize) continue;
-        const auto sig = ReadSignature(request.params[5][i], key.suite);
+        const auto sig = ReadSignature(request.params[5][i], key.suite, allowStateful);
+        if (key.suite == P2MR_SUITE_SHRINCS)
+            mode = sig.front() == 255 ? "stateless" : "stateful";
         payload.insert(payload.end(), key.key.begin(), key.key.end());
         payload.insert(payload.end(), sig.begin(), sig.end());
     }
@@ -378,6 +390,12 @@ UniValue SpendLegacy(const JSONRPCRequest& request)
         ScriptError err;
         Require(VerifyScript(tx.vin[0].scriptSig, prev.scriptPubKey, &empty, SCRIPT_VERIFY_LEGACY_P2MR, verifier, &err),
                 "Invalid legacy authorization");
+        CScriptWitness normalized;
+        int64_t cost = 0;
+        Require(DecodeLegacyP2MR(tx.vin[0].scriptSig, normalized, &err, policy.extended) &&
+                GetP2MRInputCost(normalized, cost, &err, policy.extended), "Invalid legacy spend cost");
+        result.pushKV("p2mrcost", cost);
+        result.pushKV("shrincs_mode", std::string(mode));
         Require(fee >= GetDogecoinMinRelayFee(signedTx, signedTx.GetTotalSize(), false), "Fee below relay minimum");
     }
     result.pushKV("complete", finalize);

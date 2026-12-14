@@ -444,6 +444,7 @@ std::string HelpMessage(HelpMessageMode mode)
         strUsage += HelpMessageOpt("-bip9params=deployment:start:end", "Use given start/end times for specified BIP9 deployment (regtest-only)");
         strUsage += HelpMessageOpt("-segwitheight=<n>", "PQ prototype: enforce native witness from height n (regtest-only)");
         strUsage += HelpMessageOpt("-legacyp2mrdeployment=<start>:<expiry>", "Regtest-only legacy P2MR voting in complete 20-block periods (exclusive expiry)");
+        strUsage += HelpMessageOpt("-legacyp2mrstateful=<0|1>", "Allow detached stateful SHRINCS spends on legacy regtest (default 0, external signer must durably reserve each index)");
         strUsage += HelpMessageOpt("-signallegacyp2mr=<0|1>", "Vote in legacy P2MR regtest templates during voting (default 0)");
         strUsage += HelpMessageOpt("-legacyp2mrheight=<n>", "Enable legacy P2MR on a fresh regtest chain without witness (exclusive)");
         strUsage += HelpMessageOpt("-p2mrheight=<n>", "PQ prototype: enforce P2MR witness v2 rules from height n (regtest-only, requires -segwitheight)");
@@ -1125,6 +1126,10 @@ bool AppInitParameterInteraction()
         fEnableReplacement = (std::find(vstrReplacementModes.begin(), vstrReplacementModes.end(), "fee") != vstrReplacementModes.end());
     }
 
+    if (IsArgSet("-legacyp2mrstateful") &&
+        ((!IsArgSet("-legacyp2mrdeployment") && !IsArgSet("-legacyp2mrheight")) ||
+         (GetArg("-legacyp2mrstateful", "") != "0" && GetArg("-legacyp2mrstateful", "") != "1")))
+        return InitError("-legacyp2mrstateful requires a legacy regtest profile and explicit 0 or 1.");
     if (IsArgSet("-signallegacyp2mr") && (!IsArgSet("-legacyp2mrdeployment") ||
             (GetArg("-signallegacyp2mr", "") != "0" && GetArg("-signallegacyp2mr", "") != "1")))
         return InitError("-signallegacyp2mr requires a deployment and an explicit 0 or 1.");
