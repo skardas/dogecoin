@@ -801,7 +801,8 @@ BOOST_AUTO_TEST_CASE(p2mr_profile_benchmark)
         }
     };
     run("K", 0, {k});
-    run("P", 0, {{P2MR_SUITE_P521, ParseHex(KAT_P_PK), ParseHex(KAT_P_SIG)}});
+    const Sample p{P2MR_SUITE_P521, ParseHex(KAT_P_PK), ParseHex(KAT_P_SIG)};
+    run("P", 0, {p});
     run("F", 0, {f});
     run("H", 0, {h});
     for (const char* hex : SHRINCS_SIGS) {
@@ -811,6 +812,7 @@ BOOST_AUTO_TEST_CASE(p2mr_profile_benchmark)
         if (depth == 1 || depth == 0 || depth == 255) {
             run("KS", depth, {k,s});
             run("KFS", depth, {k,f,s});
+            run("KPFS", depth, {k,p,f,s});
         }
     }
 }

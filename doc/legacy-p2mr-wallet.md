@@ -123,6 +123,38 @@ The QA verifier repeats ECDSA verification using affine Python arithmetic and pu
 
 Each wallet run checks 11 registration signatures and 11 spend signatures. It rejects changed messages and compares native script rejection of 11 same-length mutations. The startup suite also checks secp256k1 high-S and Falcon padding before opening a legacy chain. The full native unit binary passed 275 cases. The separate SHRINCS differential run matched 17 valid and 187 invalid vectors with ASan and UBSan enabled for the driver and verifier. These are local results. Independent review and sustained operator testing remain open.
 
+## Release checks after the wallet upgrade review
+
+Run in the isolated Linux test image after building both nodes. Keep the two
+node paths set as above. Use disposable keys only.
+
+```sh
+cd /src
+src/test/test_dogecoin --run_test=wallet_tests/legacy_policy_atomic_retry
+src/test/test_dogecoin --run_test=p2mr_tests/p2mr_profile_benchmark
+cd qa/rpc-tests
+P2MR_WALLET_UPGRADE=1 P2MR_ENCRYPTED_BACKUP=1 python3 -Bu p2mr-wallet-aux.py --srcdir=/src/src
+P2MR_POOL_CHURN=1 python3 -Bu p2mr-wallet-aux.py --srcdir=/src/src
+P2MR_POOL_CHURN=1 P2MR_LEGACY_SIGNALING=1 P2MR_STATEFUL=1 python3 -Bu p2mr-wallet-aux.py --srcdir=/src/src
+P2MR_LEGACY_SIGNALING=sustained python3 -Bu p2mr-legacy.py --srcdir=/src/src
+```
+
+The database test uses an in-memory Berkeley DB environment. It injects
+a conflicting record, checks transaction rollback and repairs a missing
+watch record only for the same descriptor. Disk and power failures still
+need separate tests. The encrypted upgrade checks wrong passphrase, unlock
+and relock. Wallet encryption protects the ordinary keys. The external
+signer's secrets need their own protection.
+
+The optional churn test rotates 65 payouts through a 64-job cache with
+five pending spends. It checks eviction, cache hits and unchanged costs
+over 1,040 sequential requests before submitting fresh work. Compare RPC
+percentiles only under the same conditions. For the verifier, keep all
+PQBENCH rows and record CPU, architecture, compiler, build flags and
+library versions. KPFS times four sequential checks. Zero S depth means
+the stateless vector for rows containing S. These measurements cannot
+establish public fee or validation limits.
+
 ## Review of Core PRs #1 and #2
 
 The review covers the changes from 11a9b61 to 97678e6 and the fixes on

@@ -17,7 +17,7 @@ from test_framework.p2mr import (FalconKey, K1Key, ShrincsKey, Leaf, T, key_comm
 from test_framework.p2mr_legacy import P521Key, envelope, output
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (assert_equal, assert_raises, assert_raises_jsonrpc, connect_nodes, start_node,
-                                 stop_node, sync_blocks, rpc_port, initialize_datadir)
+                                 stop_node, sync_blocks, rpc_port, initialize_datadir, bitcoind_processes)
 from pq_pool_evidence import observe_legacy, confirm_litecoin
 
 
@@ -177,6 +177,16 @@ class WalletUpgrade(BitcoinTestFramework):
         payer.generate(1)
         sync_blocks(self.nodes)
         assert_equal(owner.getbalance(), 20)
+        encrypted = os.getenv("P2MR_ENCRYPTED_BACKUP") == "1"
+        if encrypted:
+            # v1.14.9 stops after encryption. Back up the reopened, locked wallet.
+            owner.encryptwallet("disposable regtest passphrase")
+            assert_equal(bitcoind_processes[1].wait(timeout=60), 0)
+            self.nodes.pop()
+            del bitcoind_processes[1]
+            owner = start_node(1, self.old_dir, binary=os.environ["DOGECOIND_LEGACY"])
+            self.nodes.append(owner)
+            assert_equal(owner.getwalletinfo()["unlocked_until"], 0)
         owner.backupwallet("old.dat")
         stop_node(self.nodes.pop(), 1)
         fresh = Path(self.options.tmpdir) / "node1" / "regtest"
@@ -197,7 +207,18 @@ class WalletUpgrade(BitcoinTestFramework):
         payer.generate(18)
         sync_blocks(self.nodes)
         assert_equal(wallet.getblockcount(), 89)
+        if encrypted:
+            assert_raises_jsonrpc(-13, "walletpassphrase", wallet.fundlegacyp2mr, policy.script.hex(), 10)
+            assert_raises_jsonrpc(-14, "incorrect", wallet.walletpassphrase, "wrong", 10)
+            assert_equal(wallet.getwalletinfo()["unlocked_until"], 0)
+            wallet.walletpassphrase("disposable regtest passphrase", 60)
+            # The test framework defaults to a single spare key. Reserve
+            # enough for change, mining and the wrong-destination check.
+            wallet.keypoolrefill(10)
         fund = wallet.fundlegacyp2mr(policy.script.hex(), 10)
+        if encrypted:
+            wallet.walletlock()
+            assert_raises_jsonrpc(-13, "walletpassphrase", wallet.fundlegacyp2mr, policy.script.hex(), 10)
         decoded = wallet.decoderawtransaction(fund["hex"])
         assert_equal([vin["txid"] for vin in decoded["vin"]], [source])
         assert decoded["vin"][0]["scriptSig"]["asm"].endswith(wallet.validateaddress(address)["pubkey"])
@@ -416,6 +437,28 @@ class WalletPool(BitcoinTestFramework):
             assert_equal({t["txid"]: t["cost"] for t in info["spends"]}, spends)
             assert_equal((info["cost"], info["txcostlimit"], info["blockcostlimit"]), (3050 if self.stateful else 3525, 20000, 200000))
         job = ready[1]
+        if os.getenv("P2MR_POOL_CHURN") == "1":
+            # Rotate one more payout than the FIFO holds. Check the exact
+            # eviction boundary while all five paid spends remain pending.
+            payouts = [n.getnewaddress() for _ in range(65)]
+            issued, latency = [], []
+            for i in range(1040):
+                start = time.monotonic()
+                current = n.createauxblock(payouts[i % 65])
+                latency.append((time.monotonic() - start) * 1000)
+                assert_equal(current["legacyp2mr"], job["legacyp2mr"])
+                assert_equal(current["previousblockhash"], job["previousblockhash"])
+                issued.append(current["hash"])
+                if i >= 64 and i % 65 == 64:
+                    assert_raises_jsonrpc(-8, "unknown", n.submitauxblock, issued[-65], "00")
+                    assert_raises_jsonrpc(-22, "Cannot decode", n.submitauxblock, issued[-64], "00")
+                    assert_equal(n.createauxblock(payouts[64]), current)
+            assert_equal(len(set(issued)), len(issued))
+            latency.sort()
+            print("1040 jobs, 16 FIFO boundaries, RPC ms p50/p95/p99",
+                  [round(latency[int(p * len(latency)) - 1], 2) for p in (0.50, 0.95, 0.99)])
+            job = n.createauxblock(targets[0])
+            assert_equal(job["legacyp2mr"], ready[1]["legacyp2mr"])
         if pool:
             job = pool.submit(n, job, targets[0], multi=self.voting)
         else:

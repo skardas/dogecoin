@@ -122,9 +122,14 @@ bool CWalletDB::WriteCScript(const uint160& hash, const CScript& redeemScript)
 
 bool CWalletDB::WriteLegacyPolicy(const CScript& script, const std::string& descriptor)
 {
+    if (!script.IsLegacyP2MR() || descriptor.empty() || descriptor.size() > 131072) return false;
     if (!TxnBegin()) return false;
+    // A retry may repair a missing watch record, but must never replace a
+    // different on-disk leaf order, even if the in-memory map is incomplete.
+    const auto key = std::make_pair(std::string("legacypq"), static_cast<const CScriptBase&>(script));
+    std::string stored;
     if (!WriteWatchOnly(script, CKeyMetadata(1)) ||
-        !Write(std::make_pair(std::string("legacypq"), static_cast<const CScriptBase&>(script)), descriptor)) {
+        !(Read(key, stored) ? stored == descriptor : Write(key, descriptor, false))) {
         TxnAbort();
         return false;
     }
