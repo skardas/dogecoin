@@ -322,7 +322,7 @@ class LegacyP2MR(BitcoinTestFramework):
                 tx.vout[0].nValue += 1
                 assert_equal(proposal(tx), None)
             txid = n.sendrawtransaction(tx.serialize().hex())
-            units = {"K": 50, "P": 500, "F": 125, "S": 200 if stateful else 750}
+            units = {"K": 50, "P": 2650, "F": 125, "S": 200 if stateful else 750}
             expected[txid] = sum(units[k] for k in name)
             print(name, stateful, len(path), len(good), len(tx.serialize()), expected[txid])
         sync_mempools(self.nodes[:2])

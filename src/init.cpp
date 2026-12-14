@@ -1263,10 +1263,10 @@ static bool CheckPQProfile(const CChainParams& chain)
     const auto file = dir / "pq-profile";
     const bool legacy = rules.HasLegacyP2MR();
     const std::string expected = rules.LegacyP2MRStart ?
-        strprintf("regtest:%s:legacy-p521-coinbase-v2:KPFS:19:legacy-v2:%d:%d:%d:%d:%d", chain.GenesisBlock().GetHash().GetHex(),
-                  rules.LegacyP2MRStart, rules.LegacyP2MRExpiry,
+        strprintf("regtest:%s:legacy-p521-coinbase-v2:KPFS:19:legacy-v2:p%d:%d:%d:%d:%d:%d", chain.GenesisBlock().GetHash().GetHex(),
+                  P2MR_P521_UNITS, rules.LegacyP2MRStart, rules.LegacyP2MRExpiry,
                   Consensus::LEGACY_PQ_WINDOW, Consensus::LEGACY_PQ_THRESHOLD, Consensus::LEGACY_PQ_DELAY) : legacy ?
-        strprintf("regtest:%s:legacy-p521-fixed:KPFS:19:legacy-v2:%d", chain.GenesisBlock().GetHash().GetHex(), rules.LegacyP2MRHeight) :
+        strprintf("regtest:%s:legacy-p521-fixed:KPFS:19:legacy-v2:p%d:%d", chain.GenesisBlock().GetHash().GetHex(), P2MR_P521_UNITS, rules.LegacyP2MRHeight) :
         strprintf("regtest:%s:v0-dummy-only:P1:KFSH:spend-v1:pop-v1:%d:%d",
         chain.GenesisBlock().GetHash().GetHex(), rules.SegwitHeight, rules.P2MRHeight);
     if (boost::filesystem::exists(file)) {

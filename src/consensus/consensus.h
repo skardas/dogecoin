@@ -20,6 +20,8 @@ static const int64_t MAX_BLOCK_SIGOPS_COST = 80000;
 
 // Fixed-height P2MR regtest profile. Separate from legacy sigops and byte weight.
 static const int64_t MAX_P2MR_INPUT_COST = 1425;
+/** Legacy v2 per-input maximum: stateless KPFS, 50 + 2,650 + 125 + 750. */
+static const int64_t MAX_LEGACY_P2MR_INPUT_COST = 3575;
 static const int64_t MAX_P2MR_TX_COST = 20000;
 static const int64_t MAX_P2MR_BLOCK_COST = 200000;
 

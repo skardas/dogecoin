@@ -135,6 +135,7 @@ struct PrecomputedTransactionData
 /** PQ prototype constants (private test fixtures, DIP section 3.3). */
 static const unsigned char P2MR_SUITE_SECP256K1 = 0x50; //!< K: ECDSA secp256k1, 64-byte compact r||s, low-S, signs SpendMsg directly
 static const unsigned char P2MR_SUITE_P521 = 0x52; //!< P: legacy v2 only, SHA512(M_i), 66-byte r and s
+static const int64_t P2MR_P521_UNITS = 2650; //!< 53 x K. Bound into the legacy datadir marker.
 static const unsigned char P2MR_SUITE_FALCON = 0x53;  //!< F: Falcon-padded-1024
 static const unsigned char P2MR_SUITE_SHRINCS = 0x54; //!< S: SHRINCS v0.2.0, pinned regtest profile
 static const unsigned char P2MR_SUITE_SLHDSA = 0x55;  //!< H: SPHINCS+-SHA2-128s-simple, regtest stand-in for a hash-based suite
