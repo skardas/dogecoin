@@ -31,6 +31,10 @@ bool VerifyP521(const std::vector<unsigned char>& pk, const std::vector<unsigned
 {
     if (pk.size() != 67 || (pk[0] != 2 && pk[0] != 3) || pk[1] > 1 || sig.size() != 132)
         return false;
+    // The field is 2^521 - 1. Exclude its modulus explicitly before
+    // passing compressed coordinates to any OpenSSL point decoder.
+    if (pk[1] == 1 && std::all_of(pk.begin() + 2, pk.end(), [](unsigned char b) { return b == 0xff; }))
+        return false;
     using Key = std::unique_ptr<EC_KEY, decltype(&EC_KEY_free)>;
     using Point = std::unique_ptr<EC_POINT, decltype(&EC_POINT_free)>;
     using Scalar = std::unique_ptr<BIGNUM, decltype(&BN_free)>;
@@ -151,7 +155,8 @@ bool CheckP2MRBackends(bool legacy)
                !PQVerifySignature(suite, pk, sig, uint256S("01"));
     };
     if (!check(P2MR_SUITE_SECP256K1, KAT_K_PK, KAT_K_SIG) ||
-        (legacy && !check(P2MR_SUITE_P521, KAT_P_PK, KAT_P_SIG)) ||
+        (legacy && (!check(P2MR_SUITE_P521, KAT_P_PK, KAT_P_SIG) ||
+                    PQVerifySignature(P2MR_SUITE_P521, ParseHex(KAT_P_PK), ParseHex(KAT_P_HIGH_S), uint256()))) ||
         !check(P2MR_SUITE_FALCON, KAT_F_PK, KAT_F_SIG) ||
         !check(P2MR_SUITE_SLHDSA, KAT_H_PK, KAT_H_SIG)) return false;
     for (const char* sig : SHRINCS_SIGS)

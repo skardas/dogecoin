@@ -72,6 +72,7 @@ struct Policy {
     bool extended;
     std::vector<Leaf> leaves;
     uint256 root;
+    uint256 orderedLeaves;
     CScript script;
     bool requiresPQ = true;
     UniValue descriptors{UniValue::VARR};
@@ -124,6 +125,10 @@ struct Policy {
             leaves.push_back(leaf);
             descriptors.push_back(encoded);
         }
+        // Sorted Merkle branches alone cannot authenticate wallet indices.
+        CSHA256 ordered;
+        for (const auto& leaf : leaves) ordered.Write(leaf.hash.begin(), 32);
+        ordered.Finalize(orderedLeaves.begin());
         root = Build(0, leaves.size());
         Require(!root.IsNull(), "Invalid root");
         script << Bytes(root.begin(), root.end()) << OP_NOP10 << OP_DROP;
@@ -136,11 +141,12 @@ struct Policy {
     // digest or reuse the migration proof context.
     uint256 Challenge(const Leaf& leaf, const Signer& key) const
     {
-        static const unsigned char tag[] = "DogePQ/WalletRegistration/v1";
+        static const unsigned char tag[] = "DogePQ/WalletRegistration/v2";
         const auto genesis = Params().GenesisBlock().GetHash();
         uint256 challenge;
         CSHA256().Write(tag, sizeof(tag) - 1).Write(genesis.begin(), 32)
-            .Write(script.data(), script.size()).Write(leaf.hash.begin(), 32)
+            .Write(script.data(), script.size()).Write(orderedLeaves.begin(), 32)
+            .Write(leaf.hash.begin(), 32)
             .Write(key.commitment.begin(), 32).Finalize(challenge.begin());
         return challenge;
     }
@@ -197,8 +203,12 @@ UniValue LegacyPolicy(const JSONRPCRequest& request)
         challenges.push_back(row);
     }
     LOCK2(cs_main, pwalletMain->cs_wallet);
-    if (save) {
-        const auto& script = policy.script;
+    const auto& script = policy.script;
+    const auto existing = pwalletMain->legacyP2MRPolicies.find(script);
+    const bool registered = existing != pwalletMain->legacyP2MRPolicies.end();
+    if (registered)
+        Require(existing->second == policy.descriptors.write(), "Script already registered with a different leaf order");
+    if (save && (!registered || !pwalletMain->HaveWatchOnly(script))) {
         if (!CWalletDB(pwalletMain->strWalletFile).WriteLegacyPolicy(script, policy.descriptors.write()))
             throw JSONRPCError(RPC_WALLET_ERROR, "Could not persist policy and watch record");
         pwalletMain->legacyP2MRPolicies[script] = policy.descriptors.write();
@@ -211,7 +221,9 @@ UniValue LegacyPolicy(const JSONRPCRequest& request)
     }
     auto result = policy.Describe();
     result.pushKV("challenges", challenges);
-    result.pushKV("registered", pwalletMain->legacyP2MRPolicies.count(policy.script) != 0);
+    result.pushKV("registration_version", 2);
+    result.pushKV("ordered_leaves_hash", HexStr(policy.orderedLeaves));
+    result.pushKV("registered", pwalletMain->legacyP2MRPolicies.count(script) && pwalletMain->HaveWatchOnly(script));
     result.pushKV("active", AllowP2MRFunding(policy.script));
     return result;
 }
@@ -314,7 +326,7 @@ UniValue SpendLegacy(const JSONRPCRequest& request)
         Require(AllowP2MRFunding(output), "Inactive legacy P2MR funding");
     } else {
         const CBitcoinAddress address(destination);
-        Require(address.IsValid(), "Invalid destination");
+        Require(address.IsValid() && address.ToString() == destination, "Invalid destination");
         output = GetScriptForDestination(address.Get());
     }
     const CAmount fee = AmountFromValue(request.params[4]);
@@ -338,6 +350,11 @@ UniValue SpendLegacy(const JSONRPCRequest& request)
     result.pushKV("amount", ValueFromAmount(tx.vout[0].nValue));
     result.pushKV("fee", ValueFromAmount(fee));
     result.pushKV("requires_pq", policy.requiresPQ);
+    result.pushKV("leaf_index", chosen);
+    result.pushKV("leaf_hash", HexStr(leaf.hash));
+    result.pushKV("leaf_requires_pq", std::any_of(leaf.keys.begin(), leaf.keys.end(), [](const Signer& signer) {
+        return signer.suite == P2MR_SUITE_SHRINCS || signer.suite == P2MR_SUITE_FALCON;
+    }));
     const bool finalize = request.params.size() == 6;
     if (finalize) Require(request.params[5].isArray() && request.params[5].size() == leaf.keys.size(), "Wrong signature count");
     Bytes payload{static_cast<unsigned char>(leaf.path.size()), P2MR_CONTROL_BYTE};

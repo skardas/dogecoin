@@ -263,6 +263,11 @@ BOOST_AUTO_TEST_CASE(legacy_p521_strict)
         invalid[0] = prefix;
         BOOST_CHECK(!PQVerifySignature(P, invalid, sig, uint256()));
     }
+    // The largest 521-bit integer is the field modulus, not a valid x.
+    bytes_t modulus(67, 0xff);
+    modulus[0] = 2;
+    modulus[1] = 1;
+    BOOST_CHECK(!PQVerifySignature(P, modulus, sig, uint256()));
     auto overflow = pk;
     overflow[1] |= 2;
     BOOST_CHECK(!PQVerifySignature(P, overflow, sig, uint256()));
@@ -366,6 +371,8 @@ BOOST_AUTO_TEST_CASE(legacy_extended_envelope)
     BOOST_REQUIRE(GetP2MRInputCost(stack, cost, &err, true));
     BOOST_CHECK_EQUAL(cost, 500);
     BOOST_CHECK(!GetP2MRInputCost(stack, cost, &err)); // witness v2 unchanged
+    BOOST_CHECK_EQUAL(err, SCRIPT_ERR_P2MR_SUITE);
+    BOOST_CHECK_EQUAL(cost, 0);
     ss << OP_0;
     BOOST_CHECK(!DecodeLegacyP2MR(ss, stack, &err, true));
 }

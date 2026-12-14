@@ -28,6 +28,11 @@ for variant in missing unavailable; do
     fi
     grep 'P2MR regtest requires' "$PQ_TMP/log"
     test ! -e "$PQ_TMP/regtest/chainstate"
+    if timeout 15 "$PQ_TMP/$variant" -regtest -datadir="$PQ_TMP" -legacyp2mrheight=90 >"$PQ_TMP/legacy-log" 2>&1; then
+        exit 1
+    fi
+    grep 'P2MR regtest requires' "$PQ_TMP/legacy-log"
+    test ! -e "$PQ_TMP/regtest/chainstate"
 done
 export DOGECOIND_ALT="$PQ_TMP/alternate"
 export DOGECOIND="$PWD/dogecoind"

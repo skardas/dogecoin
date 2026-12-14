@@ -1159,6 +1159,13 @@ static bool AuxMiningSubmitBlock(const std::string& hashHex, const std::string& 
         throw JSONRPCError(RPC_INVALID_PARAMETER, "block hash unknown");
     // Parse into a copy. A rejected proof must not change the cached job.
     CBlock block = mit->second.tmpl->block;
+    const bool legacy = Params().GetConsensus(0).HasLegacyP2MR();
+    if (legacy) {
+        LOCK(cs_main);
+        // A new tip can arrive before the pool asks for a replacement job.
+        if (block.hashPrevBlock != chainActive.Tip()->GetBlockHash())
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "stale legacy P2MR job");
+    }
     if (auxpowHex.size() > 2 * MAX_BLOCK_SERIALIZED_SIZE || !IsHex(auxpowHex))
         throw JSONRPCError(RPC_MISC_ERROR, "Invalid AuxPoW encoding");
     CDataStream ss(ParseHex(auxpowHex), SER_NETWORK, PROTOCOL_VERSION);
@@ -1176,6 +1183,14 @@ static bool AuxMiningSubmitBlock(const std::string& hashHex, const std::string& 
     bool fAccepted = ProcessNewBlock(Params(), shared_block, true, nullptr);
     UnregisterValidationInterface(&sc);
 
+    if (legacy) {
+        // ProcessNewBlock can accept an unconnected side branch. A successful
+        // regtest job must have connected under this branch's actual rules.
+        LOCK(cs_main);
+        const auto it = mapBlockIndex.find(hash);
+        return fAccepted && sc.found && sc.state.IsValid() &&
+               it != mapBlockIndex.end() && chainActive.Contains(it->second);
+    }
     return bip22 ? fAccepted && BIP22ValidationResult(sc.state).isNull() : fAccepted;
 }
 

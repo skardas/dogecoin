@@ -1360,7 +1360,7 @@ bool GetP2MRInputCost(const CScriptWitness& witness, int64_t& cost, ScriptError*
     return set_success(serror);
 }
 
-// Legacy P1: 18 minimal pushes, full chunks before a final short chunk,
+// Legacy v1/v2: 18/19 minimal pushes, full chunks before a final short chunk,
 // followed only by empty pushes. Data lengths are intrinsic to the leaf.
 bool DecodeLegacyP2MR(const CScript& scriptSig, CScriptWitness& decoded, ScriptError* serror, bool extended)
 {

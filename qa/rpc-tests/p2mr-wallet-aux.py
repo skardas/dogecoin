@@ -45,12 +45,15 @@ class ColdPolicy:
         preview = n.legacyp2mrpolicy(*args)
         assert_equal(preview["scriptPubKey"], self.script.hex())
         assert not preview["registered"]
+        ordered = hashlib.sha256(b"".join(leaf.hash for leaf in self.leaves)).digest()
+        assert_equal(preview["registration_version"], 2)
+        assert_equal(preview["ordered_leaves_hash"], ordered.hex())
         proofs = []
         for i, leaf in enumerate(self.leaves):
             row = []
             for j, key in enumerate(leaf.signers):
-                msg = hashlib.sha256(b"DogePQ/WalletRegistration/v1" + self.genesis + self.script +
-                                     leaf.hash + key_commitment(key.suite, key.pk)).digest()
+                msg = hashlib.sha256(b"DogePQ/WalletRegistration/v2" + self.genesis + self.script +
+                                     ordered + leaf.hash + key_commitment(key.suite, key.pk)).digest()
                 assert_equal(preview["challenges"][i][j], msg.hex())
                 row.append(key.sign(msg).hex())
             proofs.append(row)
@@ -66,7 +69,18 @@ class ColdPolicy:
         assert_raises_jsonrpc(-8, "Invalid registration", n.legacyp2mrpolicy, *args, bad)
         assert_raises_jsonrpc(-8, "Missing leaf", n.legacyp2mrpolicy, *args, proofs[:-1])
         assert not n.legacyp2mrpolicy(*args)["registered"]
+        if len(self.leaves) == 3:
+            swapped = [self.keys[1], self.keys[0], self.keys[2]]
+            swapped_proofs = [proofs[1], proofs[0], proofs[2]]
+            alt = n.legacyp2mrpolicy(self.version, swapped)
+            assert_equal(alt["scriptPubKey"], self.script.hex())
+            assert alt["ordered_leaves_hash"] != ordered.hex()
+            assert_raises_jsonrpc(-8, "Invalid registration", n.legacyp2mrpolicy,
+                                  self.version, swapped, swapped_proofs)
         saved = n.legacyp2mrpolicy(*args, proofs)
+        assert_equal(n.legacyp2mrpolicy(*args, proofs), saved)
+        if len(self.leaves) == 3:
+            assert_raises_jsonrpc(-8, "different leaf order", n.legacyp2mrpolicy, self.version, swapped)
         assert saved["registered"]
         return saved
 
@@ -86,6 +100,9 @@ class ColdPolicy:
         assert_equal(request["destination_requires_pq"], protected)
         assert_equal("warning" in request, not protected)
         leaf = self.leaves[chosen]
+        assert_equal(request["leaf_index"], chosen)
+        assert_equal(request["leaf_hash"], leaf.hash.hex())
+        assert_equal(request["leaf_requires_pq"], any(k.suite in (0x53, 0x54) for k in leaf.signers))
         digest = spend_digest(self.genesis, tx, [(10 * COIN, self.script)], 0, self.root, leaf.hash)
         digest = T("DogePQ/LegacySpend/v%d" % self.version, digest)
         expected = [sign_message(k.suite, key_commitment(k.suite, k.pk), digest).hex() for k in leaf.signers]
@@ -202,6 +219,10 @@ class WalletPool(BitcoinTestFramework):
         assert n.getauxblock(refreshed[0]["hash"], solve(refreshed[0]))
         sync_blocks(self.nodes)
         assert_equal(n.getblockcount(), 90)
+        # Before requesting any new work, both submission routes must reject
+        # the previous parent, including an already accepted hash.
+        assert_raises_jsonrpc(-8, "stale legacy", n.submitauxblock, refreshed[1]["hash"], solve(refreshed[1]))
+        assert_raises_jsonrpc(-8, "stale legacy", n.getauxblock, refreshed[0]["hash"], solve(refreshed[0]))
         assert all(n.gettxout(*pt)["p2mrenforced"] for pt in points)
         assert_equal(len([u for u in n.listunspent() if [u["txid"], u["vout"]] in points and not u["spendable"]]), 5)
         jobs()
@@ -222,6 +243,7 @@ class WalletPool(BitcoinTestFramework):
         assert n.lockunspent(True, lock)
         assert_raises_jsonrpc(-8, "Invalid destination", n.spendlegacyp2mr, *points[0], 0, "invalid", 1)
         assert_raises_jsonrpc(-8, "registered", n.spendlegacyp2mr, *points[0], 0, "p2mr:51", 1)
+        assert_raises_jsonrpc(-8, "Invalid destination", n.spendlegacyp2mr, *points[0], 0, targets[0] + " ", 1)
         fresh = jobs()
         print("Funding and cache checks passed")
         spends = {}
