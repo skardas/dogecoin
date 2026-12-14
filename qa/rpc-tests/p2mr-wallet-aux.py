@@ -1,0 +1,304 @@
+#!/usr/bin/env python3
+"""Legacy-only regtest: cold signer, persistent watch wallet, two AuxPoW RPCs, fresh peers."""
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+from test_framework import scrypt_auxpow
+from test_framework.mininode import COIN, CTransaction, FromHex
+from test_framework.p2mr import (FalconKey, K1Key, ShrincsKey, Leaf, T, key_commitment,
+                                 merkle_root, sign_message, spend_digest, witness_for)
+from test_framework.p2mr_legacy import P521Key, envelope, output
+from test_framework.test_framework import BitcoinTestFramework
+from test_framework.util import (assert_equal, assert_raises_jsonrpc, connect_nodes, start_node,
+                                 stop_node, sync_blocks)
+from pq_pool_evidence import observe_legacy
+
+
+def solve(job):
+    return scrypt_auxpow.computeAuxpowWithChainId(
+        job["hash"], scrypt_auxpow.reverseHex(job["target"]), "98", True)
+
+
+def rpc(node):
+    return lambda name, *args: getattr(node, name)(*args)
+
+
+class ColdPolicy:
+    """Independent reference, disposable keys only. No signer accepts a blind digest."""
+    def __init__(self, genesis, version, rows):
+        self.genesis = genesis
+        self.version = version
+        self.leaves = [Leaf(keys) for keys in rows]
+        self.keys = [[(bytes([k.suite]) + k.pk).hex() for k in leaf.signers] for leaf in self.leaves]
+        for leaf in self.leaves:
+            leaf.hash = T("DogePQ/LegacyLeaf/v%d" % version, leaf.hash)
+        self.root, self.paths = merkle_root([leaf.hash for leaf in self.leaves])
+        self.script = output(self.root, version == 2)
+
+    def register(self, n):
+        args = [self.version, self.keys]
+        preview = n.legacyp2mrpolicy(*args)
+        assert_equal(preview["scriptPubKey"], self.script.hex())
+        assert not preview["registered"]
+        proofs = []
+        for i, leaf in enumerate(self.leaves):
+            row = []
+            for j, key in enumerate(leaf.signers):
+                msg = hashlib.sha256(b"DogePQ/WalletRegistration/v1" + self.genesis + self.script +
+                                     leaf.hash + key_commitment(key.suite, key.pk)).digest()
+                assert_equal(preview["challenges"][i][j], msg.hex())
+                row.append(key.sign(msg).hex())
+            proofs.append(row)
+        if len(self.leaves) > 1:
+            # Changing the tree changes even the challenges for retained leaves.
+            assert_raises_jsonrpc(-8, "Invalid registration", n.legacyp2mrpolicy,
+                                  self.version, self.keys[:-1], proofs[:-1])
+        bad = [row[:] for row in proofs]
+        if self.keys[-1][-1].startswith("54"):
+            bad[-1][-1] = "00"
+            assert_raises_jsonrpc(-8, "Only stateless", n.legacyp2mrpolicy, *args, bad)
+        bad[-1][-1] = proofs[-1][-1][:-2] + ("%02x" % (int(proofs[-1][-1][-2:], 16) ^ 1))
+        assert_raises_jsonrpc(-8, "Invalid registration", n.legacyp2mrpolicy, *args, bad)
+        assert_raises_jsonrpc(-8, "Missing leaf", n.legacyp2mrpolicy, *args, proofs[:-1])
+        assert not n.legacyp2mrpolicy(*args)["registered"]
+        saved = n.legacyp2mrpolicy(*args, proofs)
+        assert saved["registered"]
+        return saved
+
+    def sweep(self, n, outpoint, chosen, destination):
+        args = outpoint + [chosen, destination, 1]
+        request = n.spendlegacyp2mr(*args)
+        assert not request["complete"]
+        tx = FromHex(CTransaction(), request["hex"])
+        assert_equal(len(tx.vin), 1)
+        assert_equal(len(tx.vout), 1)
+        assert_equal(tx.vin[0].prevout.hash, int(outpoint[0], 16))
+        assert_equal(tx.vin[0].prevout.n, outpoint[1])
+        assert_equal(tx.vout[0].nValue, 9 * COIN)
+        protected = destination.startswith("p2mr:")
+        expected_output = destination[5:] if protected else n.validateaddress(destination)["scriptPubKey"]
+        assert_equal(tx.vout[0].scriptPubKey.hex(), expected_output)
+        assert_equal(request["destination_requires_pq"], protected)
+        assert_equal("warning" in request, not protected)
+        leaf = self.leaves[chosen]
+        digest = spend_digest(self.genesis, tx, [(10 * COIN, self.script)], 0, self.root, leaf.hash)
+        digest = T("DogePQ/LegacySpend/v%d" % self.version, digest)
+        expected = [sign_message(k.suite, key_commitment(k.suite, k.pk), digest).hex() for k in leaf.signers]
+        assert_equal(request["messages"], expected)
+        path = self.paths[chosen]
+        stack = witness_for(leaf, path, digest)
+        signatures = [s.hex() for s in stack[1:-2:2]]
+        assert_raises_jsonrpc(-8, "Wrong signature count", n.spendlegacyp2mr, *args, signatures[:-1])
+        assert_raises_jsonrpc(-8, "Invalid legacy", n.spendlegacyp2mr, *(args[:-1] + [2, signatures]))
+        assert_raises_jsonrpc(-8, "Invalid legacy", n.spendlegacyp2mr, *(args[:-2] + [n.getnewaddress(), 1, signatures]))
+        short = [signatures[0][:-2]] + signatures[1:]
+        assert_raises_jsonrpc(-8, "stateless" if len(short[0]) > 5000 else "length",
+                              n.spendlegacyp2mr, *args, short)
+        result = n.spendlegacyp2mr(*args, signatures)
+        assert result["complete"]
+        payload = bytes([len(path)]) + stack[-1] + stack[-2] + b"".join(stack[:-2])
+        tx.vin[0].scriptSig = envelope(payload, self.version == 2)
+        assert_equal(result["hex"], tx.serialize().hex())
+        txid = n.sendrawtransaction(result["hex"])
+        assert_raises_jsonrpc(-8, "Unavailable", n.spendlegacyp2mr, *args)
+        return txid
+
+
+class WalletPool(BitcoinTestFramework):
+    def __init__(self):
+        super().__init__()
+        self.num_nodes = 5
+        self.setup_clean_chain = True
+        self.voting = os.getenv("P2MR_LEGACY_SIGNALING") == "1"
+        self.profile = ["-txindex", "-acceptnonstdtxn=0",
+                     "-legacyp2mrdeployment=60:80" if self.voting else "-legacyp2mrheight=90"]
+        self.miner = self.profile + (["-signallegacyp2mr=1"] if self.voting else [])
+
+    def setup_network(self):
+        self.nodes = [start_node(0, self.options.tmpdir, self.miner),
+                      start_node(1, self.options.tmpdir, self.profile),
+                      start_node(2, self.options.tmpdir, [], binary=os.environ["DOGECOIND_LEGACY"])]
+        for i in (1, 2):
+            connect_nodes(self.nodes[i], 0)
+        self.is_network_split = False
+
+    def run_test(self):
+        n, peer, old = self.nodes
+        for method in ("legacyp2mrpolicy", "listlegacyp2mr", "fundlegacyp2mr", "spendlegacyp2mr"):
+            assert method in n.help(method)
+        genesis = bytes.fromhex(n.getblockhash(0))[::-1]
+        k, p, f, s = K1Key(), P521Key(), FalconKey(), ShrincsKey()
+        original = ColdPolicy(genesis, 1, [[k, f]])
+        policy = ColdPolicy(genesis, 2, [[k, p], [p, f], [s]])
+        all_keys = ColdPolicy(genesis, 2, [[k, p, f, s]])
+        assert_raises_jsonrpc(-8, "Invalid suite", n.legacyp2mrpolicy, 1, [policy.keys[0]])
+        assert_raises_jsonrpc(-8, "unsorted", n.legacyp2mrpolicy, 2, [list(reversed(policy.keys[0]))])
+        assert_raises_jsonrpc(-8, "Repeated", n.legacyp2mrpolicy, 2, policy.keys[:1] * 2)
+        assert_raises_jsonrpc(-8, "registered", n.fundlegacyp2mr, policy.script.hex(), 10)
+        assert_raises_jsonrpc(-8, "template version", n.legacyp2mrpolicy, 3, original.keys)
+        assert_raises_jsonrpc(-8, "16 leaves", n.legacyp2mrpolicy, 2, policy.keys * 6)
+        assert_raises_jsonrpc(-8, "AND leaf", n.legacyp2mrpolicy, 1, [[]])
+        assert_raises_jsonrpc(-8, "oversized hex", n.legacyp2mrpolicy, 2, [["xx"]])
+        assert original.register(n)["requires_pq"]
+        assert not policy.register(n)["requires_pq"]
+        assert all_keys.register(n)["requires_pq"]
+        print("Both policy registrations and negative checks passed")
+        saved = n.listlegacyp2mr()
+        assert_equal(len(saved), 3)
+        backup = Path(self.options.tmpdir) / "node3" / "regtest" / "recovered.dat"
+        backup.parent.mkdir(exist_ok=True, parents=True)
+        n.backupwallet(backup.name)
+        shutil.copyfile(Path(self.options.tmpdir) / "node0" / "regtest" / "backups" / backup.name, backup)
+        assert backup.is_file()
+        assert_raises_jsonrpc(-8, "Inactive", n.fundlegacyp2mr, policy.script.hex(), 10)
+        stop_node(n, 0)
+        n = self.nodes[0] = start_node(0, self.options.tmpdir, self.miner)
+        connect_nodes(peer, 0)
+        connect_nodes(old, 0)
+        assert_equal(n.listlegacyp2mr(), saved)
+        print("Watch wallet restored from disk")
+        n.generate(59)
+        job = n.getauxblock()
+        assert_equal(job["legacyp2mr"]["voting"], self.voting)
+        assert_equal(job["legacyp2mr"]["status"], "started" if self.voting else "defined")
+        assert "cost" not in job["legacyp2mr"]
+        assert n.getauxblock(job["hash"], solve(job))
+        n.generate(29)
+        sync_blocks(self.nodes)
+        assert all(item["active"] for item in n.listlegacyp2mr())
+        targets = [n.getnewaddress(), n.getnewaddress()]
+        def jobs():
+            return [n.getauxblock()] + [n.createauxblock(a) for a in targets]
+        mock = int(time.time()) + 100
+        n.setmocktime(mock)
+        empty = jobs()
+        assert_equal(empty, jobs())
+        assert_equal(len({j["hash"] for j in empty}), 3)
+        for j in empty:
+            assert_equal(j["legacyp2mr"]["cost"], 0)
+            assert_equal(j["legacyp2mr"]["activationheight"], 90)
+        points = []
+        assert_raises_jsonrpc(-8, "positive", n.fundlegacyp2mr, policy.script.hex(), 0)
+        assert_raises_jsonrpc(-4, "", n.fundlegacyp2mr, policy.script.hex(), n.getbalance() + 100)
+        trees = [original, policy, policy, policy, all_keys]
+        for tree in trees:
+            fund = n.fundlegacyp2mr(tree.script.hex(), 10)
+            tx = n.sendrawtransaction(fund["hex"])
+            points.append([tx, fund["vout"]])
+            assert not n.gettxout(*points[-1])["p2mrenforced"]
+        assert_raises_jsonrpc(-8, "unconfirmed", n.spendlegacyp2mr, *points[0], 0, targets[0], 1)
+        n.setmocktime(mock + 60)
+        assert_equal(jobs(), empty)
+        n.setmocktime(mock + 61)
+        refreshed = jobs()
+        for j, stale in zip(refreshed, empty):
+            assert j["hash"] != stale["hash"]
+        assert_raises_jsonrpc(-1, "Trailing", n.submitauxblock, refreshed[0]["hash"], solve(refreshed[0]) + "00")
+        assert n.getauxblock(refreshed[0]["hash"], solve(refreshed[0]))
+        sync_blocks(self.nodes)
+        assert_equal(n.getblockcount(), 90)
+        assert all(n.gettxout(*pt)["p2mrenforced"] for pt in points)
+        assert_equal(len([u for u in n.listunspent() if [u["txid"], u["vout"]] in points and not u["spendable"]]), 5)
+        jobs()
+        assert_raises_jsonrpc(-8, "unknown", n.submitauxblock, empty[1]["hash"], "00")
+        assert_raises_jsonrpc(-8, "excessive", n.spendlegacyp2mr, *points[0], 0, targets[0], 10)
+        assert_raises_jsonrpc(-8, "leaf", n.spendlegacyp2mr, *points[0], 3, targets[0], 1)
+        stop_node(n, 0)
+        n = self.nodes[0] = start_node(0, self.options.tmpdir, self.miner)
+        connect_nodes(peer, 0)
+        connect_nodes(old, 0)
+        mock += 121
+        n.setmocktime(mock)
+        for pt in points:
+            assert n.gettxout(*pt)["p2mrenforced"]
+        lock = [{"txid": points[0][0], "vout": points[0][1]}]
+        assert n.lockunspent(False, lock)
+        assert_raises_jsonrpc(-8, "locked", n.spendlegacyp2mr, *points[0], 0, targets[0], 1)
+        assert n.lockunspent(True, lock)
+        assert_raises_jsonrpc(-8, "Invalid destination", n.spendlegacyp2mr, *points[0], 0, "invalid", 1)
+        assert_raises_jsonrpc(-8, "registered", n.spendlegacyp2mr, *points[0], 0, "p2mr:51", 1)
+        fresh = jobs()
+        print("Funding and cache checks passed")
+        spends = {}
+        cases = list(zip(trees, points, [0, 0, 1, 2, 0], [175, 550, 625, 750, 1425]))
+        assert_equal(len(cases), 5)
+        for i, (tree, pt, leaf, cost) in enumerate(cases):
+            destination = "p2mr:" + original.script.hex() if i == 4 else targets[0]
+            txid = tree.sweep(n, pt, leaf, destination)
+            spends[txid] = cost
+            if i == 0:
+                first_spend = txid
+            if i == 4:
+                rollover = txid
+        assert_equal(jobs(), fresh)
+        n.setmocktime(mock + 61)
+        ready = jobs()
+        for j in ready:
+            info = j["legacyp2mr"]
+            assert_equal({t["txid"]: t["cost"] for t in info["spends"]}, spends)
+            assert_equal((info["cost"], info["txcostlimit"], info["blockcostlimit"]), (3525, 20000, 200000))
+        job = ready[1]
+        assert n.submitauxblock(job["hash"], solve(job))
+        print("Both jobs submitted and signed externally")
+        n.setmocktime(0)
+        sync_blocks(self.nodes)
+        block = n.getblock(job["hash"])
+        assert_equal(block["legacyp2mrheight"], 90)
+        assert_equal(block["tx"][1:], [t["txid"] for t in job["legacyp2mr"]["spends"]])
+        for i, args, binary in ((3, self.profile + ["-wallet=recovered.dat", "-rescan"], os.environ["DOGECOIND"]),
+                                (4, ["-bip9params=segwit:0:0"], os.environ["DOGECOIND_LEGACY"])):
+            self.nodes.append(start_node(i, self.options.tmpdir, args, binary=binary))
+            connect_nodes(self.nodes[i], 0)
+        sync_blocks(self.nodes, timeout=120)
+        recovered = self.nodes[3]
+        assert_equal(recovered.listlegacyp2mr(), n.listlegacyp2mr())
+        assert recovered.gettxout(rollover, 0)["p2mrenforced"]
+        assert any(u["txid"] == rollover and not u["spendable"] for u in recovered.listunspent())
+        assert recovered.spendlegacyp2mr(rollover, 0, 0, targets[0], 1)["requires_pq"]
+        for h in (89, 90, 91):
+            bh = n.getblockhash(h)
+            for node in self.nodes:
+                assert_equal(node.getblock(bh, 0), n.getblock(bh, 0))
+        assert_equal(observe_legacy(rpc(recovered), rpc(old), job["hash"], rollover)["covered"][0]["version"], 2)
+        txid = first_spend
+        check = observe_legacy(rpc(self.nodes[3]), rpc(self.nodes[4]), job["hash"], txid)
+        assert_equal(check["covered"][0]["version"], 1)
+        for h, t in ((refreshed[0]["hash"], points[0][0]), (job["hash"], points[0][0])):
+            try:
+                observe_legacy(rpc(n), rpc(old), h, t)
+                raise AssertionError("unexpected funding evidence")
+            except ValueError:
+                pass
+        path = Path(self.options.tmpdir)
+        env = dict(os.environ, PATH=str(Path(os.environ["DOGECOIND"]).parent) + os.pathsep + os.environ["PATH"])
+        cli = subprocess.check_output(["python3", "pq_pool_evidence.py", "--legacy-p2mr",
+                                       str(path/"node3"), str(path/"node4"), job["hash"], txid], env=env)
+        assert_equal(json.loads(cli), check)
+        oldest = n.createauxblock(targets[0])
+        assert_raises_jsonrpc(-8, "32-byte job hash", n.submitauxblock, "ff", "00")
+        assert_raises_jsonrpc(-1, "Invalid AuxPoW", n.submitauxblock, oldest["hash"], "not hex")
+        for _ in range(64):
+            newest = n.createauxblock(n.getnewaddress())
+        assert_raises_jsonrpc(-8, "unknown", n.submitauxblock, oldest["hash"], "00")
+        assert_raises_jsonrpc(-1, "Invalid AuxPoW", n.submitauxblock, newest["hash"], "z")
+        # Disconnect below the funding boundary. Registration survives, permission to fund does not.
+        fork = recovered.getblockhash(89)
+        recovered.invalidateblock(fork)
+        assert_equal(recovered.getblockcount(), 88)
+        assert not any(item["active"] for item in recovered.listlegacyp2mr())
+        assert_raises_jsonrpc(-8, "Inactive", recovered.fundlegacyp2mr, original.script.hex(), 10)
+        assert_raises_jsonrpc(-8, "unconfirmed", recovered.spendlegacyp2mr, rollover, 0, 0, targets[0], 1)
+        recovered.reconsiderblock(fork)
+        assert_equal(recovered.getbestblockhash(), job["hash"])
+        assert recovered.spendlegacyp2mr(rollover, 0, 0, targets[0], 1)["requires_pq"]
+        print("Verified backup, five wallet spends, AuxPoW, late join and reorg recovery")
+        print(json.dumps(check))
+
+
+if __name__ == "__main__":
+    WalletPool().main()

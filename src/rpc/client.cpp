@@ -32,6 +32,14 @@ public:
  */
 static const CRPCConvertParam vRPCConvertParams[] =
 {
+    { "legacyp2mrpolicy", 0, "version" },
+    { "legacyp2mrpolicy", 1, "leaves" },
+    { "legacyp2mrpolicy", 2, "proofs" },
+    { "fundlegacyp2mr", 1, "amount" },
+    { "spendlegacyp2mr", 1, "vout" },
+    { "spendlegacyp2mr", 2, "leaf" },
+    { "spendlegacyp2mr", 4, "fee" },
+    { "spendlegacyp2mr", 5, "signatures" },
     { "setmocktime", 0, "timestamp" },
     { "generate", 0, "nblocks" },
     { "generate", 1, "maxtries" },

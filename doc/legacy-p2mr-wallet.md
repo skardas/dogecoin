@@ -1,0 +1,58 @@
+# Legacy P2MR wallet and AuxPoW on isolated regtest
+
+Use fresh directories, disposable keys and the liboqs-enabled build. Never fund these scripts on a public chain. Old nodes check stack cleanup and can accept unauthorized spends. The experiment leaves mainnet and testnet activation disabled. No SegWit deployment, witness discount or address encoding is required.
+
+## Wallet workflow
+
+The four wallet RPCs require the legacy regtest profile. Use either `-legacyp2mrheight=90` or `-legacyp2mrdeployment=60:80`. For the voting fixture add `-signallegacyp2mr=1` to the miner. Enable `-txindex` on the node collecting historical evidence. Keep RPC access private.
+
+1. Generate independent keys on an external signer. Keep a separate backup of the secret keys and ordered policy. Construct 1–16 leaves. Each is an AND of distinct suites ordered by ID. Leaves are alternatives. Encode each key as the hex of the suite byte followed by the public key. Version 1 accepts K (50), F (53) and S (54). Version 2 adds P (52). These IDs are hex. S signing in this wallet uses **stateless SHRINCS only**. A classical-only branch bypasses PQ protection for the whole tree.
+2. Call `legacyp2mrpolicy version leaves`. Check the full script, tree, network and every challenge on the signer. Split each interval of n leaves after the first ceil(n/2), recursively. Sort the two hashes at each branch. Preserve the original leaf order for indices and backups. Sign the raw 32-byte challenge using the suite's message rules. For each signer the challenge is SHA256 of ASCII `DogePQ/WalletRegistration/v1` concatenated with the genesis hash in wire order, raw output script, versioned leaf hash and key commitment. There are no length prefixes here.
+3. Call `legacyp2mrpolicy version leaves proofs` using the same nested array shape. The node checks all proofs and writes the public tree and watch record together. Registration neither proves control of an existing coin nor changes consensus. `listlegacyp2mr` reveals hidden branches. Treat all policy responses and backups as confidential. Back up wallet.dat with `backupwallet` after registration. Restore offline into a separate datadir with the same profile and use `-rescan` on an unpruned node. A key dump alone omits these records. A wallet backup alone cannot sign.
+4. Check `active` and `requires_pq`. Use `fundlegacyp2mr scriptPubKey amount` with an unlocked funding wallet. Inspect the signed hex, recipient, fee and change before calling `sendrawtransaction`. Construction does not reserve the inputs. Wait for confirmation and verify `gettxout` reports `p2mrenforced=true`. Watch balances appear in `listunspent` with `spendable=false`. An ordinary P2PKH funding transaction exposes the public key.
+5. Call `spendlegacyp2mr txid vout leaf address fee`. This sweeps one confirmed, unlocked, non-coinbase input to one output. The leaf index starts at zero. Amounts and the absolute fee use DOGE. To roll into another registered policy, use `p2mr:<script hex>` in place of the address. Check `destination_requires_pq`. The signed destination must match the intended recipient independently of the node.
+6. Parse the unsigned transaction and verify the prevout, amount, fee, destination, tree, version, genesis, sequence and locktime on the signer. Recompute the signing messages. Never sign an RPC digest blindly. Repeat the same call with a final flat JSON array of detached signatures in leaf order. Verify the returned transaction independently before broadcasting. The node checks the envelope, signatures and minimum relay fee. Mempool admission and chain status can still change. Recheck coverage after every reorg.
+
+The executable example in [p2mr-wallet-aux.py](../qa/rpc-tests/p2mr-wallet-aux.py) builds and signs with independent Python encoders. Its disposable keys and test signer are unsuitable for custody.
+
+## Pool behavior and verification
+
+Both mining RPCs use one registry with separate refresh timers for each payout and the wallet. A mempool update can refresh a job once it is older than 60 seconds. Work for the same parent remains available until eviction. The legacy profile retains 64 jobs in issuance order. Request new work on an unknown hash or a new tip. Wallet jobs consume a reserved payout key when issued. Monitor the wallet keypool or use explicit payout scripts. Malformed or trailing proof bytes are rejected. These cache and proof parsing changes also affect ordinary mining RPC users. The extra metadata and 64-job cap apply only to the legacy profile.
+
+Read `legacyp2mr` on each job. The vote is taken from that coinbase. Active jobs report positive-cost spends in block order, their sum and both limits. Zero-cost parents may be required. Always rebuild dependencies and recompute limits when changing the block. Submit against the exact issued hash.
+
+Run in the isolated environment built by [run.sh](../contrib/pq-docker/run.sh), with DOGECOIND pointing to the candidate and DOGECOIND_LEGACY to unmodified v1.14.9.
+
+```sh
+cd /src/qa/rpc-tests
+python3 -Bu p2mr-wallet-aux.py --srcdir=/src/src
+P2MR_LEGACY_SIGNALING=1 python3 -Bu p2mr-wallet-aux.py --srcdir=/src/src
+python3 pq_pool_evidence.py --legacy-p2mr "$FULL_DATADIR" "$LEGACY_DATADIR" "$AUX_HASH" "$TXID"
+```
+
+The last command needs dogecoin-cli on PATH and two running nodes at a common tip. It checks historical coverage, matching block bytes and the Dogecoin header hash. It relies on the validators for consensus checks. The local test constructs synthetic Scrypt parents. Before deployment obtain independent pool evidence, test with real pool software under sustained load, review the cryptographic backends and costs on multiple architectures, and audit signer recovery and chain transitions. There is no private legacy migration or public activation in this change.
+
+## Validation record and release gates
+
+Linux x86-64, liboqs 0.12.0, isolated regtest, upstream v1.14.9 observer. Results describe the local test run on 14 December 2026.
+
+| Check | Observed result | Remaining uncertainty |
+|---|---|---|
+| Unit binary | 273 cases passed, including independent hash constants, both envelope truncation loops and the 1,650-byte relay boundary | No independent implementation audit |
+| Strict relay and block connection | 31 spends under each activation mode, depth-eight KPFS at 9,641 scriptSig bytes, 1,425 units | CPU charges remain provisional across architectures |
+| Work limits | 20,000 and 200,000 accepted, 20,050 and 200,050 rejected, overflow mined next | Peak verification latency under sustained load |
+| Wallet | Five confirmed spends in each profile, including a registered rollover, restoration from a pre-funding backup, disconnect to 88 and reconsideration to 91 | External signer durability, wallet database fault handling and hardware recovery |
+| AuxPoW | Heights 60, 90 and 91 mined locally per profile. Jobs at 91 contained 3,525 units. All five peers compared the same serialized blocks at 89–91 | No operator or production parent-chain evidence |
+| Existing paths | Ordinary getauxblock, createauxblock, wallet backup, sustained voting and witness boundary regressions passed | No public-network rollout or negotiation test |
+
+For a targeted coverage run, start with a fresh, completed liboqs build. Instrument the two objects in the disposable build only. Run the suites above, including `p2mr-legacy.py` in both modes, sustained voting, the legacy budget test and the existing regressions. Stop all test nodes before running gcov.
+
+```sh
+cd /src/src
+touch wallet/rpclegacy.cpp rpc/mining.cpp
+make CXXFLAGS="-O0 -g0 --coverage -fprofile-update=atomic" LDFLAGS="--coverage" dogecoind
+# Run the tests, then return to /src/src.
+gcov -b wallet/libdogecoin_wallet_a-rpclegacy.gcno rpc/libdogecoin_server_a-mining.gcno
+```
+
+Across these functional runs, including repeated wallet cases during development, gcov reported 256/258 lines in `wallet/rpclegacy.cpp` (99.22%). The two unexecuted lines are persistence and watch registration failures. For the whole `rpc/mining.cpp` translation unit it reported 338/602 lines (56.15%), including unrelated mining RPCs. These percentages cover lines only. The production review still needs branch and failure-path testing.

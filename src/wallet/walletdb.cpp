@@ -120,6 +120,17 @@ bool CWalletDB::WriteCScript(const uint160& hash, const CScript& redeemScript)
     return Write(std::make_pair(std::string("cscript"), hash), *(const CScriptBase*)(&redeemScript), false);
 }
 
+bool CWalletDB::WriteLegacyPolicy(const CScript& script, const std::string& descriptor)
+{
+    if (!TxnBegin()) return false;
+    if (!WriteWatchOnly(script, CKeyMetadata(1)) ||
+        !Write(std::make_pair(std::string("legacypq"), static_cast<const CScriptBase&>(script)), descriptor)) {
+        TxnAbort();
+        return false;
+    }
+    return TxnCommit();
+}
+
 bool CWalletDB::WriteWatchOnly(const CScript &dest, const CKeyMetadata& keyMeta)
 {
     nWalletDBUpdateCounter++;
@@ -350,6 +361,18 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
                 if (acentry.nOrderPos == -1)
                     wss.fAnyUnordered = true;
             }
+        }
+        else if (strType == "legacypq")
+        {
+            CScript script;
+            ssKey >> static_cast<CScriptBase&>(script);
+            std::string descriptor;
+            ssValue >> descriptor;
+            if (!script.IsLegacyP2MR() || descriptor.size() > 131072) {
+                strErr = "Invalid legacy PQ policy record";
+                return false;
+            }
+            pwallet->legacyP2MRPolicies[script] = descriptor;
         }
         else if (strType == "watchs")
         {

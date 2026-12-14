@@ -1285,6 +1285,16 @@ uint256 P2MRLeafHash(const bytes_t& body)
     return VersionedP2MRLeafHash(body, P2MR_LEAF_VERSION);
 }
 
+uint256 LegacyP2MRLeafHash(const uint256& inner, bool extended)
+{
+    return TaggedHash(extended ? "DogePQ/LegacyLeaf/v2" : "DogePQ/LegacyLeaf/v1", bytes_t(inner.begin(), inner.end()));
+}
+
+uint256 LegacyP2MRSpendHash(const uint256& digest, bool extended)
+{
+    return TaggedHash(extended ? "DogePQ/LegacySpend/v2" : "DogePQ/LegacySpend/v1", bytes_t(digest.begin(), digest.end()));
+}
+
 uint256 P2MRBranchHash(const uint256& a, const uint256& b)
 {
     bytes_t d;
@@ -1424,7 +1434,7 @@ static bool VerifyP2MR(const CScriptWitness& witness, const std::vector<unsigned
         return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM);
     uint256 leaf = VersionedP2MRLeafHash(body, control[0] & 0xfe);
     if (flags & SCRIPT_VERIFY_LEGACY_P2MR)
-        leaf = TaggedHash(extended ? "DogePQ/LegacyLeaf/v2" : "DogePQ/LegacyLeaf/v1", bytes_t(leaf.begin(), leaf.end()));
+        leaf = LegacyP2MRLeafHash(leaf, extended);
     uint256 node = leaf;
     for (size_t off = 1; off < control.size(); off += 32) {
         uint256 sibling;
@@ -1437,7 +1447,7 @@ static bool VerifyP2MR(const CScriptWitness& witness, const std::vector<unsigned
     uint256 digest;
     if (!checker.ComputeP2MRSpendDigest(node, leaf, digest)) return set_error(serror, SCRIPT_ERR_P2MR_SIG);
     if (flags & SCRIPT_VERIFY_LEGACY_P2MR)
-        digest = TaggedHash(extended ? "DogePQ/LegacySpend/v2" : "DogePQ/LegacySpend/v1", bytes_t(digest.begin(), digest.end()));
+        digest = LegacyP2MRSpendHash(digest, extended);
     for (unsigned int i = 0; i < nKeys; i++) {
         const unsigned char suite = body[1 + 33 * i];
         uint256 commit;

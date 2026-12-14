@@ -106,6 +106,12 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnes
             reason = "legacy-p2mr-inactive";
             return false;
         }
+        if (whichType == TX_LEGACY_P2MR &&
+            std::all_of(txout.scriptPubKey.begin() + 1, txout.scriptPubKey.begin() + 33,
+                        [](unsigned char b) { return b == 0; })) {
+            reason = "legacy-p2mr-zero-root";
+            return false;
+        }
         if (whichType == TX_NULL_DATA)
             nDataOut++;
         else if ((whichType == TX_MULTISIG) && (!fIsBareMultisigStd)) {
@@ -126,7 +132,7 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnes
     return true;
 }
 
-bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
+bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs, int legacyHeight)
 {
     if (tx.IsCoinBase())
         return true; // Coinbases don't use vin normally
@@ -139,7 +145,12 @@ bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
         txnouttype whichType;
         // get the scriptPubKey corresponding to this input:
         const CScript& prevScript = prev.scriptPubKey;
-        if (tx.vin[i].scriptSig.size() > 1650 && !prevScript.IsLegacyP2MR()) return false;
+        if (tx.vin[i].scriptSig.size() > 1650) {
+            // A byte-identical output created before activation is still an ordinary coin.
+            const CCoins* coins = mapInputs.AccessCoins(tx.vin[i].prevout.hash);
+            if (!prevScript.IsLegacyP2MR() || !coins || legacyHeight == std::numeric_limits<int>::max() ||
+                int(coins->nHeight) < legacyHeight) return false;
+        }
         if (!Solver(prevScript, whichType, vSolutions))
             return false;
 
