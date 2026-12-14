@@ -10,14 +10,14 @@ from pathlib import Path
 
 from test_framework import legacy_oracle, scrypt_auxpow
 from test_framework.legacy_signer import LegacySigner
-from test_framework.legacy_pool import job_target, merged_pool
+from test_framework.legacy_pool import checked_template, job_target, merged_pool
 from test_framework.mininode import COIN, CTransaction, FromHex
 from test_framework.p2mr import (FalconKey, K1Key, ShrincsKey, Leaf, T, key_commitment,
                                  merkle_root, sign_message, spend_digest, witness_for)
 from test_framework.p2mr_legacy import P521Key, envelope, output
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import (assert_equal, assert_raises_jsonrpc, connect_nodes, start_node,
-                                 stop_node, sync_blocks, rpc_port)
+from test_framework.util import (assert_equal, assert_raises, assert_raises_jsonrpc, connect_nodes, start_node,
+                                 stop_node, sync_blocks, rpc_port, initialize_datadir)
 from pq_pool_evidence import observe_legacy, confirm_litecoin
 
 
@@ -152,6 +152,78 @@ class ColdPolicy:
         return txid
 
 
+class WalletUpgrade(BitcoinTestFramework):
+    """Restore a funded v1.14.9 wallet without reusing its chain directory."""
+
+    def __init__(self):
+        super().__init__()
+        self.num_nodes = 2
+        self.setup_clean_chain = True
+
+    def setup_network(self):
+        self.old_dir = str(Path(self.options.tmpdir) / "before")
+        initialize_datadir(self.old_dir, 1)
+        old = os.environ["DOGECOIND_LEGACY"]
+        self.nodes = [start_node(0, self.options.tmpdir, binary=old),
+                      start_node(1, self.old_dir, binary=old)]
+        connect_nodes(self.nodes[1], 0)
+
+    def run_test(self):
+        payer, owner = self.nodes
+        payer.generate(70)
+        sync_blocks(self.nodes)
+        address = owner.getnewaddress()
+        source = payer.sendtoaddress(address, 20)
+        payer.generate(1)
+        sync_blocks(self.nodes)
+        assert_equal(owner.getbalance(), 20)
+        owner.backupwallet("old.dat")
+        stop_node(self.nodes.pop(), 1)
+        fresh = Path(self.options.tmpdir) / "node1" / "regtest"
+        fresh.mkdir(exist_ok=True)
+        shutil.copyfile(Path(self.old_dir) / "node1/regtest/backups/old.dat", fresh / "old.dat")
+        wallet = start_node(1, self.options.tmpdir, ["-wallet=old.dat", "-rescan", "-txindex",
+                                                    "-acceptnonstdtxn=0", "-legacyp2mrheight=90"])
+        self.nodes.append(wallet)
+        connect_nodes(wallet, 0)
+        sync_blocks(self.nodes)
+        assert wallet.validateaddress(address)["ismine"]
+        assert_equal(wallet.getbalance(), 20)
+        assert_equal(wallet.listlegacyp2mr(), [])
+        genesis = bytes.fromhex(wallet.getblockhash(0))[::-1]
+        policy = ColdPolicy(genesis, 1, [[K1Key(), ShrincsKey()]])
+        assert policy.register(wallet)["requires_pq"]
+        assert_raises_jsonrpc(-8, "Inactive", wallet.fundlegacyp2mr, policy.script.hex(), 10)
+        payer.generate(18)
+        sync_blocks(self.nodes)
+        assert_equal(wallet.getblockcount(), 89)
+        fund = wallet.fundlegacyp2mr(policy.script.hex(), 10)
+        decoded = wallet.decoderawtransaction(fund["hex"])
+        assert_equal([vin["txid"] for vin in decoded["vin"]], [source])
+        assert decoded["vin"][0]["scriptSig"]["asm"].endswith(wallet.validateaddress(address)["pubkey"])
+        assert_equal(decoded["vout"][fund["vout"]]["scriptPubKey"]["hex"], policy.script.hex())
+        assert_equal(fund["change_amount"] + fund["fee"], 10)
+        assert "change_warning" in fund
+        txid = wallet.sendrawtransaction(fund["hex"])
+        point = [txid, fund["vout"]]
+        assert not wallet.gettxout(*point)["p2mrenforced"]
+        wallet.generate(1)
+        sync_blocks(self.nodes)
+        coin = wallet.gettxout(*point)
+        assert coin["p2mrenforced"] and coin["creationheight"] == 90
+        change = wallet.gettxout(txid, fund["change_vout"])
+        assert_equal(change["value"], fund["change_amount"])
+        assert_equal(change["scriptPubKey"]["type"], "pubkeyhash")
+        assert "p2mrenforced" not in change
+        assert_equal(wallet.getbalance(), fund["change_amount"])
+        spend = policy.sweep(wallet, point, 0, "p2mr:" + policy.script.hex(), 800, "stateless")
+        wallet.generate(1)
+        sync_blocks(self.nodes)
+        assert wallet.gettxout(spend, 0)["p2mrenforced"]
+        assert_equal(payer.gettxout(spend, 0)["value"], 9)
+        print("v1.14.9 backup, P2PKH disclosure, ordinary change and KS rollover passed")
+
+
 class WalletPool(BitcoinTestFramework):
     def __init__(self):
         super().__init__()
@@ -258,6 +330,8 @@ class WalletPool(BitcoinTestFramework):
         trees = [original, policy, policy, policy, all_keys]
         for tree in trees:
             fund = n.fundlegacyp2mr(tree.script.hex(), 10)
+            assert_equal("warning" in fund, tree is policy)
+            assert_equal("change_warning" in fund, "change_vout" in fund)
             tx = n.sendrawtransaction(fund["hex"])
             points.append([tx, fund["vout"]])
             assert not n.gettxout(*points[-1])["p2mrenforced"]
@@ -329,6 +403,14 @@ class WalletPool(BitcoinTestFramework):
         assert_equal(jobs(), fresh)
         n.setmocktime(mock + 61)
         ready = jobs()
+        # Also exercise the adapter boundary without optional Litecoin fixtures.
+        direct = n.getblocktemplate({"rules": []})
+        adapter = {k: v for k, v in direct.items() if not k.startswith(("legacyp2mr", "p2mr"))}
+        adapter["auxpow"] = dict(chainid=98, target=direct["target"], coinbasevalue=direct["coinbasevalue"])
+        assert_equal(checked_template(adapter, direct)["p2mrcostlimit"], 200000)
+        assert_raises(ValueError, checked_template, dict(adapter, p2mrcostlimit=200000.0), direct)
+        assert_raises(ValueError, checked_template, dict(adapter, legacyp2mrvoting=True), direct)
+        assert_raises(ValueError, checked_template, dict(adapter, transactions=[]), direct)
         for j in ready:
             info = j["legacyp2mr"]
             assert_equal({t["txid"]: t["cost"] for t in info["spends"]}, spends)
@@ -426,4 +508,4 @@ class WalletPool(BitcoinTestFramework):
 
 
 if __name__ == "__main__":
-    WalletPool().main()
+    (WalletUpgrade if os.getenv("P2MR_WALLET_UPGRADE") == "1" else WalletPool)().main()

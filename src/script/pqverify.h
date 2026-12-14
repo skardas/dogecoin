@@ -24,7 +24,7 @@ bool VerifyShrincsPoP(const std::vector<unsigned char>& pk, const std::vector<un
 /** True if this build can verify the given suite. */
 bool PQSuiteAvailable(unsigned char suite);
 
-// Full regtest profile, including the comparison suite. Run after ECC initialization.
+// Selected profile only. Legacy requires P, witness requires H. Run after ECC initialization.
 bool CheckP2MRBackends(bool legacy = false);
 
 #endif // DOGECOIN_SCRIPT_PQVERIFY_H

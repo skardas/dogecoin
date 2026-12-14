@@ -1243,7 +1243,7 @@ bool AppInitSanityChecks()
     if ((Params().GetConsensus(0).P2MRHeight != std::numeric_limits<int>::max() ||
          Params().GetConsensus(0).HasLegacyP2MR()) &&
         !CheckP2MRBackends(Params().GetConsensus(0).HasLegacyP2MR()))
-        return InitError("P2MR regtest requires all profile known answers (including P-521 for legacy) and liboqs 0.12.0.");
+        return InitError("P2MR regtest requires all profile known answers (K/P/F/S for legacy, K/F/S/H for witness) and liboqs 0.12.0.");
 
     // Sanity check
     if (!InitSanityCheck())

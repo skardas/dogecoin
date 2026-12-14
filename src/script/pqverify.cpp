@@ -80,9 +80,15 @@ bool VerifyP521(const std::vector<unsigned char>& pk, const std::vector<unsigned
 const OQS_SIG* Backend(unsigned char suite)
 {
     using Handle = std::unique_ptr<OQS_SIG, decltype(&OQS_SIG_free)>;
-    static const Handle falcon(OQS_SIG_new(OQS_SIG_alg_falcon_padded_1024), OQS_SIG_free);
-    static const Handle sphincs(OQS_SIG_new(OQS_SIG_alg_sphincs_sha2_128s_simple), OQS_SIG_free);
-    return suite == P2MR_SUITE_FALCON ? falcon.get() : sphincs.get();
+    if (suite == P2MR_SUITE_FALCON) {
+        static const Handle falcon(OQS_SIG_new(OQS_SIG_alg_falcon_padded_1024), OQS_SIG_free);
+        return falcon.get();
+    }
+    if (suite == P2MR_SUITE_SLHDSA) {
+        static const Handle sphincs(OQS_SIG_new(OQS_SIG_alg_sphincs_sha2_128s_simple), OQS_SIG_free);
+        return sphincs.get();
+    }
+    return nullptr;
 }
 
 bool VerifyOQS(unsigned char suite, const std::vector<unsigned char>& pk, const std::vector<unsigned char>& sig, const uint256& msg)
@@ -160,7 +166,8 @@ try {
         (legacy && (!check(P2MR_SUITE_P521, KAT_P_PK, KAT_P_SIG) ||
                     PQVerifySignature(P2MR_SUITE_P521, ParseHex(KAT_P_PK), ParseHex(KAT_P_HIGH_S), uint256()))) ||
         !check(P2MR_SUITE_FALCON, KAT_F_PK, KAT_F_SIG) ||
-        !check(P2MR_SUITE_SLHDSA, KAT_H_PK, KAT_H_SIG)) return false;
+        // H is a witness-only suite. It cannot authorize a legacy leaf.
+        (!legacy && !check(P2MR_SUITE_SLHDSA, KAT_H_PK, KAT_H_SIG))) return false;
     if (legacy) {
         // A backend can accept the positive and wrong-message vectors while
         // silently normalizing non-canonical signatures. Check the negative

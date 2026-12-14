@@ -91,15 +91,21 @@ def checked_template(adapter, direct):
     meta = adapter["auxpow"]
     if meta["chainid"] != 98 or meta["target"] != direct["target"] or meta["coinbasevalue"] != direct["coinbasevalue"]:
         raise ValueError("inconsistent adapter parameters")
+    # Absent deployment fields can be significant (e.g. fixed height).
+    # Never carry an adapter-only vote or budget into a rebuilt coinbase.
+    for field in adapter:
+        if field.startswith(("legacyp2mr", "p2mr")) and field not in direct:
+            raise ValueError("unexpected " + field)
     result = dict(adapter)
     for field, value in direct.items():
         if field.startswith(("legacyp2mr", "p2mr")):
-            if field in adapter and adapter[field] != value:
+            if field in adapter and (type(adapter[field]) is not type(value) or adapter[field] != value):
                 raise ValueError("conflicting " + field)
             result[field] = value
     if "legacy_p2mr" in direct["rules"]:
         costs = [t["p2mrcost"] for t in direct["transactions"]]
-        if any(c < 0 or c > direct["p2mrtxcostlimit"] for c in costs) or sum(costs) > direct["p2mrcostlimit"]:
+        if (any(type(c) is not int or c < 0 or c > direct["p2mrtxcostlimit"] for c in costs)
+                or sum(costs) > direct["p2mrcostlimit"]):
             raise ValueError("invalid validation budget")
     return result
 

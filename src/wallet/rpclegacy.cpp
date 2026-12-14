@@ -250,7 +250,8 @@ UniValue ListLegacy(const JSONRPCRequest& request)
 UniValue FundLegacy(const JSONRPCRequest& request)
 {
     if (request.fHelp || request.params.size() != 2)
-        throw std::runtime_error("fundlegacyp2mr scriptPubKey amount\nCreate signed wallet funding for a registered active policy. Does not broadcast.");
+        throw std::runtime_error("fundlegacyp2mr scriptPubKey amount\nCreate signed wallet funding for a registered active policy. Does not broadcast.\n"
+            "Only the requested output goes to the registered policy. change_vout and change_amount, if present, remain ordinary wallet funds.");
     RequireProfile();
     LOCK2(cs_main, pwalletMain->cs_wallet);
     const auto raw = ReadHex(request.params[0], 46);
@@ -273,6 +274,13 @@ UniValue FundLegacy(const JSONRPCRequest& request)
     result.pushKV("hex", EncodeHexTx(*tx.tx));
     result.pushKV("fee", ValueFromAmount(fee));
     result.pushKV("vout", position == 0 ? 1 : 0);
+    // A partial transfer does not migrate the change. Keep policy warnings
+    // separate so a classical fallback cannot be hidden by a change warning.
+    if (position != -1) {
+        result.pushKV("change_vout", position);
+        result.pushKV("change_amount", ValueFromAmount(tx.tx->vout.at(position).nValue));
+        result.pushKV("change_warning", "Change remains in the ordinary wallet without P2MR protection");
+    }
     return result;
 }
 
