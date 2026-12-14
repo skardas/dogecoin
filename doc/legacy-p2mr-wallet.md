@@ -15,6 +15,27 @@ The four wallet RPCs require the legacy regtest profile. Use either `-legacyp2mr
 
 The executable example in [p2mr-wallet-aux.py](../qa/rpc-tests/p2mr-wallet-aux.py) builds and signs with independent Python encoders. Its disposable keys and test signer are unsuitable for custody.
 
+### Choosing a hybrid policy
+
+Provide the full tree explicitly. The wallet reports `wallet_preset` from that tree. It never adds a branch or changes an existing script. In the examples below, replace each placeholder with the corresponding public key in hex and keep the suite byte.
+
+| Wallet choice | Version | Leaves | Stateless spend | Verification units |
+|---|---|---|---:|---:|
+| KS, suggested | 1 or 2 | `[["50<K>","54<S>"]]` | 6,120 bytes (v1) | 800 |
+| PS, optional | 2 | `[["52<P>","54<S>"]]` | 6,223 bytes | 1,250 |
+
+Both signatures are mandatory. Generate independent keys. PS replaces secp256k1 with P-521 while keeping SHRINCS mandatory. Both curves are classical. The figures cover one input with a single leaf and one P2PKH output. The output itself has no PQ requirement. Verification units measure the regtest budget. Actual fees and CPU time need separate measurements.
+
+All other trees report `custom`. Check `requires_pq` across the entire tree. The zero-based indices in `classical_only_leaves` identify every path that permits K, P or KP alone. Any such path rules out a PQ-protected label. If you cannot verify all paths and the coin's enforcement status, leave protection unconfirmed.
+
+For example, `[[P,S],[P]]` has `classical_only_leaves=[1]`. Spending through leaf 0 reports `leaf_requires_pq=true` and `requires_pq=false`. Policy preview, registration, listing and funding return `warning` for this tree. Both spend calls return `input_warning` for the source and independently report `warning` if the destination permits a non-PQ spend. Always check ordinary funding change separately.
+
+Run the comparison from `qa/rpc-tests` with the legacy test build and `DOGECOIND` set.
+
+```sh
+P2MR_WALLET_PRESETS=1 python3 p2mr-wallet-aux.py --srcdir=/src/src
+```
+
 ## P5 external SHRINCS signer
 
 Use only isolated regtest and disposable keys. The wallet accepts an externally
