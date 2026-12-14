@@ -52,13 +52,16 @@ BOOST_AUTO_TEST_CASE(legacy_policy_atomic_retry)
     CScript script;
     script << vector<unsigned char>(32, 1) << OP_NOP10 << OP_DROP;
     for (int i = 0; i < 9; ++i) script << OP_2DROP;
-    script << OP_1;
+    CScript retired(script);
+    retired << OP_1;
+    script << OP_DROP << OP_1;
     const auto key = [&](const string& type) {
         return make_pair(type, static_cast<const CScriptBase&>(script));
     };
     const string saved = "ordered descriptor";
     {
         PolicyDB db;
+        BOOST_CHECK(!db.WriteLegacyPolicy(retired, saved));
         BOOST_REQUIRE(db.TxnBegin());
         BOOST_CHECK(!db.WriteLegacyPolicy(script, saved));
         BOOST_REQUIRE(db.TxnAbort());

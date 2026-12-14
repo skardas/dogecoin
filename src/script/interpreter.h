@@ -134,7 +134,7 @@ struct PrecomputedTransactionData
 
 /** PQ prototype constants (private test fixtures, DIP section 3.3). */
 static const unsigned char P2MR_SUITE_SECP256K1 = 0x50; //!< K: ECDSA secp256k1, 64-byte compact r||s, low-S, signs SpendMsg directly
-static const unsigned char P2MR_SUITE_P521 = 0x52; //!< P: extended legacy only, SHA512(M_i), 66-byte r and s
+static const unsigned char P2MR_SUITE_P521 = 0x52; //!< P: legacy v2 only, SHA512(M_i), 66-byte r and s
 static const unsigned char P2MR_SUITE_FALCON = 0x53;  //!< F: Falcon-padded-1024
 static const unsigned char P2MR_SUITE_SHRINCS = 0x54; //!< S: SHRINCS v0.2.0, pinned regtest profile
 static const unsigned char P2MR_SUITE_SLHDSA = 0x55;  //!< H: SPHINCS+-SHA2-128s-simple, regtest stand-in for a hash-based suite
@@ -143,8 +143,8 @@ static const unsigned char P2MR_CONTROL_BYTE = 0xd1;
 static const unsigned int P2MR_MAX_DEPTH = 8;
 // Validates all structural fields without hashing or invoking a backend.
 // The normalized stack is an internal container only, never a wire witness.
-bool DecodeLegacyP2MR(const CScript& scriptSig, CScriptWitness& decoded, ScriptError* serror, bool extended = false);
-bool GetP2MRInputCost(const CScriptWitness& witness, int64_t& cost, ScriptError* serror, bool extended = false);
+bool DecodeLegacyP2MR(const CScript& scriptSig, CScriptWitness& decoded, ScriptError* serror);
+bool GetP2MRInputCost(const CScriptWitness& witness, int64_t& cost, ScriptError* serror, bool legacyV2 = false);
 
 enum SigVersion
 {
@@ -155,8 +155,8 @@ enum SigVersion
 /** PQ prototype P2MR helpers (exposed for tests and wallets). */
 uint256 P2MRKeyCommitment(unsigned char suite, const std::vector<unsigned char>& pubkey);
 uint256 P2MRLeafHash(const std::vector<unsigned char>& body);
-uint256 LegacyP2MRLeafHash(const uint256& inner, bool extended);
-uint256 LegacyP2MRSpendHash(const uint256& digest, bool extended);
+uint256 LegacyP2MRLeafHash(const uint256& inner);
+uint256 LegacyP2MRSpendHash(const uint256& digest);
 uint256 P2MRBranchHash(const uint256& a, const uint256& b);
 uint256 P2MRSignMessage(unsigned char suite, const uint256& keyCommitment, const uint256& spendDigest);
 

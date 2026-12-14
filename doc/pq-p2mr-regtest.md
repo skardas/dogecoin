@@ -4,16 +4,16 @@
 
 See the [wallet guide](legacy-p2mr-wallet.md#p5-external-shrincs-signer)
 for opt-in stateful spend finalization, checkpoint and journal tests and stateless recovery.
-The wallet and signer are separate. The P5 tests exercise both output templates
+The wallet and signer are separate. The P5 tests exercise the v2 output template
 under fixed height and voting without changing consensus.
 
 ## Optional P-521 on fresh legacy regtest chains
 
-The 45-byte output retains the original 18 pushes and K/F/S rules. An
-extended 46-byte output inserts one extra OP_DROP before the final OP_1.
-Only that exact template accepts 19 pushes, up to four distinct suites
-and P (private ID 0x52). The two extra hash tags are DogePQ/LegacyLeaf/v2
-and DogePQ/LegacySpend/v2. Do not mix v1 and v2 roots or signatures.
+Only the 46-byte v2 template activates. It requires 19 pushes and accepts
+up to four distinct suites, K, P, F and S. The leaf and spend domains are
+DogePQ/LegacyLeaf/v2 and DogePQ/LegacySpend/v2. The old 45-byte script
+has no PQ authorization check. Never send coins to it. The profile guard
+rejects data directories from dual-template builds.
 The witness profile is unchanged. Use fresh data directories and upgraded
 validators. Old nodes do not enforce the new template. Never fund it on a
 public network.
@@ -56,17 +56,12 @@ both AuxPoW RPCs, expiry, alternate histories, restart and reindex.
 Set P2MR_LEGACY_SIGNALING=sustained to exercise 57 votes within the old
 observer's 100-block warning window. Both runs inspect its debug log.
 
-## Historical P1 baseline (18 pushes)
+## Legacy v2 tests
 
-Run `qa/rpc-tests/p2mr-legacy.py` with the prototype as DOGECOIND and an unmodified v1.14.9 binary as DOGECOIND_LEGACY. The Docker runner includes it. Use fresh regtest data and `-legacyp2mrheight=90` alone. The two witness height options conflict with this mode. No public activation or opcode assignment exists.
-
-The exact output is PUSH32 R, NOP10, DROP, nine 2DROP instructions and OP_1. Never fund it outside the experiment. Legacy nodes accept the stack cleanup without verifying any PQ signature. The new profile requires exactly eighteen minimal pushes carrying depth, control, path, body and ordered key/signature pairs. Only K/F/S are allowed. Both the leaf and signature digest have an additional legacy domain tag. The internal decoded stack never goes on the wire as witness.
-
-The test covers seven policies with eleven signed spends, two strict nodes, one unchanged observer, scriptSig and block checks, template costs, reindex and reorganization. The wallet only signs funding. Test keys and authorization data come from the Python harness.
-
-P1 retains the legacy P0 wire format and data-directory identifier. It rejects envelopes above the derived 9,407-byte maximum early and checks suite ordering while decoding. The process-local, bounded positive cache covers only legacy P2MR signatures. Its key separates the profile, suite, signed message, length-prefixed public key and signature. Hits never bypass structural checks or cost accounting.
-
-The full P1 C++ test binary passed 267 cases. Run `P2MR_LEGACY_BUDGET=1 python3 qa/rpc-tests/p2mr-budget.py --srcdir="$PWD/src"` in the configured image. The budget test uses a 990,000-byte miner target and disables the priority area to exercise the PQ ceiling. It checks 20,000 and 200,000 units inclusive, rejection at +50, repeated proposals, a zero-cost ordinary payment, rollback and mining the overflow transaction in the next block. The second node uses the minimum signature cache. The Docker cross-check runs the witness and legacy profiles separately.
+Use the [wallet and test guide](legacy-p2mr-wallet.md). The fixed-height and
+voting tests each cover all 15 nonempty policies with both SHRINCS modes
+where applicable, plus both sides of four alternative paths. The budget
+test covers the per-transaction and block limits.
 
 ## Witness P1 baseline
 

@@ -75,12 +75,12 @@ def observe_legacy(full, legacy, job, txid):
         prev = full("getrawtransaction", vin["txid"], 1)
         script = bytes.fromhex(prev["vout"][vin["vout"]]["scriptPubKey"]["hex"])
         suffix = bytes.fromhex("b975" + "6d"*9)
-        if script[:1] != b"\x20" or script[33:] not in (suffix + b"\x51", suffix + b"\x75\x51"):
+        if script[:1] != b"\x20" or script[33:] != suffix + b"\x75\x51":
             continue
         source = full("getblockheader", prev["blockhash"])
         h = source["height"]
         if activation <= h <= height and full("getblockhash", h) == prev["blockhash"]:
-            covered.append(dict(txid=vin["txid"], vout=vin["vout"], height=h, version=len(script)-44))
+            covered.append(dict(txid=vin["txid"], vout=vin["vout"], height=h, version=2))
     require(covered, "no enforced legacy P2MR input")
     for rpc in (full, legacy):
         require(rpc("getblockhash", height) == job and rpc("getbestblockhash") == tip, "chain disagreement")

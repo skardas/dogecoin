@@ -34,13 +34,14 @@ class ColdPolicy:
     """Independent reference, disposable keys only. No signer accepts a blind digest."""
     def __init__(self, genesis, version, rows):
         self.genesis = genesis
+        assert version == 2
         self.version = version
         self.leaves = [Leaf(keys) for keys in rows]
         self.keys = [[(bytes([k.suite]) + k.pk).hex() for k in leaf.signers] for leaf in self.leaves]
         for leaf in self.leaves:
             leaf.hash = T("DogePQ/LegacyLeaf/v%d" % version, leaf.hash)
         self.root, self.paths = merkle_root([leaf.hash for leaf in self.leaves])
-        self.script = output(self.root, version == 2)
+        self.script = output(self.root)
 
     def check_policy(self, result, warning="warning"):
         suites = [[k.suite for k in leaf.signers] for leaf in self.leaves]
@@ -160,7 +161,7 @@ class ColdPolicy:
             assert_equal(response["leaf_requires_pq"], request["leaf_requires_pq"])
         assert_equal((result["p2mrcost"], result["shrincs_mode"]), (cost, mode))
         payload = bytes([len(path)]) + stack[-1] + stack[-2] + b"".join(stack[:-2])
-        tx.vin[0].scriptSig = envelope(payload, self.version == 2)
+        tx.vin[0].scriptSig = envelope(payload)
         assert_equal(result["hex"], tx.serialize().hex())
         txid = n.sendrawtransaction(result["hex"])
         assert_raises_jsonrpc(-8, "Unavailable", n.spendlegacyp2mr, *args)
@@ -183,14 +184,14 @@ class WalletPresets(BitcoinTestFramework):
         n.generate(90)
         genesis = bytes.fromhex(n.getblockhash(0))[::-1]
         k, p, s = K1Key(), P521Key(), ShrincsKey()
-        ks = ColdPolicy(genesis, 1, [[k, s]])
+        ks = ColdPolicy(genesis, 2, [[k, s]])
         ps = ColdPolicy(genesis, 2, [[p, s]])
         mixed = ColdPolicy(genesis, 2, [[p, s], [p]])
-        for version, rows in [(1, [[s], [k]]), (2, [[p], [s]]), (2, [[k], [p, s], [k, p]]),
+        for version, rows in [(2, [[s], [k]]), (2, [[p], [s]]), (2, [[k], [p, s], [k, p]]),
                               (2, [[k, s]]), (2, [[k, s], [p, s]])]:
             tree = ColdPolicy(genesis, version, rows)
             tree.check_policy(n.legacyp2mrpolicy(version, tree.keys))
-        assert_raises_jsonrpc(-8, "Invalid suite", n.legacyp2mrpolicy, 1, ps.keys)
+        assert_raises_jsonrpc(-8, "template version", n.legacyp2mrpolicy, 1, ps.keys)
         points = []
         for tree in (ks, ps, mixed):
             tree.register(n)
@@ -209,12 +210,12 @@ class WalletPresets(BitcoinTestFramework):
         assert "warning" in preview
         mixed.sweep(n, points[2], 0, "p2mr:" + ps.script.hex(), 1250, "stateless", destination_pq=True)
         address = n.getnewaddress()
-        for tree, point, cost, size in [(ks, points[0], 800, 6120), (ps, points[1], 1250, 6223)]:
+        for tree, point, cost, size in [(ks, points[0], 800, 6121), (ps, points[1], 1250, 6223)]:
             txid = tree.sweep(n, point, 0, address, cost, "stateless")
             assert_equal(len(bytes.fromhex(n.getrawtransaction(txid))), size)
         n.generate(1)
         assert_equal(n.getrawmempool(), [])
-        print("KS 6120 bytes / 800 units, PS 6223 bytes / 1250 units, classical bypass warnings passed")
+        print("KS 6121 bytes / 800 units, PS 6223 bytes / 1250 units, classical bypass warnings passed")
 
 
 class WalletUpgrade(BitcoinTestFramework):
@@ -266,7 +267,7 @@ class WalletUpgrade(BitcoinTestFramework):
         assert_equal(wallet.getbalance(), 20)
         assert_equal(wallet.listlegacyp2mr(), [])
         genesis = bytes.fromhex(wallet.getblockhash(0))[::-1]
-        policy = ColdPolicy(genesis, 1, [[K1Key(), ShrincsKey()]])
+        policy = ColdPolicy(genesis, 2, [[K1Key(), ShrincsKey()]])
         assert policy.register(wallet)["requires_pq"]
         assert_raises_jsonrpc(-8, "Inactive", wallet.fundlegacyp2mr, policy.script.hex(), 10)
         payer.generate(18)
@@ -349,16 +350,17 @@ class WalletPool(BitcoinTestFramework):
             s, seed = LegacySigner.create(journal, checkpoint)
         else:
             s = ShrincsKey()
-        original = ColdPolicy(genesis, 1, [[k, s if self.stateful else f]])
+        original = ColdPolicy(genesis, 2, [[k, s if self.stateful else f]])
         policy = ColdPolicy(genesis, 2, [[k, p], [p, f], [s]])
         all_keys = ColdPolicy(genesis, 2, [[k, p, f, s]])
-        assert_raises_jsonrpc(-8, "Invalid suite", n.legacyp2mrpolicy, 1, [policy.keys[0]])
+        assert_raises_jsonrpc(-8, "template version", n.legacyp2mrpolicy, 1, [policy.keys[0]])
         assert_raises_jsonrpc(-8, "unsorted", n.legacyp2mrpolicy, 2, [list(reversed(policy.keys[0]))])
         assert_raises_jsonrpc(-8, "Repeated", n.legacyp2mrpolicy, 2, policy.keys[:1] * 2)
         assert_raises_jsonrpc(-8, "registered", n.fundlegacyp2mr, policy.script.hex(), 10)
+        assert_raises_jsonrpc(-8, "template version", n.legacyp2mrpolicy, 1, original.keys)
         assert_raises_jsonrpc(-8, "template version", n.legacyp2mrpolicy, 3, original.keys)
         assert_raises_jsonrpc(-8, "16 leaves", n.legacyp2mrpolicy, 2, policy.keys * 6)
-        assert_raises_jsonrpc(-8, "AND leaf", n.legacyp2mrpolicy, 1, [[]])
+        assert_raises_jsonrpc(-8, "AND leaf", n.legacyp2mrpolicy, 2, [[]])
         assert_raises_jsonrpc(-8, "oversized hex", n.legacyp2mrpolicy, 2, [["xx"]])
         assert original.register(n)["requires_pq"]
         assert not policy.register(n)["requires_pq"]
@@ -552,7 +554,7 @@ class WalletPool(BitcoinTestFramework):
         assert_equal(observe_legacy(rpc(recovered), rpc(old), job["hash"], rollover)["covered"][0]["version"], 2)
         txid = first_spend
         check = observe_legacy(rpc(self.nodes[3]), rpc(self.nodes[4]), job["hash"], txid)
-        assert_equal(check["covered"][0]["version"], 1)
+        assert_equal(check["covered"][0]["version"], 2)
         if pool:
             assert_equal(sorted(pool.records), [60, 90, 91])
             assert_equal(check["parent_hash"], pool.records[91])

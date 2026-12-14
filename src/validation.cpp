@@ -610,13 +610,12 @@ static bool CheckP2MRCost(const CTransaction& tx, const CCoinsViewCache& inputs,
         CScriptWitness normalized;
         int64_t units;
         ScriptError err;
-        const bool extended = legacy && script.IsExtendedLegacyP2MR();
         if (legacy) {
             if (!script.IsLegacyP2MR()) continue;
-            if (!DecodeLegacyP2MR(in.scriptSig, normalized, &err, extended))
+            if (!DecodeLegacyP2MR(in.scriptSig, normalized, &err))
                 return state.Invalid(false, REJECT_INVALID, ScriptErrorString(err));
         } else if (script.size() != 34 || script[0] != OP_2 || script[1] != 32) continue;
-        if (!GetP2MRInputCost(legacy ? normalized : in.scriptWitness, units, &err, extended))
+        if (!GetP2MRInputCost(legacy ? normalized : in.scriptWitness, units, &err, legacy))
             return state.Invalid(false, REJECT_INVALID, ScriptErrorString(err));
         if (!AddP2MRCost(cost, units, MAX_P2MR_TX_COST))
             return state.Invalid(false, REJECT_INVALID, "bad-txns-p2mr-cost");

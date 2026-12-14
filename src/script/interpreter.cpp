@@ -1285,14 +1285,14 @@ uint256 P2MRLeafHash(const bytes_t& body)
     return VersionedP2MRLeafHash(body, P2MR_LEAF_VERSION);
 }
 
-uint256 LegacyP2MRLeafHash(const uint256& inner, bool extended)
+uint256 LegacyP2MRLeafHash(const uint256& inner)
 {
-    return TaggedHash(extended ? "DogePQ/LegacyLeaf/v2" : "DogePQ/LegacyLeaf/v1", bytes_t(inner.begin(), inner.end()));
+    return TaggedHash("DogePQ/LegacyLeaf/v2", bytes_t(inner.begin(), inner.end()));
 }
 
-uint256 LegacyP2MRSpendHash(const uint256& digest, bool extended)
+uint256 LegacyP2MRSpendHash(const uint256& digest)
 {
-    return TaggedHash(extended ? "DogePQ/LegacySpend/v2" : "DogePQ/LegacySpend/v1", bytes_t(digest.begin(), digest.end()));
+    return TaggedHash("DogePQ/LegacySpend/v2", bytes_t(digest.begin(), digest.end()));
 }
 
 uint256 P2MRBranchHash(const uint256& a, const uint256& b)
@@ -1315,7 +1315,7 @@ uint256 P2MRSignMessage(unsigned char suite, const uint256& keyCommitment, const
     return TaggedHash("DogePQ/Sign/v1", d);
 }
 
-bool GetP2MRInputCost(const CScriptWitness& witness, int64_t& cost, ScriptError* serror, bool extended)
+bool GetP2MRInputCost(const CScriptWitness& witness, int64_t& cost, ScriptError* serror, bool legacyV2)
 {
     cost = 0;
     const std::vector<std::vector<unsigned char> >& stack = witness.stack;
@@ -1336,7 +1336,7 @@ bool GetP2MRInputCost(const CScriptWitness& witness, int64_t& cost, ScriptError*
         if (nKeys != 1 || body.size() != 66 || body[1] != P2MR_SUITE_SHRINCS ||
             stack.size() != 5 || stack[2].size() > P2MR_EXTENSION_LIMIT)
             return set_error(serror, SCRIPT_ERR_P2MR_WITNESS);
-    } else if (nKeys < 1 || nKeys > (extended ? 4U : 3U) || body.size() != 1 + 33 * (size_t)nKeys ||
+    } else if (nKeys < 1 || nKeys > (legacyV2 ? 4U : 3U) || body.size() != 1 + 33 * (size_t)nKeys ||
                stack.size() != 2 + 2 * (size_t)nKeys) {
         return set_error(serror, SCRIPT_ERR_P2MR_WITNESS);
     }
@@ -1345,7 +1345,7 @@ bool GetP2MRInputCost(const CScriptWitness& witness, int64_t& cost, ScriptError*
     for (unsigned int i = 0; i < nKeys; i++) {
         const unsigned char suite = body[1 + 33 * i];
         if ((int)suite <= prevSuite) return set_error(serror, SCRIPT_ERR_P2MR_WITNESS); // strictly increasing: no duplicates, no reordering
-        if (suite == P2MR_SUITE_P521 && !extended)
+        if (suite == P2MR_SUITE_P521 && !legacyV2)
             return set_error(serror, SCRIPT_ERR_P2MR_SUITE);
         prevSuite = suite;
         size_t pkLen, sigLen;
@@ -1360,18 +1360,18 @@ bool GetP2MRInputCost(const CScriptWitness& witness, int64_t& cost, ScriptError*
     return set_success(serror);
 }
 
-// Legacy v1/v2: 18/19 minimal pushes, full chunks before a final short chunk,
+// Legacy v2: 19 minimal pushes, full chunks before a final short chunk,
 // followed only by empty pushes. Data lengths are intrinsic to the leaf.
-bool DecodeLegacyP2MR(const CScript& scriptSig, CScriptWitness& decoded, ScriptError* serror, bool extended)
+bool DecodeLegacyP2MR(const CScript& scriptSig, CScriptWitness& decoded, ScriptError* serror)
 {
     decoded.stack.clear();
-    // Depth eight, stateless S. KFS: 9353 + 54. KPFS: 9585 + 56.
-    if (scriptSig.size() > (extended ? 9641U : 9407U)) return set_error(serror, SCRIPT_ERR_SCRIPT_SIZE);
+    // Depth eight, stateless S. KPFS: 9585 + 56.
+    if (scriptSig.size() > 9641U) return set_error(serror, SCRIPT_ERR_SCRIPT_SIZE);
     auto pc = scriptSig.begin();
     bytes_t data;
     data.reserve(scriptSig.size());
     bool ended = false;
-    for (int i = 0; i < (extended ? 19 : 18); ++i) {
+    for (int i = 0; i < 19; ++i) {
         opcodetype op;
         bytes_t item;
         if (!scriptSig.GetOp(pc, op, item)) return set_error(serror, SCRIPT_ERR_P2MR_WITNESS);
@@ -1387,7 +1387,7 @@ bool DecodeLegacyP2MR(const CScript& scriptSig, CScriptWitness& decoded, ScriptE
     if (pc != scriptSig.end() || data.size() < 3 || data[0] > P2MR_MAX_DEPTH || data[1] != P2MR_CONTROL_BYTE)
         return set_error(serror, SCRIPT_ERR_P2MR_WITNESS);
     const size_t body = 2 + 32 * data[0];
-    if (body >= data.size() || data[body] < 1 || data[body] > (extended ? 4 : 3))
+    if (body >= data.size() || data[body] < 1 || data[body] > 4)
         return set_error(serror, SCRIPT_ERR_P2MR_WITNESS);
     const size_t endBody = body + 1 + 33 * data[body];
     if (endBody > data.size()) return set_error(serror, SCRIPT_ERR_P2MR_WITNESS);
@@ -1398,7 +1398,7 @@ bool DecodeLegacyP2MR(const CScript& scriptSig, CScriptWitness& decoded, ScriptE
             return set_error(serror, SCRIPT_ERR_P2MR_SUITE);
         size_t pk = 0, sig = 0;
         if (suite == P2MR_SUITE_SECP256K1) { pk = 33; sig = 64; }
-        else if (extended && suite == P2MR_SUITE_P521) { pk = 67; sig = 132; }
+        else if (suite == P2MR_SUITE_P521) { pk = 67; sig = 132; }
         else if (suite == P2MR_SUITE_FALCON) { pk = 1793; sig = 1280; }
         else if (suite == P2MR_SUITE_SHRINCS && pos + 48 < data.size()) {
             pk = 48;
@@ -1416,10 +1416,10 @@ bool DecodeLegacyP2MR(const CScript& scriptSig, CScriptWitness& decoded, ScriptE
     return set_success(serror);
 }
 
-static bool VerifyP2MR(const CScriptWitness& witness, const std::vector<unsigned char>& program, unsigned int flags, const BaseSignatureChecker& checker, ScriptError* serror, bool extended = false)
+static bool VerifyP2MR(const CScriptWitness& witness, const std::vector<unsigned char>& program, unsigned int flags, const BaseSignatureChecker& checker, ScriptError* serror, bool legacyV2 = false)
 {
     int64_t cost;
-    if (!GetP2MRInputCost(witness, cost, serror, extended)) return false;
+    if (!GetP2MRInputCost(witness, cost, serror, legacyV2)) return false;
     const auto& stack = witness.stack;
     const auto& control = stack.back();
     const auto& body = stack[stack.size() - 2];
@@ -1434,7 +1434,7 @@ static bool VerifyP2MR(const CScriptWitness& witness, const std::vector<unsigned
         return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM);
     uint256 leaf = VersionedP2MRLeafHash(body, control[0] & 0xfe);
     if (flags & SCRIPT_VERIFY_LEGACY_P2MR)
-        leaf = LegacyP2MRLeafHash(leaf, extended);
+        leaf = LegacyP2MRLeafHash(leaf);
     uint256 node = leaf;
     for (size_t off = 1; off < control.size(); off += 32) {
         uint256 sibling;
@@ -1447,7 +1447,7 @@ static bool VerifyP2MR(const CScriptWitness& witness, const std::vector<unsigned
     uint256 digest;
     if (!checker.ComputeP2MRSpendDigest(node, leaf, digest)) return set_error(serror, SCRIPT_ERR_P2MR_SIG);
     if (flags & SCRIPT_VERIFY_LEGACY_P2MR)
-        digest = LegacyP2MRSpendHash(digest, extended);
+        digest = LegacyP2MRSpendHash(digest);
     for (unsigned int i = 0; i < nKeys; i++) {
         const unsigned char suite = body[1 + 33 * i];
         uint256 commit;
@@ -1718,12 +1718,11 @@ bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, const C
     if ((flags & SCRIPT_VERIFY_LEGACY_P2MR) && scriptPubKey.IsLegacyP2MR()) {
         if (!witness->IsNull()) return set_error(serror, SCRIPT_ERR_WITNESS_UNEXPECTED);
         CScriptWitness decoded;
-        const bool extended = scriptPubKey.IsExtendedLegacyP2MR();
-        if (!DecodeLegacyP2MR(scriptSig, decoded, serror, extended)) return false;
-        // The exact template consumes 18 or 19 pushes and the root, then pushes true.
+        if (!DecodeLegacyP2MR(scriptSig, decoded, serror)) return false;
+        // The exact template consumes 19 pushes and the root, then pushes true.
         // No changes to EvalScript, P2SH, or OP_NOP10 in any other script.
         bytes_t root(scriptPubKey.begin() + 1, scriptPubKey.begin() + 33);
-        return VerifyP2MR(decoded, root, flags, checker, serror, extended);
+        return VerifyP2MR(decoded, root, flags, checker, serror, true);
     }
 
     if ((flags & SCRIPT_VERIFY_SIGPUSHONLY) != 0 && !scriptSig.IsPushOnly()) {

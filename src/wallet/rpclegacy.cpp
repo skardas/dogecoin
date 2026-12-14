@@ -80,7 +80,6 @@ struct Leaf {
 };
 
 struct Policy {
-    bool extended;
     std::vector<Leaf> leaves;
     uint256 root;
     uint256 orderedLeaves;
@@ -98,13 +97,13 @@ struct Policy {
         return P2MRBranchHash(left, right);
     }
 
-    Policy(int version, const UniValue& tree) : extended(version == 2)
+    Policy(int version, const UniValue& tree)
     {
-        Require(version == 1 || version == 2, "Use template version 1 or 2");
+        Require(version == 2, "Use template version 2");
         Require(tree.isArray() && tree.size() >= 1 && tree.size() <= 16, "Expected 1 to 16 leaves");
         std::set<uint256> seen;
         for (const auto& row : tree.getValues()) {
-            Require(row.isArray() && row.size() >= 1 && row.size() <= (extended ? 4U : 3U), "Invalid AND leaf");
+            Require(row.isArray() && row.size() >= 1 && row.size() <= 4U, "Invalid AND leaf");
             Leaf leaf;
             UniValue encoded(UniValue::VARR);
             leaf.body.push_back(row.size());
@@ -116,7 +115,7 @@ struct Policy {
                 Require(suite > previous, "Duplicate or unsorted suite");
                 previous = suite;
                 const bool k = suite == P2MR_SUITE_SECP256K1;
-                const bool p = suite == P2MR_SUITE_P521 && extended;
+                const bool p = suite == P2MR_SUITE_P521;
                 const bool f = suite == P2MR_SUITE_FALCON;
                 const bool s = suite == P2MR_SUITE_SHRINCS;
                 Require((k && bytes.size() == 34) || (p && bytes.size() == 68) ||
@@ -129,7 +128,7 @@ struct Policy {
                 encoded.push_back(HexStr(bytes));
             }
             if (!leaf.RequiresPQ()) classicalOnlyLeaves.push_back(int(leaves.size()));
-            leaf.hash = LegacyP2MRLeafHash(P2MRLeafHash(leaf.body), extended);
+            leaf.hash = LegacyP2MRLeafHash(P2MRLeafHash(leaf.body));
             Require(seen.insert(leaf.hash).second, "Repeated leaf");
             leaves.push_back(leaf);
             descriptors.push_back(encoded);
@@ -142,7 +141,7 @@ struct Policy {
         Require(!root.IsNull(), "Invalid root");
         script << Bytes(root.begin(), root.end()) << OP_NOP10 << OP_DROP;
         for (int i = 0; i < 9; ++i) script << OP_2DROP;
-        if (extended) script << OP_DROP;
+        script << OP_DROP;
         script << OP_1;
     }
 
@@ -185,7 +184,7 @@ struct Policy {
     {
         UniValue result(UniValue::VOBJ);
         result.pushKV("scriptPubKey", HexStr(script));
-        result.pushKV("version", extended ? 2 : 1);
+        result.pushKV("version", 2);
         result.pushKV("leaves", descriptors);
         DescribePolicy(result, "warning");
         return result;
@@ -199,7 +198,7 @@ Policy LoadPolicy(const CScript& script)
             "No registered wallet policy for this output");
     UniValue tree;
     Require(tree.read(item->second), "Unreadable wallet policy");
-    Policy policy(script.IsExtendedLegacyP2MR() ? 2 : 1, tree);
+    Policy policy(2, tree);
     Require(script == policy.script, "Wallet policy mismatch");
     return policy;
 }
@@ -208,7 +207,7 @@ UniValue LegacyPolicy(const JSONRPCRequest& request)
 {
     if (request.fHelp || request.params.size() < 2 || request.params.size() > 3)
         throw std::runtime_error("legacyp2mrpolicy version leaves ( proofs )\n"
-            "Legacy regtest. Each leaf is an array of hex suite||pubkey, sorted K/P/F/S.\n"
+            "Legacy regtest, version 2 only. Each leaf is an array of hex suite||pubkey, sorted K/P/F/S.\n"
             "Suggested KS: [[50||K,54||S]]. Optional PS (v2 only): [[52||P,54||S]].\n"
             "wallet_preset identifies an exact single-leaf KS or PS policy, otherwise custom.\n"
             "requires_pq is true only if classical_only_leaves (zero-based indices) is empty.\n"
@@ -312,10 +311,10 @@ UniValue FundLegacy(const JSONRPCRequest& request)
     return result;
 }
 
-CScript Envelope(const Bytes& payload, bool extended)
+CScript Envelope(const Bytes& payload)
 {
     CScript ss;
-    const size_t slots = extended ? 19 : 18;
+    const size_t slots = 19;
     Require(payload.size() <= slots * MAX_SCRIPT_ELEMENT_SIZE, "Oversized authorization");
     for (size_t i = 0; i < slots; ++i) {
         const size_t start = i * MAX_SCRIPT_ELEMENT_SIZE;
@@ -385,7 +384,7 @@ UniValue SpendLegacy(const JSONRPCRequest& request)
     TransactionSignatureChecker checker(&unsignedTx, 0, prev.nValue, data);
     uint256 digest;
     Require(checker.ComputeP2MRSpendDigest(policy.root, leaf.hash, digest), "Cannot compute digest");
-    digest = LegacyP2MRSpendHash(digest, policy.extended);
+    digest = LegacyP2MRSpendHash(digest);
     UniValue result(UniValue::VOBJ), messages(UniValue::VARR);
     result.pushKV("destination_requires_pq", destinationPQ);
     if (!destinationPQ) result.pushKV("warning", "Destination may be spent without a PQ signature");
@@ -419,7 +418,7 @@ UniValue SpendLegacy(const JSONRPCRequest& request)
     }
     result.pushKV("messages", messages);
     if (finalize) {
-        tx.vin[0].scriptSig = Envelope(payload, policy.extended);
+        tx.vin[0].scriptSig = Envelope(payload);
         const CTransaction signedTx(tx);
         CachingTransactionSignatureChecker verifier(&signedTx, 0, prev.nValue, false, data, true);
         CScriptWitness empty;
@@ -428,8 +427,8 @@ UniValue SpendLegacy(const JSONRPCRequest& request)
                 "Invalid legacy authorization");
         CScriptWitness normalized;
         int64_t cost = 0;
-        Require(DecodeLegacyP2MR(tx.vin[0].scriptSig, normalized, &err, policy.extended) &&
-                GetP2MRInputCost(normalized, cost, &err, policy.extended), "Invalid legacy spend cost");
+        Require(DecodeLegacyP2MR(tx.vin[0].scriptSig, normalized, &err) &&
+                GetP2MRInputCost(normalized, cost, &err, true), "Invalid legacy spend cost");
         result.pushKV("p2mrcost", cost);
         result.pushKV("shrincs_mode", std::string(mode));
         Require(fee >= GetDogecoinMinRelayFee(signedTx, signedTx.GetTotalSize(), false), "Fee below relay minimum");

@@ -22,12 +22,12 @@ class P521Key:
         return r.to_bytes(66, "big") + min(s, self.order - s).to_bytes(66, "big")
 
 
-def output(root, extended=False):
-    return b"\x20" + root + b"\xb9\x75" + b"\x6d" * 9 + (b"\x75" if extended else b"") + b"\x51"
+def output(root):
+    return b"\x20" + root + b"\xb9\x75" + b"\x6d" * 9 + b"\x75" + b"\x51"
 
 
-def envelope(payload, extended=False):
-    slots = 19 if extended else 18
+def envelope(payload):
+    slots = 19
     chunks = [payload[i:i+520] for i in range(0, len(payload), 520)]
     assert len(chunks) <= slots
     def minimal(chunk):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Legacy fixed height or v2 voting, with both envelope sizes. Two strict peers and an unmodified v1.14.9 observer, no witness."""
+"""Legacy fixed height or v2 voting, v2 envelope only. Two strict peers and an unmodified v1.14.9 observer, no witness."""
 import os
 import subprocess
 
@@ -16,7 +16,7 @@ from test_framework.util import (assert_equal, assert_raises_jsonrpc, start_node
 VOTE_SCRIPT = "6a09446f676550512f7632"
 
 
-def extended_cases():
+def v2_cases():
     """AND within a leaf, OR across leaves. Fund each OR root twice to exercise both choices."""
     keys = {"K": K1Key, "P": P521Key, "F": FalconKey, "S": ShrincsKey}
 
@@ -25,17 +25,17 @@ def extended_cases():
         leaf.hash = T("DogePQ/LegacyLeaf/v2", leaf.hash)
         return leaf
 
-    for name in ("P", "KP", "PF", "PS", "KPF", "KPS", "PFS", "KPFS"):
+    for name in ("K", "F", "KF", "S", "KS", "FS", "KFS", "P", "KP", "PF", "PS", "KPF", "KPS", "PFS", "KPFS"):
         for stateful in ([True, False] if "S" in name else [False]):
             leaf = make_leaf(name, stateful)
-            path = [bytes([j + 1]) * 32 for j in range(8)] if name.endswith("PFS") and not stateful else []
+            path = [bytes([j + 1]) * 32 for j in range(8)] if name in ("KFS","PFS","KPFS") and not stateful else []
             root = leaf.hash
             for sibling in path:
                 root = branch(root, sibling)
-            yield name, stateful, leaf, path, output(root, True)
+            yield name, stateful, leaf, path, output(root)
     for other in ("K", "F", "S", "FS"):
         p, alt = make_leaf("P"), make_leaf(other)
-        script = output(branch(p.hash, alt.hash), True)
+        script = output(branch(p.hash, alt.hash))
         yield "P", False, p, [alt.hash], script
         yield other, False, alt, [p.hash], script
 
@@ -200,18 +200,7 @@ class LegacyP2MR(BitcoinTestFramework):
         assert_equal(n.getblockchaininfo()["nextblockrules"],
                      {"segwit": False, "p2mr": False, "legacy_p2mr": False})
         assert_equal(int(n.getnetworkinfo()["localservices"], 16) & 8, 0)
-        cases = []
-        for name in ("K", "F", "KF", "S", "KS", "FS", "KFS"):
-            for stateful in ([True, False] if "S" in name else [False]):
-                keys = {"K": K1Key, "F": FalconKey, "S": lambda: ShrincsKey(stateful)}
-                leaf = Leaf([keys[k]() for k in name])
-                leaf.hash = T("DogePQ/LegacyLeaf/v1", leaf.hash)
-                path = [bytes([j + 1]) * 32 for j in range(8 if name == "KFS" and not stateful else 0)]
-                root = leaf.hash
-                for sibling in path:
-                    root = branch(root, sibling)
-                cases.append((name, stateful, leaf, path, output(root)))
-        cases.extend(extended_cases())
+        cases = list(v2_cases())
         assert_equal(len(cases), 31)
         for name, _, leaf, _, _ in cases:
             assert_equal(leaf.name, name)
@@ -244,11 +233,11 @@ class LegacyP2MR(BitcoinTestFramework):
             tx.vin = [CTxIn(COutPoint(int(parent, 16), i), b"", 0xffffffff)]
             tx.vout = [CTxOut(9 * COIN, dest)]
             d = spend_digest(genesis, tx, [(10 * COIN, script)], 0, script[1:33], leaf.hash)
-            extended = len(script) == 46
-            tag = "DogePQ/LegacySpend/v2" if extended else "DogePQ/LegacySpend/v1"
+            assert_equal(len(script), 46)
+            tag = "DogePQ/LegacySpend/v2"
             stack = witness_for(leaf, path, T(tag, d))
             payload = bytes([len(path)]) + stack[-1] + stack[-2] + b"".join(stack[:-2])
-            tx.vin[0].scriptSig = envelope(payload, extended)
+            tx.vin[0].scriptSig = envelope(payload)
             tx.rehash()
             return tx, payload
 
@@ -266,7 +255,7 @@ class LegacyP2MR(BitcoinTestFramework):
         # The unconfirmed parent is covered. Neither empty authorization,
         # changed outputs nor a nonminimal length prefix is acceptable.
         canonical = first.vin[0].scriptSig
-        for bad in (b"", b"\x4d" + bytes([len(opening), 0]) + opening + bytes(17)):
+        for bad in (b"", canonical[:-1], b"\x4d" + bytes([len(opening), 0]) + opening + bytes(18)):
             first.vin[0].scriptSig = bad
             assert_raises_jsonrpc(-26, "P2MR", n.sendrawtransaction, first.serialize().hex())
         first.vin[0].scriptSig = canonical
@@ -285,8 +274,8 @@ class LegacyP2MR(BitcoinTestFramework):
             name, stateful, leaf, path, script = cases[i]
             tx, payload = signed(i)
             good = tx.vin[0].scriptSig
-            extended = len(script) == 46
-            if extended and name == "P" and not path:
+            assert_equal(len(script), 46)
+            if name == "P" and not path:
                 assert_equal(len(good), 255)
                 for bad in (good[:-1], good + bytes(1)):
                     tx.vin[0].scriptSig = bad
@@ -296,8 +285,8 @@ class LegacyP2MR(BitcoinTestFramework):
                 tx.vout[0].nValue -= 1
                 assert proposal(tx) is not None
                 tx.vout[0].nValue += 1
-            if extended and "P" in name and len(name) > 1:
-                tx.vin[0].scriptSig = envelope(payload[:-1], True)
+            if "P" in name and len(name) > 1:
+                tx.vin[0].scriptSig = envelope(payload[:-1])
                 assert_raises_jsonrpc(-26, "P2MR", n.sendrawtransaction, tx.serialize().hex())
             if i == 1:
                 for bad in (good[:-1], good + b"\x00", envelope(payload + b"\x00"),
@@ -315,14 +304,14 @@ class LegacyP2MR(BitcoinTestFramework):
                 for offset in (1, 32):
                     corrupted = bytearray(payload)
                     corrupted[end - offset] ^= 1
-                    tx.vin[0].scriptSig = envelope(bytes(corrupted), extended)
+                    tx.vin[0].scriptSig = envelope(bytes(corrupted))
                     assert_raises_jsonrpc(-26, "P2MR signature", n.sendrawtransaction, tx.serialize().hex())
             if i == 1:
                 assert proposal(tx) is not None
             if path:
                 if len(path) == 8:
-                    assert_equal(len(good), {"KFS": 9407, "PFS": 9511, "KPFS": 9641}[name])
-                tx.vin[0].scriptSig = envelope(payload[:2] + bytes([payload[2] ^ 1]) + payload[3:], extended)
+                    assert_equal(len(good), {"KFS": 9408, "PFS": 9511, "KPFS": 9641}[name])
+                tx.vin[0].scriptSig = envelope(payload[:2] + bytes([payload[2] ^ 1]) + payload[3:])
                 assert_raises_jsonrpc(-26, "P2MR Merkle", n.sendrawtransaction, tx.serialize().hex())
             tx.vin[0].scriptSig = good
             if i == 1:

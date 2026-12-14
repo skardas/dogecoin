@@ -35,7 +35,7 @@ class BudgetTest(BitcoinTestFramework):
         sync_blocks(self.nodes)
         leaf = Leaf([K1Key()])
         if self.legacy:
-            leaf.hash = T("DogePQ/LegacyLeaf/v1", leaf.hash)
+            leaf.hash = T("DogePQ/LegacyLeaf/v2", leaf.hash)
         script = output(leaf.hash) if self.legacy else p2mr_script(leaf.hash)
         genesis = bytes.fromhex(node.getblockhash(0))[::-1]
         dest = bytes.fromhex(node.validateaddress(node.getnewaddress())["scriptPubKey"])
@@ -67,7 +67,7 @@ class BudgetTest(BitcoinTestFramework):
             for index in range(len(coins)):
                 d = T("DogePQ/Spend/v1", base + struct.pack("<I", index) + leaf.hash * 2 + b"\x01")
                 if self.legacy:
-                    stack = witness_for(leaf, [], T("DogePQ/LegacySpend/v1", d))
+                    stack = witness_for(leaf, [], T("DogePQ/LegacySpend/v2", d))
                     payload = bytes([0]) + stack[-1] + stack[-2] + b"".join(stack[:-2])
                     tx.vin[index].scriptSig = envelope(payload)
                     continue
