@@ -1,10 +1,10 @@
 # DogePQ P2MR regtest prototype — tests and measurements
 
-## Legacy P4 external signer
+## Legacy P5 external signer
 
-See the [wallet guide](legacy-p2mr-wallet.md#p4-external-shrincs-signer)
-for opt-in stateful spend finalization, journal tests and stateless recovery.
-The wallet and signer are separate. The P4 tests exercise both output templates
+See the [wallet guide](legacy-p2mr-wallet.md#p5-external-shrincs-signer)
+for opt-in stateful spend finalization, checkpoint and journal tests and stateless recovery.
+The wallet and signer are separate. The P5 tests exercise both output templates
 under fixed height and voting without changing consensus.
 
 ## Optional P-521 on fresh legacy regtest chains

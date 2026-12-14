@@ -168,7 +168,8 @@ class WalletPool(BitcoinTestFramework):
         k, p, f = K1Key(), P521Key(), FalconKey()
         if self.stateful:
             journal = Path(self.options.tmpdir) / "external.sqlite"
-            s, seed = LegacySigner.create(journal)
+            checkpoint = Path(self.options.tmpdir) / "checkpoint.sqlite"
+            s, seed = LegacySigner.create(journal, checkpoint)
         else:
             s = ShrincsKey()
         original = ColdPolicy(genesis, 1, [[k, s if self.stateful else f]])
@@ -286,7 +287,7 @@ class WalletPool(BitcoinTestFramework):
             if self.stateful and i == 4:
                 # A single journal spans both templates. Recover the same public
                 # policy without importing any prior one-time key position.
-                assert_equal(LegacySigner.resume(journal, seed, s.pk).position(), 2)
+                assert_equal(LegacySigner.resume(journal, checkpoint, seed, s.pk).position(), 2)
                 s.retire_stateful()
                 restored = LegacySigner.recover(seed, s.pk)
                 recovered_tree = ColdPolicy(genesis, 2, [[k, p, f, restored]])
@@ -362,7 +363,7 @@ class WalletPool(BitcoinTestFramework):
         if self.stateful:
             assert_equal(s.position(), s.LIMIT)
             assert not recovered.spendlegacyp2mr(rollover, 0, 0, targets[0], 1)["shrincs_stateful_allowed"]
-            print("P4: KS and S stateful, recovered KPFS stateless, 3050 units")
+            print("P5: KS and S stateful, recovered KPFS stateless, 3050 units")
         print("Verified backup, five wallet spends, AuxPoW, late join and reorg recovery")
         print(json.dumps(check))
 

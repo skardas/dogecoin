@@ -15,7 +15,7 @@ The four wallet RPCs require the legacy regtest profile. Use either `-legacyp2mr
 
 The executable example in [p2mr-wallet-aux.py](../qa/rpc-tests/p2mr-wallet-aux.py) builds and signs with independent Python encoders. Its disposable keys and test signer are unsuitable for custody.
 
-## P4 external SHRINCS signer
+## P5 external SHRINCS signer
 
 Use only isolated regtest and disposable keys. The wallet accepts an externally
 generated stateful S spend if started with `-legacyp2mrstateful=1` alongside
@@ -29,26 +29,30 @@ signing messages. Finalization returns `shrincs_mode` (none, stateful or
 stateless) and the whole input's `p2mrcost`. A second validator with default
 wallet settings can relay and validate both signature modes.
 
-The [test signer](../qa/rpc-tests/test_framework/legacy_signer.py) creates a
-fresh 48-byte random seed and a private local SQLite journal for one unbalanced
-depth-eight key. Keep the seed, expected public key and ordered descriptor
-separate from the live journal. The node receives neither seed nor counter.
-Each key has one counter shared across all policies, outputs and wallets.
-Only a new random key starts at zero. The journal stores the public key,
-counter and a keyed integrity check. It uses BEGIN IMMEDIATE, rollback
-journaling and synchronous=EXTRA. An update must commit before signing.
-A crash, lost signature, replacement or failed send never frees an index.
-Nine reservations exhaust the stateful path. Further signatures are stateless.
-An explicit retirement burns all remaining indices.
+The [test signer](../qa/rpc-tests/test_framework/legacy_signer.py) uses
+`LegacySigner.create(journal, checkpoint)` for a fresh random 48-byte seed
+and one unbalanced depth-eight key. Keep the checkpoint outside the journal
+restore set. All users of this key must share the same current checkpoint.
+Keep the seed, expected public key and ordered descriptor separately.
+The node receives neither seed nor counter.
 
-Resume only against the known current database. Missing, corrupt, mismatched
-or unwritable state aborts reservation. The explicit recovery API regenerates
-the key from the backup, checks the public key and signs statelessly without
-opening a journal. Restoring wallet.dat cannot restore the counter.
-A copied or rolled-back valid database can pass the integrity check. Never
-resume it. Disable old signing instances and use stateless recovery when
-freshness is uncertain. This fixture has no hardware monotonic counter,
-distributed lock, constant-time signer or physical power-loss certification.
+Both private SQLite files bind the counter to the public key, shape and
+file role with HMAC-SHA256. Lock the checkpoint first, then the journal
+with BEGIN IMMEDIATE. Check both records and require equal counters before
+every reservation and retirement. Stage both updates, commit the journal
+first and the checkpoint last with DELETE journaling and synchronous=EXTRA.
+Only then sign. A crash between commits leaves unequal counters and blocks
+further reservations. Do not repair them. Nine reservations exhaust the
+stateful path. Retirement burns all remaining indices.
+
+Use `LegacySigner.resume(journal, checkpoint, seed, expected_pk)` only with
+current files. Missing, corrupt or inconsistent state stops signing. For
+a P4 seed or any doubt about freshness, disable all old instances and use
+`LegacySigner.recover(seed, expected_pk)` for stateless signing only. Never
+bootstrap a checkpoint from an old journal. Restoring wallet.dat cannot
+restore either counter. Matching old snapshots of both files or independent
+clones of both defeat this check. The fixture has no hardware monotonic
+counter, distributed lock, constant-time signer or power-loss certification.
 
 ## Pool behavior and verification
 

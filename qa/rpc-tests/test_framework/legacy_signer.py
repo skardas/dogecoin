@@ -1,12 +1,11 @@
-"""Disposable legacy regtest signer. One live local journal per fresh test seed.
+"""Disposable regtest signer. Keep the checkpoint outside journal backups.
 
-The reference crypto is not constant time. Neither SQLite nor this MAC protects
-against replacing the whole journal with an old valid snapshot. After loss or
-possible rollback use recover() only. Never clone a live signer.
+One current shared checkpoint per key. Replacing both files with valid old
+copies defeats this test fixture. After uncertainty use recover() only.
 """
 import hmac
 import os
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 import sqlite3
 
@@ -19,35 +18,39 @@ class LegacySigner:
     SHAPE = bytes([0, 8])  # unbalanced FXMSS, nine one-time leaves
     LIMIT = 9
 
-    def __init__(self, seed, expected_pk, journal=None):
+    def __init__(self, seed, expected_pk, journal=None, checkpoint=None):
         if not isinstance(seed, bytes) or len(seed) != 48:
             raise ValueError("expected a 48-byte test seed")
         self._sk, self.pk = shrincs_keygen(seed, self.SHAPE)
         if expected_pk is not None and self.pk != expected_pk:
             raise ValueError("backup key mismatch")
         self._journal = Path(journal).absolute() if journal is not None else None
-        self._auth = hmac.digest(seed, b"DogePQ/RegtestJournal/v1", "sha256")
+        self._checkpoint = Path(checkpoint).absolute() if checkpoint is not None else None
+        if (journal is None) != (checkpoint is None):
+            raise ValueError("both signer stores required")
+        self._auth = hmac.digest(seed, b"DogePQ/RegtestJournal/v2", "sha256")
 
     @classmethod
-    def create(cls, path):
-        # No caller-provided seed on the only path that initializes a counter.
+    def create(cls, path, checkpoint):
+        # Partial initialization is unusable. Never initialize from a backup.
         seed = os.urandom(48)
-        signer = cls(seed, None, path)
-        os.close(os.open(signer._journal, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-        with closing(signer._connect()) as db:
-            db.execute("BEGIN IMMEDIATE")
-            db.execute("CREATE TABLE state (id INTEGER PRIMARY KEY CHECK(id=1), "
-                       "pk BLOB NOT NULL, counter INTEGER NOT NULL, mac BLOB NOT NULL)")
-            db.execute("INSERT INTO state VALUES(1, ?, 0, ?)", (signer.pk, signer._mac(0)))
-            db.commit()
+        signer = cls(seed, None, path, checkpoint)
+        for store, role in ((signer._checkpoint, b"C"), (signer._journal, b"J")):
+            os.close(os.open(store, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            with closing(signer._connect(store)) as db:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("CREATE TABLE state (id INTEGER PRIMARY KEY CHECK(id=1), "
+                           "pk BLOB NOT NULL, counter INTEGER NOT NULL, mac BLOB NOT NULL)")
+                db.execute("INSERT INTO state VALUES(1, ?, 0, ?)", (signer.pk, signer._mac(role, 0)))
+                db.commit()
         return signer, seed
 
     @classmethod
-    def resume(cls, path, seed, expected_pk):
+    def resume(cls, path, checkpoint, seed, expected_pk):
         # Only for a known-current live database, never for a restored copy.
         if not isinstance(expected_pk, bytes) or len(expected_pk) != 48:
             raise ValueError("expected public key required")
-        signer = cls(seed, expected_pk, path)
+        signer = cls(seed, expected_pk, path, checkpoint)
         signer.position()
         return signer
 
@@ -58,10 +61,10 @@ class LegacySigner:
             raise ValueError("expected public key required")
         return cls(seed, expected_pk)
 
-    def _connect(self):
-        if self._journal is None:
+    def _connect(self, store):
+        if store is None:
             raise ValueError("stateless recovery has no journal")
-        db = sqlite3.connect(self._journal.as_uri() + "?mode=rw", uri=True,
+        db = sqlite3.connect(store.as_uri() + "?mode=rw", uri=True,
                              timeout=15, isolation_level=None)
         try:
             # EXTRA requests a directory sync after unlinking the rollback
@@ -76,36 +79,52 @@ class LegacySigner:
             db.close()
             raise
 
-    def _mac(self, counter):
-        return hmac.digest(self._auth, self.pk + self.SHAPE + bytes([counter]), "sha256")
+    def _mac(self, role, counter):
+        return hmac.digest(self._auth, role + self.pk + self.SHAPE + bytes([counter]), "sha256")
 
-    def _read(self, db):
+    def _read(self, db, role):
         rows = db.execute("SELECT id, pk, counter, mac FROM state").fetchall()
         if len(rows) != 1:
             raise ValueError("missing or ambiguous signer state")
         key, pk, counter, mac = rows[0]
         if (key != 1 or pk != self.pk or type(counter) is not int or
                 not 0 <= counter <= self.LIMIT or not isinstance(mac, bytes) or
-                not hmac.compare_digest(mac, self._mac(counter))):
+                not hmac.compare_digest(mac, self._mac(role, counter))):
             raise ValueError("invalid signer state")
         return counter
 
+    @contextmanager
+    def _locked(self):
+        # Serialize even different journal copies against one checkpoint.
+        if self._journal is None or self._journal.samefile(self._checkpoint):
+            raise ValueError("two distinct live stores required")
+        with closing(self._connect(self._checkpoint)) as checkpoint:
+            checkpoint.execute("BEGIN IMMEDIATE")
+            with closing(self._connect(self._journal)) as journal:
+                journal.execute("BEGIN IMMEDIATE")
+                current = self._read(journal, b"J")
+                if current != self._read(checkpoint, b"C"):
+                    raise ValueError("signer counters disagree, use stateless recovery")
+                yield journal, checkpoint, current
+
     def position(self):
-        with closing(self._connect()) as db:
-            return self._read(db)
+        with self._locked() as (_, _, current):
+            return current
 
     def _reserve(self, retire=False):
-        with closing(self._connect()) as db:
-            db.execute("BEGIN IMMEDIATE")
-            current = self._read(db)
+        with self._locked() as (journal, checkpoint, current):
             if current == self.LIMIT:
                 return None
             new = self.LIMIT if retire else current + 1
-            row = db.execute("UPDATE state SET counter=?, mac=? WHERE id=1 AND counter=?",
-                             (new, self._mac(new), current))
-            if row.rowcount != 1 or self._read(db) != new:
-                raise ValueError("reservation failed")
-            db.commit()
+            for db, role in ((journal, b"J"), (checkpoint, b"C")):
+                row = db.execute("UPDATE state SET counter=?, mac=? WHERE id=1 AND counter=?",
+                                 (new, self._mac(role, new), current))
+                if row.rowcount != 1 or self._read(db, role) != new:
+                    raise ValueError("reservation failed")
+            # Deliberately separate commits. A crash between them stops future
+            # reservations on this pair. Never automatically repair a mismatch.
+            journal.commit()
+            checkpoint.commit()
             return None if retire else current
 
     def retire_stateful(self):
