@@ -1170,7 +1170,12 @@ static bool AuxMiningSubmitBlock(const std::string& hashHex, const std::string& 
         throw JSONRPCError(RPC_MISC_ERROR, "Invalid AuxPoW encoding");
     CDataStream ss(ParseHex(auxpowHex), SER_NETWORK, PROTOCOL_VERSION);
     CAuxPow pow;
-    ss >> pow;
+    try {
+        ss >> pow;
+    } catch (const std::ios_base::failure&) {
+        if (!legacy) throw;
+        throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "Cannot decode legacy AuxPoW proof");
+    }
     if (!ss.empty()) throw JSONRPCError(RPC_MISC_ERROR, "Trailing AuxPoW bytes");
     block.SetAuxpow(new CAuxPow(pow));
     if (block.GetHash() != hash)

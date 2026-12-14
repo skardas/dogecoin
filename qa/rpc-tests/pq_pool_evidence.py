@@ -90,6 +90,33 @@ def observe_legacy(full, legacy, job, txid):
                 spend=txid, covered=covered, provenance="operator confirmation required")
 
 
+def confirm_litecoin(record, ltc):
+    """Optional, stricter operator evidence. Dogecoin consensus does not require LTC inclusion."""
+    require(ltc("getblockchaininfo")["chain"] == "regtest", "requires Litecoin regtest")
+    require(ltc("getblockhash", 0) == "530827f38f93b43ed12af0b3ad25a288dc02ed74d6d7857862df51fc56c416f9",
+            "wrong Litecoin genesis")
+    parent = record["parent_hash"]
+    tip = ltc("getbestblockhash")
+    info = ltc("getblockheader", parent)
+    require(info["confirmations"] > 0 and info["hash"] == parent, "inactive Litecoin parent")
+    raw = bytes.fromhex(ltc("getblockheader", parent, False))
+    require(len(raw) == 80 and sha256d(raw)[::-1].hex() == parent, "wrong Litecoin header")
+    require(ltc("getblockhash", info["height"]) == parent and ltc("getbestblockhash") == tip,
+            "Litecoin chain changed")
+    return dict(record, litecoin_regtest=dict(height=info["height"], tip=tip,
+                                               confirmations=info["confirmations"]))
+
+
+def litecoin_client(datadir, port):
+    def call(method, *args):
+        cmd = ["litecoin-cli", "-regtest", "-rpcconnect=127.0.0.1", "-rpcport=" + str(port),
+               "-datadir=" + str(datadir.resolve()), method]
+        result = subprocess.check_output(cmd + ["false" if v is False else str(v) for v in args], timeout=30).decode().strip()
+        return json.loads(result) if method == "getblockchaininfo" or (
+            method == "getblockheader" and len(args) == 1) else result
+    return call
+
+
 def client(datadir):
     def call(method, *args):
         cmd = ["dogecoin-cli", "-regtest", "-datadir=" + str(datadir.resolve()), method]
@@ -103,6 +130,8 @@ def client(datadir):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--legacy-p2mr", action="store_true", help="compare full legacy blocks and covered inputs")
+    parser.add_argument("--litecoin-datadir", type=Path, help="check Litecoin regtest parent inclusion")
+    parser.add_argument("--litecoin-rpcport", type=int, help="local Litecoin regtest RPC port")
     parser.add_argument("full", type=Path, help="upgraded node datadir with txindex")
     parser.add_argument("legacy", type=Path, help="stripped legacy node datadir")
     parser.add_argument("job", help="auxiliary block hash from the pool job")
@@ -112,4 +141,13 @@ if __name__ == "__main__":
         require(len(value) == 64 and len(bytes.fromhex(value)) == 32, "expected 32-byte hash")
     require(args.full.resolve() != args.legacy.resolve(), "two different data directories required")
     check = observe_legacy if args.legacy_p2mr else observe
-    print(json.dumps(check(client(args.full), client(args.legacy), args.job, args.txid), indent=2))
+    if args.litecoin_datadir is not None or args.litecoin_rpcport is not None:
+        require(args.legacy_p2mr and args.litecoin_datadir and args.litecoin_rpcport and
+                0 < args.litecoin_rpcport <= 65535, "provide both Litecoin options with --legacy-p2mr")
+    full, legacy = client(args.full), client(args.legacy)
+    record = check(full, legacy, args.job, args.txid)
+    if args.litecoin_datadir is not None:
+        record = confirm_litecoin(record, litecoin_client(args.litecoin_datadir, args.litecoin_rpcport))
+        require(full("getbestblockhash") == legacy("getbestblockhash") == record["common_tip"],
+                "Dogecoin chain changed")
+    print(json.dumps(record, indent=2))

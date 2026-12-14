@@ -8,21 +8,22 @@ import subprocess
 import time
 from pathlib import Path
 
-from test_framework import scrypt_auxpow
+from test_framework import legacy_oracle, scrypt_auxpow
 from test_framework.legacy_signer import LegacySigner
+from test_framework.legacy_pool import job_target, merged_pool
 from test_framework.mininode import COIN, CTransaction, FromHex
 from test_framework.p2mr import (FalconKey, K1Key, ShrincsKey, Leaf, T, key_commitment,
                                  merkle_root, sign_message, spend_digest, witness_for)
 from test_framework.p2mr_legacy import P521Key, envelope, output
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (assert_equal, assert_raises_jsonrpc, connect_nodes, start_node,
-                                 stop_node, sync_blocks)
-from pq_pool_evidence import observe_legacy
+                                 stop_node, sync_blocks, rpc_port)
+from pq_pool_evidence import observe_legacy, confirm_litecoin
 
 
 def solve(job):
     return scrypt_auxpow.computeAuxpowWithChainId(
-        job["hash"], scrypt_auxpow.reverseHex(job["target"]), "98", True)
+        job["hash"], job_target(job)[::-1].hex(), "98", True)
 
 
 def rpc(node):
@@ -57,6 +58,7 @@ class ColdPolicy:
                                      ordered + leaf.hash + key_commitment(key.suite, key.pk)).digest()
                 assert_equal(preview["challenges"][i][j], msg.hex())
                 sig = key.sign_registration(msg) if isinstance(key, LegacySigner) else key.sign(msg)
+                assert legacy_oracle.verify(key, msg, sig)
                 row.append(sig.hex())
             proofs.append(row)
         if len(self.leaves) > 1:
@@ -115,6 +117,17 @@ class ColdPolicy:
         path = self.paths[chosen]
         stack = witness_for(leaf, path, digest)
         signatures = [s.hex() for s in stack[1:-2:2]]
+        # Compare every suite with a separate verifier and the native script path.
+        for index, key in enumerate(leaf.signers):
+            msg = bytes.fromhex(expected[index])
+            sig = bytes.fromhex(signatures[index])
+            assert legacy_oracle.verify(key, msg, sig)
+            assert not legacy_oracle.verify(key, bytes([msg[0] ^ 1]) + msg[1:], sig)
+            bad_sig = legacy_oracle.negative(key, sig)
+            assert not legacy_oracle.verify(key, msg, bad_sig)
+            damaged = signatures[:]
+            damaged[index] = bad_sig.hex()
+            assert_raises_jsonrpc(-8, "Invalid legacy", n.spendlegacyp2mr, *args, damaged)
         assert_raises_jsonrpc(-8, "Wrong signature count", n.spendlegacyp2mr, *args, signatures[:-1])
         assert_raises_jsonrpc(-8, "Invalid legacy", n.spendlegacyp2mr, *(args[:-1] + [2, signatures]))
         assert_raises_jsonrpc(-8, "Invalid legacy", n.spendlegacyp2mr, *(args[:-2] + [n.getnewaddress(), 1, signatures]))
@@ -148,6 +161,8 @@ class WalletPool(BitcoinTestFramework):
         self.profile = ["-txindex", "-acceptnonstdtxn=0",
                      "-legacyp2mrdeployment=60:80" if self.voting else "-legacyp2mrheight=90"]
         self.miner = self.profile + (["-signallegacyp2mr=1"] if self.voting else [])
+        if os.getenv("P2MR_NAMECOIN") == "1":
+            self.miner.append("-rpcnamecoinapi=1")
         self.stateful = os.getenv("P2MR_STATEFUL") == "1"
         if self.stateful:
             self.miner.append("-legacyp2mrstateful=1")
@@ -161,6 +176,10 @@ class WalletPool(BitcoinTestFramework):
         self.is_network_split = False
 
     def run_test(self):
+        with merged_pool(self.options.tmpdir) as pool:
+            self.exercise(pool)
+
+    def exercise(self, pool):
         n, peer, old = self.nodes
         for method in ("legacyp2mrpolicy", "listlegacyp2mr", "fundlegacyp2mr", "spendlegacyp2mr"):
             assert method in n.help(method)
@@ -190,7 +209,7 @@ class WalletPool(BitcoinTestFramework):
             assert_equal(s.position(), 0)
             for tree in (original, policy):
                 assert peer.legacyp2mrpolicy(tree.version, tree.keys, tree.proofs)["registered"]
-        print("Both policy registrations and negative checks passed")
+        print("All policy registrations and negative checks passed")
         saved = n.listlegacyp2mr()
         assert_equal(len(saved), 3)
         backup = Path(self.options.tmpdir) / "node3" / "regtest" / "recovered.dat"
@@ -211,10 +230,14 @@ class WalletPool(BitcoinTestFramework):
         print("Watch wallet restored from disk")
         n.generate(59)
         job = n.getauxblock()
+        assert_equal("_target" in job, os.getenv("P2MR_NAMECOIN") == "1")
         assert_equal(job["legacyp2mr"]["voting"], self.voting)
         assert_equal(job["legacyp2mr"]["status"], "started" if self.voting else "defined")
         assert "cost" not in job["legacyp2mr"]
-        assert n.getauxblock(job["hash"], solve(job))
+        if pool:
+            pool.submit(n, job)
+        else:
+            assert n.getauxblock(job["hash"], solve(job))
         n.generate(29)
         sync_blocks(self.nodes)
         assert all(item["active"] for item in n.listlegacyp2mr())
@@ -245,8 +268,12 @@ class WalletPool(BitcoinTestFramework):
         refreshed = jobs()
         for j, stale in zip(refreshed, empty):
             assert j["hash"] != stale["hash"]
+        assert_raises_jsonrpc(-22, "Cannot decode", n.submitauxblock, refreshed[0]["hash"], "00")
         assert_raises_jsonrpc(-1, "Trailing", n.submitauxblock, refreshed[0]["hash"], solve(refreshed[0]) + "00")
-        assert n.getauxblock(refreshed[0]["hash"], solve(refreshed[0]))
+        if pool:
+            pool.submit(n, refreshed[0])
+        else:
+            assert n.getauxblock(refreshed[0]["hash"], solve(refreshed[0]))
         sync_blocks(self.nodes)
         assert_equal(n.getblockcount(), 90)
         # Before requesting any new work, both submission routes must reject
@@ -307,8 +334,11 @@ class WalletPool(BitcoinTestFramework):
             assert_equal({t["txid"]: t["cost"] for t in info["spends"]}, spends)
             assert_equal((info["cost"], info["txcostlimit"], info["blockcostlimit"]), (3050 if self.stateful else 3525, 20000, 200000))
         job = ready[1]
-        assert n.submitauxblock(job["hash"], solve(job))
-        print("Both jobs submitted and signed externally")
+        if pool:
+            job = pool.submit(n, job, targets[0], multi=self.voting)
+        else:
+            assert n.submitauxblock(job["hash"], solve(job))
+        print("Verified 11 spend signatures across K/P/F/S and 11 same-width negative cases")
         n.setmocktime(0)
         sync_blocks(self.nodes)
         block = n.getblock(job["hash"])
@@ -332,6 +362,9 @@ class WalletPool(BitcoinTestFramework):
         txid = first_spend
         check = observe_legacy(rpc(self.nodes[3]), rpc(self.nodes[4]), job["hash"], txid)
         assert_equal(check["covered"][0]["version"], 1)
+        if pool:
+            assert_equal(sorted(pool.records), [60, 90, 91])
+            assert_equal(check["parent_hash"], pool.records[91])
         for h, t in ((refreshed[0]["hash"], points[0][0]), (job["hash"], points[0][0])):
             try:
                 observe_legacy(rpc(n), rpc(old), h, t)
@@ -343,6 +376,30 @@ class WalletPool(BitcoinTestFramework):
         cli = subprocess.check_output(["python3", "pq_pool_evidence.py", "--legacy-p2mr",
                                        str(path/"node3"), str(path/"node4"), job["hash"], txid], env=env)
         assert_equal(json.loads(cli), check)
+        if pool:
+            def litecoin(*args):
+                return pool.ltc(6, *args)
+            confirmed = confirm_litecoin(check, litecoin)
+            assert_equal(confirmed["litecoin_regtest"]["height"], 4)
+            env["PATH"] = str(Path(os.environ["LITECOIND"]).parent) + os.pathsep + env["PATH"]
+            cli = subprocess.check_output(["python3", "pq_pool_evidence.py", "--legacy-p2mr",
+                                           "--litecoin-datadir", str(path/"ltc6"),
+                                           "--litecoin-rpcport", str(rpc_port(6)),
+                                           str(path/"node3"), str(path/"node4"), job["hash"], txid], env=env)
+            assert_equal(json.loads(cli), confirmed)
+            # Parent-chain membership is optional evidence, never a child consensus rule.
+            litecoin("invalidateblock", check["parent_hash"])
+            try:
+                confirm_litecoin(check, litecoin)
+                raise AssertionError("disconnected Litecoin parent accepted")
+            except ValueError as exc:
+                assert "inactive Litecoin parent" in str(exc)
+            finally:
+                litecoin("reconsiderblock", check["parent_hash"])
+            assert_equal(confirm_litecoin(check, litecoin), confirmed)
+            assert_equal(n.getbestblockhash(), job["hash"])
+            print("Verified Litecoin parent disconnect and reconsideration without changing DOGE")
+            check = confirmed
         oldest = n.createauxblock(targets[0])
         assert_raises_jsonrpc(-8, "32-byte job hash", n.submitauxblock, "ff", "00")
         assert_raises_jsonrpc(-1, "Invalid AuxPoW", n.submitauxblock, oldest["hash"], "not hex")

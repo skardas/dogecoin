@@ -275,6 +275,43 @@ BOOST_AUTO_TEST_CASE(legacy_p521_strict)
 }
 #endif
 
+BOOST_AUTO_TEST_CASE(legacy_k_encoding)
+{
+    auto pk = ParseHex(KAT_K_PK);
+    auto sig = ParseHex(KAT_K_SIG);
+    const unsigned char k = P2MR_SUITE_SECP256K1;
+    BOOST_REQUIRE(PQVerifySignature(k, pk, sig, uint256()));
+    BOOST_CHECK(!PQVerifySignature(k, pk, ParseHex(KAT_K_HIGH_S), uint256()));
+    BOOST_CHECK(!PQVerifySignature(k, {}, sig, uint256()));
+    BOOST_CHECK(!PQVerifySignature(k, pk, {}, uint256()));
+    sig.push_back(1);
+    BOOST_CHECK(!PQVerifySignature(k, pk, sig, uint256()));
+    sig.pop_back();
+    pk[0] = 4;
+    BOOST_CHECK(!PQVerifySignature(k, pk, sig, uint256()));
+}
+
+#ifdef ENABLE_LIBOQS
+BOOST_AUTO_TEST_CASE(legacy_falcon_encoding)
+{
+    auto pk = ParseHex(KAT_F_PK);
+    auto sig = ParseHex(KAT_F_SIG);
+    const unsigned char f = P2MR_SUITE_FALCON;
+    BOOST_REQUIRE(PQVerifySignature(f, pk, sig, uint256()));
+    for (size_t offset : {0U, 1U, 40U, 41U, 1279U}) {
+        auto mutated = sig;
+        mutated.at(offset) ^= 1;
+        BOOST_CHECK(!PQVerifySignature(f, pk, mutated, uint256()));
+    }
+    auto bad = pk;
+    bad[1] = bad[2] = 0xff; // first 14-bit field element exceeds q
+    BOOST_CHECK(!PQVerifySignature(f, bad, sig, uint256()));
+    BOOST_CHECK(!PQVerifySignature(f, pk, bytes_t(sig.begin(), sig.end() - 1), uint256()));
+    sig.push_back(0);
+    BOOST_CHECK(!PQVerifySignature(f, pk, sig, uint256()));
+}
+#endif
+
 BOOST_AUTO_TEST_CASE(legacy_hash_domains)
 {
     // Independent SHA256(taghash || taghash || 32 zero bytes) vectors, displayed as uint256.
