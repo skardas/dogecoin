@@ -31,6 +31,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <functional>
 #include <boost/test/unit_test.hpp>
 
 typedef std::vector<unsigned char> bytes_t;
@@ -467,6 +468,241 @@ BOOST_AUTO_TEST_CASE(legacy_canonical_envelope)
     max.push_back(0);
     BOOST_CHECK(!DecodeLegacyP2MR(pack(max), stack, &err));
     BOOST_CHECK_EQUAL(err, SCRIPT_ERR_SCRIPT_SIZE);
+}
+
+// DIP §5: a final one-byte chunk must use the minimal opcode for its value.
+// PS at depth 0 with a 725-byte stateful S signature gives 1,041 = 2 × 520 + 1
+// payload bytes. The decoder checks structure only, so the last byte is free.
+BOOST_AUTO_TEST_CASE(legacy_one_byte_chunk)
+{
+    bytes_t payload = {0, P2MR_CONTROL_BYTE, 2, P2MR_SUITE_P521};
+    payload.resize(payload.size() + 32, 0);
+    payload.push_back(P2MR_SUITE_SHRINCS);
+    payload.resize(payload.size() + 32 + 67 + 132 + 48, 0);
+    payload.push_back(255 - 12);
+    BOOST_REQUIRE_EQUAL(ShrincsSignatureSize(255 - 12), 725U);
+    payload.resize(payload.size() + 724, 7);
+    BOOST_REQUIRE_EQUAL(payload.size(), 1041U);
+    auto pack = [&](unsigned char last, const CScript& tail) {
+        CScript ss;
+        ss << bytes_t(payload.begin(), payload.begin() + 520)
+           << bytes_t(payload.begin() + 520, payload.begin() + 1040);
+        ss += tail;
+        for (int i = 3; i < 19; ++i) ss << OP_0;
+        return ss;
+    };
+    CScriptWitness stack;
+    ScriptError err;
+    struct Case { unsigned char value; CScript minimal, pushed; };
+    const std::vector<Case> cases = {
+        {5, CScript() << OP_5, CScript() << bytes_t(1, 5)},
+        {16, CScript() << OP_16, CScript() << bytes_t(1, 16)},
+        {0x81, CScript() << OP_1NEGATE, CScript() << bytes_t(1, 0x81)},
+    };
+    for (const Case& c : cases) {
+        payload.back() = c.value;
+        BOOST_CHECK(DecodeLegacyP2MR(pack(c.value, c.minimal), stack, &err));
+        BOOST_CHECK_EQUAL(stack.stack[3].back(), c.value); // last byte of the S signature
+        BOOST_CHECK(!DecodeLegacyP2MR(pack(c.value, c.pushed), stack, &err));
+        BOOST_CHECK_EQUAL(err, SCRIPT_ERR_P2MR_WITNESS);
+    }
+    // 0x00 is data, not padding. It needs 01 00. OP_0 shortens the payload.
+    payload.back() = 0;
+    BOOST_CHECK(DecodeLegacyP2MR(pack(0, CScript() << bytes_t(1, 0)), stack, &err));
+    BOOST_CHECK(!DecodeLegacyP2MR(pack(0, CScript() << OP_0), stack, &err));
+    // 17 is above OP_16 and stays a one-byte push.
+    payload.back() = 17;
+    BOOST_CHECK(DecodeLegacyP2MR(pack(17, CScript() << bytes_t(1, 17)), stack, &err));
+}
+
+// DIP §4: a leaf has one to four suites.
+BOOST_AUTO_TEST_CASE(legacy_suite_count_bounds)
+{
+    const unsigned char order[] = {P2MR_SUITE_SECP256K1, P2MR_SUITE_P521, P2MR_SUITE_FALCON, P2MR_SUITE_SHRINCS, 0x56};
+    const size_t sizes[] = {33 + 64, 67 + 132, 1793 + 1280, 48 + 5777, 0};
+    auto payload = [&](unsigned count, unsigned listed) {
+        bytes_t p = {0, P2MR_CONTROL_BYTE, (unsigned char)count};
+        for (unsigned i = 0; i < listed; ++i) {
+            p.push_back(order[i]);
+            p.resize(p.size() + 32, 0);
+        }
+        for (unsigned i = 0; i < std::min(listed, 4U); ++i) {
+            const size_t start = p.size();
+            p.resize(start + sizes[i], 9);
+            if (order[i] == P2MR_SUITE_SHRINCS) p[start + 48] = 255;
+        }
+        return p;
+    };
+    auto pack = [](const bytes_t& value) {
+        CScript ss;
+        unsigned n = 0;
+        for (size_t i = 0; i < value.size(); i += 520, ++n)
+            ss << bytes_t(value.begin() + i, value.begin() + std::min(value.size(), i + 520));
+        while (n++ < 19) ss << OP_0;
+        return ss;
+    };
+    CScriptWitness stack;
+    ScriptError err;
+    for (unsigned n = 1; n <= 4; ++n) BOOST_CHECK(DecodeLegacyP2MR(pack(payload(n, n)), stack, &err));
+    BOOST_CHECK(!DecodeLegacyP2MR(pack(payload(0, 0)), stack, &err));
+    BOOST_CHECK(!DecodeLegacyP2MR(pack(payload(0, 1)), stack, &err));
+    BOOST_CHECK_EQUAL(err, SCRIPT_ERR_P2MR_WITNESS);
+    BOOST_CHECK(!DecodeLegacyP2MR(pack(payload(5, 5)), stack, &err));
+    BOOST_CHECK_EQUAL(err, SCRIPT_ERR_P2MR_WITNESS);
+    // The retired 0x51 suite is unknown.
+    bytes_t retired = payload(1, 1);
+    retired[3] = 0x51;
+    BOOST_CHECK(!DecodeLegacyP2MR(pack(retired), stack, &err));
+    BOOST_CHECK_EQUAL(err, SCRIPT_ERR_P2MR_SUITE);
+}
+
+// DIP §6: every listed field enters D, and scriptSig bytes do not.
+BOOST_AUTO_TEST_CASE(legacy_spend_digest_fields)
+{
+    CScript p2mr;
+    p2mr << bytes_t(32, 3) << OP_NOP10 << OP_DROP;
+    for (int i = 0; i < 9; ++i) p2mr << OP_2DROP;
+    p2mr << OP_DROP << OP_1;
+    BOOST_REQUIRE(p2mr.IsLegacyP2MR());
+    struct Input { CMutableTransaction tx; std::vector<CTxOut> spent; uint256 genesis, root, leaf; unsigned int index; };
+    Input base;
+    base.tx.nVersion = 1;
+    base.tx.nLockTime = 7;
+    base.tx.vin.emplace_back(COutPoint(uint256S("11"), 0), CScript(), 0xfffffffe);
+    base.tx.vin.emplace_back(COutPoint(uint256S("22"), 3), CScript(), 0xffffffff);
+    base.tx.vout.emplace_back(5 * COIN, CScript() << OP_TRUE);
+    base.tx.vout.emplace_back(2 * COIN, CScript() << OP_2);
+    base.spent = {CTxOut(10 * COIN, p2mr), CTxOut(3 * COIN, CScript() << OP_DUP)};
+    base.genesis = Params().GenesisBlock().GetHash();
+    base.root = uint256S("33");
+    base.leaf = uint256S("44");
+    base.index = 0;
+    auto digest = [](const Input& in) {
+        const CTransaction tx(in.tx);
+        PrecomputedTransactionData data(tx);
+        data.InitP2MR(tx, in.spent, in.genesis);
+        TransactionSignatureChecker checker(&tx, in.index, in.spent[in.index].nValue, data);
+        uint256 d;
+        BOOST_REQUIRE(checker.ComputeP2MRSpendDigest(in.root, in.leaf, d));
+        return d;
+    };
+    const uint256 reference = digest(base);
+    std::vector<std::pair<std::string, std::function<void(Input&)>>> changes = {
+        {"genesis", [](Input& i) { i.genesis = uint256S("01"); }},
+        {"version", [](Input& i) { i.tx.nVersion = 2; }},
+        {"input count", [](Input& i) { i.tx.vin.pop_back(); i.spent.pop_back(); }},
+        {"own prevout hash", [](Input& i) { i.tx.vin[0].prevout.hash = uint256S("12"); }},
+        {"own prevout index", [](Input& i) { i.tx.vin[0].prevout.n = 1; }},
+        {"own spent value", [](Input& i) { i.spent[0].nValue -= 1; }},
+        {"own sequence", [](Input& i) { i.tx.vin[0].nSequence = 0; }},
+        {"other prevout hash", [](Input& i) { i.tx.vin[1].prevout.hash = uint256S("23"); }},
+        {"other prevout index", [](Input& i) { i.tx.vin[1].prevout.n = 4; }},
+        {"other spent value", [](Input& i) { i.spent[1].nValue += 1; }},
+        {"other spent script", [](Input& i) { i.spent[1].scriptPubKey = CScript() << OP_DROP; }},
+        {"other sequence", [](Input& i) { i.tx.vin[1].nSequence = 1; }},
+        {"output count", [](Input& i) { i.tx.vout.pop_back(); }},
+        {"output value", [](Input& i) { i.tx.vout[1].nValue += 1; }},
+        {"output script", [](Input& i) { i.tx.vout[1].scriptPubKey = CScript() << OP_3; }},
+        {"locktime", [](Input& i) { i.tx.nLockTime = 8; }},
+        {"input index", [](Input& i) { i.index = 1; }},
+        {"root", [](Input& i) { i.root = uint256S("34"); }},
+        {"leaf", [](Input& i) { i.leaf = uint256S("45"); }},
+        {"input order", [](Input& i) { std::swap(i.tx.vin[0], i.tx.vin[1]); std::swap(i.spent[0], i.spent[1]); i.index = 1; }},
+    };
+    for (const auto& change : changes) {
+        Input changed = base;
+        change.second(changed);
+        BOOST_CHECK_MESSAGE(digest(changed) != reference, change.first);
+    }
+    Input sigs = base;
+    sigs.tx.vin[0].scriptSig = CScript() << OP_0 << bytes_t(80, 1);
+    sigs.tx.vin[1].scriptSig = CScript() << OP_1;
+    BOOST_CHECK(digest(sigs) == reference);
+    // The legacy tag wraps D, so a witness-profile digest never verifies here.
+    BOOST_CHECK(LegacyP2MRSpendHash(reference) != reference);
+}
+
+// DIP §10: the published single-leaf root and script.
+BOOST_AUTO_TEST_CASE(legacy_dip_section10_vector)
+{
+    const bytes_t pk = ParseHex("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798");
+    const uint256 commit = P2MRKeyCommitment(P2MR_SUITE_SECP256K1, pk);
+    bytes_t body = {1, P2MR_SUITE_SECP256K1};
+    body.insert(body.end(), commit.begin(), commit.end());
+    const uint256 root = LegacyP2MRLeafHash(P2MRLeafHash(body));
+    BOOST_CHECK_EQUAL(HexStr(root.begin(), root.end()),
+                      "4e7efc1b28fbce76a55a83eaeb0ba04af6699c5081dfe0118600a319f6ed7331");
+    CScript script;
+    script << bytes_t(root.begin(), root.end()) << OP_NOP10 << OP_DROP;
+    for (int i = 0; i < 9; ++i) script << OP_2DROP;
+    script << OP_DROP << OP_1;
+    BOOST_CHECK(script.IsLegacyP2MR());
+    BOOST_CHECK_EQUAL(HexStr(script.begin(), script.end()),
+                      "204e7efc1b28fbce76a55a83eaeb0ba04af6699c5081dfe0118600a319f6ed7331b9756d6d6d6d6d6d6d6d6d7551");
+}
+
+// DIP §2.1: windows count only their own blocks, a candidate never counts
+// itself, lock-in survives expiry and later votes change nothing.
+BOOST_AUTO_TEST_CASE(legacy_vote_windows)
+{
+    Consensus::Params params = Params().GetConsensus(0);
+    params.LegacyP2MRStart = 40;
+    params.LegacyP2MRExpiry = 80;
+    std::vector<CBlockIndex> chain(130);
+    for (size_t h = 0; h < chain.size(); ++h) {
+        chain[h].nHeight = h;
+        chain[h].pprev = h ? &chain[h - 1] : nullptr;
+        chain[h].BuildSkip();
+    }
+    auto vote = [&](int from, int to, bool on) {
+        for (int h = from; h < to; ++h) {
+            if (on) chain[h].nStatus |= BLOCK_LEGACY_PQ_VOTE;
+            else chain[h].nStatus &= ~BLOCK_LEGACY_PQ_VOTE;
+        }
+    };
+    auto state = [&](int candidate) { return GetLegacyP2MRState(&chain[candidate - 1], params); };
+
+    // Votes before S count nowhere.
+    vote(0, 40, true);
+    BOOST_CHECK_EQUAL(state(40).status, "started");
+    BOOST_CHECK_EQUAL(state(40).votes, 0);
+    BOOST_CHECK_EQUAL(state(39).status, "defined");
+    // 14 votes plus the 15th at height 59: candidate 59 does not count itself.
+    vote(40, 54, true);
+    vote(59, 60, true);
+    BOOST_CHECK_EQUAL(state(59).status, "started");
+    BOOST_CHECK_EQUAL(state(59).votes, 14);
+    BOOST_CHECK_EQUAL(state(60).status, "locked_in");
+    BOOST_CHECK_EQUAL(state(60).height, 70);
+    BOOST_CHECK_EQUAL(state(69).status, "locked_in");
+    BOOST_CHECK(!IsLegacyP2MREnabled(&chain[68], params));
+    BOOST_CHECK_EQUAL(state(70).status, "active");
+    BOOST_CHECK(IsLegacyP2MREnabled(&chain[69], params));
+    // Votes after lock-in, and silence after expiry, leave H unchanged.
+    vote(60, 130, true);
+    BOOST_CHECK_EQUAL(state(85).height, 70);
+    vote(60, 130, false);
+    BOOST_CHECK_EQUAL(state(85).status, "active");
+    BOOST_CHECK_EQUAL(state(120).height, 70);
+
+    // Without the 15th vote the first window fails. 15 votes spread across
+    // two windows never combine, and votes at or after E count nowhere.
+    vote(59, 60, false);
+    vote(60, 61, true);
+    BOOST_CHECK_EQUAL(state(60).status, "started");
+    BOOST_CHECK_EQUAL(state(60).votes, 0);
+    BOOST_CHECK_EQUAL(state(61).votes, 1);
+    vote(80, 130, true);
+    BOOST_CHECK_EQUAL(state(80).status, "failed");
+    BOOST_CHECK_EQUAL(state(120).status, "failed");
+    BOOST_CHECK_EQUAL(state(120).height, std::numeric_limits<int>::max());
+    BOOST_CHECK(!IsLegacyP2MREnabled(&chain[119], params));
+    // Exactly 15 in the second window locks in at 80, active from 90 even after expiry.
+    vote(60, 75, true);
+    BOOST_CHECK_EQUAL(state(79).status, "started");
+    BOOST_CHECK_EQUAL(state(80).status, "locked_in");
+    BOOST_CHECK_EQUAL(state(80).height, 90);
+    BOOST_CHECK_EQUAL(state(90).status, "active");
 }
 
 // DIP Appendix B.3: the C++ helpers must reproduce the published vectors.
