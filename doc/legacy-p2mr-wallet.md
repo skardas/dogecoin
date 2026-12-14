@@ -72,7 +72,49 @@ P2MR_STATEFUL=1 P2MR_LEGACY_SIGNALING=1 python3 -Bu p2mr-wallet-aux.py --srcdir=
 python3 pq_pool_evidence.py --legacy-p2mr "$FULL_DATADIR" "$LEGACY_DATADIR" "$AUX_HASH" "$TXID"
 ```
 
-The last command needs dogecoin-cli on PATH and two running nodes at a common tip. It checks historical coverage, matching block bytes and the Dogecoin header hash. It relies on the validators for consensus checks. The local test constructs synthetic Scrypt parents. Before deployment obtain independent pool evidence, test with real pool software under sustained load, review the cryptographic backends and costs on multiple architectures, and audit signer recovery and chain transitions. There is no private legacy migration or public activation in this change.
+The last command needs dogecoin-cli on PATH and two running nodes at a common tip. It checks historical coverage, matching block bytes and the Dogecoin header hash. It relies on the validators for consensus checks. The default test constructs synthetic Scrypt parents. The optional local integration below uses two Litecoin Core nodes. Before deployment obtain independent pool evidence, test with real pool software under sustained load, review the cryptographic backends and costs on multiple architectures, and audit signer recovery and chain transitions. There is no private legacy migration or public activation in this change.
+
+## P6 local merged mining and verifier checks
+
+The optional test starts two fresh Litecoin Core 0.21.4 regtest nodes and the [unmodified P2Pool MM adapter](https://github.com/frstrtr/p2pool-merged-v36/blob/b91879d574383566843b3c65a87cb9ba163ed31e/mm-adapter/adapter.py) on loopback. Five Dogecoin nodes include two unmodified v1.14.9 observers. Python fills the miner role. No production pool, share accounting, Stratum client or public funds are involved.
+
+| DOGE height | LTC height | Local check |
+|---:|---:|---|
+| 60 | 2 | Rebuild a two-payout coinbase from the adapter template, preserve any vote and submit a full block through `submitblock`. |
+| 90 | 3 | Five funding transactions via the wallet-backed `getauxblock` job. |
+| 91 | 4 | Fixed height uses `createauxblock` and `submitauxblock` for 3,525 units. Signaling uses a new two-payout block with 3,050 units, including stateful S and stateless recovery, via `submitblock`. |
+
+The pinned adapter drops top-level vote fields and both cost limits when it rebuilds multi-address templates. The test-side pool client checks the node template against the adapter's height, parent, version, target, bits, payout amount, rules and complete ordered transaction list before restoring fields. Conflicting metadata fails. The client verifies the job target against compact bits in both `target` and Namecoin-compatible `_target` mode. A pool changing the transaction set must recalculate limits and dependencies. This test client does not patch the external adapter. Deployments need equivalent checks or native support.
+
+Each parent coinbase commits to the actual child header using a four-slot auxiliary tree. A single Scrypt result meets both targets. The two Litecoin nodes must agree on the header. Legacy AuxPoW RPCs return code -22 for undecodable streams. A truncated submission leaves the original job usable. Confirmations on Litecoin are optional evidence. Dogecoin does not consult the Litecoin chain for consensus. Disconnecting the parent on the second Litecoin node makes the evidence check fail until reconsideration, with the Dogecoin tip unchanged.
+
+### Reproduce the local integration
+
+Use Linux x86-64 and the existing Ubuntu 20.04 test image. Prepare an offline fixtures directory. Save the [official Litecoin archive](https://download.litecoin.org/litecoin-0.21.4/linux/litecoin-0.21.4-x86_64-linux-gnu.tar.gz) as `litecoin.tar.gz` and the adapter linked above as `adapter.py` from its raw source. Verify the [release checksums](https://download.litecoin.org/litecoin-0.21.4/SHA256SUMS.asc). The runner checks the pinned hashes and installs only the listed wheels into a temporary directory.
+
+```sh
+python3 -m pip download --only-binary=:all: --no-deps --require-hashes \
+  --platform manylinux2014_x86_64 --python-version 38 --implementation cp --abi cp38 \
+  -r contrib/pq-docker/legacy-pool-requirements.txt -d "$FIXTURES/wheels"
+# Use the built source and unmodified v1.14.9 trees from the existing runner.
+docker run --rm --network none -v "$SRC:/src:ro" -v "$BASE:/base:ro" -v "$FIXTURES:/fixtures:ro" \
+  -e DOGECOIND=/src/src/dogecoind -e DOGECOIND_LEGACY=/base/src/dogecoind \
+  doge-pq-test bash /src/contrib/pq-docker/legacy-pool.sh /fixtures
+```
+
+For a recorded job, place `dogecoin-cli` and `litecoin-cli` on PATH. Use full local regtest data directories and the actual port. Parent evidence requires the Litecoin regtest genesis, matching 80-byte header, positive confirmations, active height mapping and stable tip. The result cannot identify a pool operator.
+
+```sh
+python3 qa/rpc-tests/pq_pool_evidence.py --legacy-p2mr \
+  --litecoin-datadir "$LTC_DATADIR" --litecoin-rpcport "$LTC_PORT" \
+  "$FULL_DATADIR" "$LEGACY_DATADIR" "$AUX_HASH" "$TXID"
+```
+
+### Local cryptographic checks
+
+The QA verifier repeats ECDSA verification using affine Python arithmetic and public generator coordinates supplied by the curve library. The Falcon-padded-1024 check decodes coefficients, hashes to a point and computes the negacyclic product directly, independently of liboqs verification. See the Falcon reference [encoding](https://falcon-sign.info/impl/codec.c.html), [sampling and bounds](https://falcon-sign.info/impl/common.c.html) and [verification](https://falcon-sign.info/impl/vrfy.c.html). The Python SHRINCS verifier shares the test signer's reference implementation. Use these slow checks only on public test data.
+
+Each wallet run checks 11 registration signatures and 11 spend signatures. It rejects changed messages and compares native script rejection of 11 same-length mutations. The startup suite also checks secp256k1 high-S and Falcon padding before opening a legacy chain. The full native unit binary passed 275 cases. The separate SHRINCS differential run matched 17 valid and 187 invalid vectors with ASan and UBSan enabled for the driver and verifier. These are local results. Independent review and sustained operator testing remain open.
 
 ## Review of Core PRs #1 and #2
 

@@ -4,6 +4,10 @@ static const char KAT_K_PK[] =
 static const char KAT_K_SIG[] =
     "6b9becf1566c4b8aa40defd2f4a54ba040f014b798fe0a01baed0210d30726d8426f7b22668641191a8399ff914c4043"
     "4e58730590ad1b219c8f47febfa7974d";
+// Same valid ECDSA relation as KAT_K_SIG, with s replaced by n - s.
+static const char KAT_K_HIGH_S[] =
+    "6b9becf1566c4b8aa40defd2f4a54ba040f014b798fe0a01baed0210d30726d8"
+    "bd9084dd9979bee6e57c66006eb3bfbb6c5669e11e9b851a2343168e108ea9f4";
 static const char KAT_P_PK[] =
     "0301609628b162b49c27e71fa3d87727dc17b65a3dfdf6bc1e50c954b1f2615a4ca2e702cee846a96b6f601f31f88c7c"
     "f40bd194407d7a1fe61b36a5c2763f631a45fd";

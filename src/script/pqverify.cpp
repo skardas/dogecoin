@@ -10,6 +10,7 @@
 #include "script/interpreter.h"
 #include "pubkey.h"
 
+#include <exception>
 
 #ifdef ENABLE_LIBOQS
 #include <oqs/oqs.h>
@@ -116,8 +117,9 @@ bool PQVerifySignature(unsigned char suite, const std::vector<unsigned char>& pu
     case P2MR_SUITE_SHRINCS: return VerifyShrincs(pubkey, sig, msg);
     case P2MR_SUITE_SECP256K1: {
         // K: same curve as legacy outputs; a hedge against PQ-scheme failure only.
-        CPubKey pk(pubkey.begin(), pubkey.end());
-        return pubkey.size() == 33 && (pubkey[0] == 0x02 || pubkey[0] == 0x03) && pk.VerifyCompactStrict(msg, sig);
+        if (pubkey.size() != 33 || (pubkey[0] != 2 && pubkey[0] != 3) || sig.size() != 64)
+            return false;
+        return CPubKey(pubkey.begin(), pubkey.end()).VerifyCompactStrict(msg, sig);
     }
 #ifdef ENABLE_LIBOQS
     case P2MR_SUITE_P521: return VerifyP521(pubkey, sig, msg);
@@ -142,7 +144,7 @@ bool VerifyShrincsPoP(const std::vector<unsigned char>& pk, const std::vector<un
 }
 
 bool CheckP2MRBackends(bool legacy)
-{
+try {
 #ifndef ENABLE_LIBOQS
     return false;
 #else
@@ -159,8 +161,23 @@ bool CheckP2MRBackends(bool legacy)
                     PQVerifySignature(P2MR_SUITE_P521, ParseHex(KAT_P_PK), ParseHex(KAT_P_HIGH_S), uint256()))) ||
         !check(P2MR_SUITE_FALCON, KAT_F_PK, KAT_F_SIG) ||
         !check(P2MR_SUITE_SLHDSA, KAT_H_PK, KAT_H_SIG)) return false;
+    if (legacy) {
+        // A backend can accept the positive and wrong-message vectors while
+        // silently normalizing non-canonical signatures. Check the negative
+        // encodings before opening a legacy chain, including Falcon padding.
+        if (PQVerifySignature(P2MR_SUITE_SECP256K1, ParseHex(KAT_K_PK), ParseHex(KAT_K_HIGH_S), uint256()))
+            return false;
+        auto padded = ParseHex(KAT_F_SIG);
+        if (padded.size() != 1280 || padded.back() != 0) return false;
+        padded.back() = 1;
+        if (PQVerifySignature(P2MR_SUITE_FALCON, ParseHex(KAT_F_PK), padded, uint256()))
+            return false;
+    }
     for (const char* sig : SHRINCS_SIGS)
         if (!check(P2MR_SUITE_SHRINCS, SHRINCS_PK, sig)) return false;
     return true;
 #endif
+} catch (const std::exception&) {
+    // Propagate failure via the same startup error as a failed known answer.
+    return false;
 }
