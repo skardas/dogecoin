@@ -662,6 +662,8 @@ public:
         fBroadcastTransactions = false;
     }
 
+    // Public watch-only trees keyed by their exact output, never by an address label.
+    std::map<CScript, std::string> legacyP2MRPolicies;
     std::map<uint256, CWalletTx> mapWallet;
     std::list<CAccountingEntry> laccentries;
 

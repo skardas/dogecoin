@@ -7,6 +7,8 @@
 // timing.
 
 #include "chainparams.h"
+#include "policy/policy.h"
+#include "coins.h"
 #include "validation.h"
 #include "consensus/consensus.h"
 #include "hash.h"
@@ -267,6 +269,73 @@ BOOST_AUTO_TEST_CASE(legacy_p521_strict)
     BOOST_CHECK(!PQVerifySignature(P, pk, bytes_t(sig.begin(), sig.end() - 1), uint256()));
 }
 #endif
+
+BOOST_AUTO_TEST_CASE(legacy_hash_domains)
+{
+    // Independent SHA256(taghash || taghash || 32 zero bytes) vectors, displayed as uint256.
+    const uint256 zero;
+    BOOST_CHECK_EQUAL(LegacyP2MRLeafHash(zero, false).GetHex(),
+                      "583c40fab8980088a31473b34460f1f397e8c8f03255d9b315577f8316fc2146");
+    BOOST_CHECK_EQUAL(LegacyP2MRLeafHash(zero, true).GetHex(),
+                      "22446d36b03119a3154345e7cbc8175bcf92e6960b6ba0572ca13f394ac287bd");
+    BOOST_CHECK_EQUAL(LegacyP2MRSpendHash(zero, false).GetHex(),
+                      "875ace40809ec01a7b03d109b0c9631bd8e20f4969a348c4e0afbb2ce8b268ad");
+    BOOST_CHECK_EQUAL(LegacyP2MRSpendHash(zero, true).GetHex(),
+                      "efc0f5b827159487720623f2192643afaf54565b629841cdd265b1d821c14a4c");
+}
+
+BOOST_AUTO_TEST_CASE(legacy_relay_activation)
+{
+    CCoinsView base;
+    CCoinsViewCache view(&base);
+    const uint256 id = uint256S("42");
+    CMutableTransaction tx;
+    tx.vin.emplace_back(COutPoint(id, 0));
+    CScript script;
+    script << bytes_t(32, 0) << OP_NOP10 << OP_DROP;
+    for (int i = 0; i < 9; ++i) script << OP_2DROP;
+    script << OP_1;
+    tx.vout.emplace_back(COIN, script);
+    std::string reason;
+    BOOST_CHECK(!IsStandardTx(CTransaction(tx), reason, false, true));
+    BOOST_CHECK_EQUAL(reason, "legacy-p2mr-zero-root");
+    tx.vout[0].scriptPubKey[1] = 1;
+    BOOST_CHECK(!IsStandardTx(CTransaction(tx), reason, false, false));
+    BOOST_CHECK(IsStandardTx(CTransaction(tx), reason, false, true));
+    {
+        auto coin = view.ModifyCoins(id);
+        coin->nHeight = 89;
+        coin->vout = tx.vout;
+    }
+    for (int i = 0; i < 1650; ++i) tx.vin[0].scriptSig << OP_0;
+    BOOST_CHECK(AreInputsStandard(CTransaction(tx), view, 90));
+    tx.vin[0].scriptSig << OP_0;
+    BOOST_CHECK(!AreInputsStandard(CTransaction(tx), view, 90));
+    view.ModifyCoins(id)->nHeight = 90;
+    BOOST_CHECK(!AreInputsStandard(CTransaction(tx), view));
+    BOOST_CHECK(AreInputsStandard(CTransaction(tx), view, 90));
+    view.ModifyCoins(id)->vout[0].scriptPubKey = CScript() << OP_1;
+    BOOST_CHECK(!AreInputsStandard(CTransaction(tx), view, 90));
+}
+
+BOOST_AUTO_TEST_CASE(legacy_truncated_pushes)
+{
+    bytes_t data = {0, P2MR_CONTROL_BYTE, 1, P2MR_SUITE_FALCON};
+    data.resize(36 + 1793 + 1280, 42);
+    for (bool extended : {false, true}) {
+        CScript script;
+        for (size_t i = 0; i < data.size(); i += 520)
+            script << bytes_t(data.begin() + i, data.begin() + std::min(i + 520, data.size()));
+        for (int i = 6; i < (extended ? 19 : 18); ++i) script << OP_0;
+        CScriptWitness stack;
+        ScriptError err;
+        BOOST_REQUIRE(DecodeLegacyP2MR(script, stack, &err, extended));
+        while (!script.empty()) {
+            script.pop_back();
+            BOOST_REQUIRE(!DecodeLegacyP2MR(script, stack, &err, extended));
+        }
+    }
+}
 
 BOOST_AUTO_TEST_CASE(legacy_extended_envelope)
 {

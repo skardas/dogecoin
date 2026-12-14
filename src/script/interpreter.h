@@ -155,6 +155,8 @@ enum SigVersion
 /** PQ prototype P2MR helpers (exposed for tests and wallets). */
 uint256 P2MRKeyCommitment(unsigned char suite, const std::vector<unsigned char>& pubkey);
 uint256 P2MRLeafHash(const std::vector<unsigned char>& body);
+uint256 LegacyP2MRLeafHash(const uint256& inner, bool extended);
+uint256 LegacyP2MRSpendHash(const uint256& digest, bool extended);
 uint256 P2MRBranchHash(const uint256& a, const uint256& b);
 uint256 P2MRSignMessage(unsigned char suite, const uint256& keyCommitment, const uint256& spendDigest);
 

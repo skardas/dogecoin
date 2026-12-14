@@ -158,6 +158,12 @@ UniValue blockToJSON(const CBlock& block, const CBlockIndex* blockindex, bool tx
     result.pushKV("size", (int)::GetSerializeSize(block, SER_NETWORK, PROTOCOL_VERSION));
     result.pushKV("weight", (int)::GetBlockWeight(block));
     result.pushKV("height", blockindex->nHeight);
+    const auto& params = Params().GetConsensus(blockindex->nHeight);
+    if (blockindex->pprev && params.HasLegacyP2MR()) {
+        const auto state = GetLegacyP2MRState(blockindex->pprev, params);
+        result.pushKV("legacyp2mrstate", state.status);
+        if (state.status == "active") result.pushKV("legacyp2mrheight", state.height);
+    }
     result.pushKV("version", block.nVersion);
     result.pushKV("versionHex", strprintf("%08x", block.nVersion));
     result.pushKV("merkleroot", block.hashMerkleRoot.GetHex());

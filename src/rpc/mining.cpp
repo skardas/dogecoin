@@ -24,6 +24,7 @@
 #include "utilstrencodings.h"
 #include "validationinterface.h"
 
+#include <deque>
 #include <memory>
 #include <stdint.h>
 
@@ -1011,8 +1012,18 @@ bool fUseNamecoinApi;
  */
 
 static CCriticalSection cs_auxblockCache;
-static std::map<uint256, CBlock*> mapNewBlock;
-static std::vector<std::unique_ptr<CBlockTemplate>> vNewBlockTemplate;
+struct AuxJob {
+    std::unique_ptr<CBlockTemplate> tmpl;
+    unsigned int updates;
+    int64_t created;
+};
+
+// One registry for both RPCs. Empty payout is the wallet job. Never retain
+// pointers across tip changes, failed template creation or eviction.
+static std::map<uint256, AuxJob> auxJobs;
+static std::map<CScript, uint256> latestAuxJob;
+static std::deque<uint256> auxOrder;
+static const size_t MAX_LEGACY_AUX_JOBS = 64;
 
 void AuxMiningCheck()
 {
@@ -1035,77 +1046,57 @@ void AuxMiningCheck()
     }
 }
 
-static UniValue AuxMiningCreateBlock(const CScript& scriptPubKey)
+static UniValue AuxMiningCreateBlock(const CScript& payout)
 {
-
     AuxMiningCheck();
     LOCK(cs_auxblockCache);
-
-    static unsigned nTransactionsUpdatedLast;
-    static const CBlockIndex* pindexPrev = nullptr;
-    static uint64_t nStart;
-    static std::map<CScriptID, CBlock*> curBlocks;
-    static unsigned nExtraNonce = 0;
-
-    // Dogecoin: witness tx are only mined once IsWitnessEnabled() (never on mainnet)
-    const bool fMineWitnessTx = true;
-
-    /* Search for cached blocks with given scriptPubKey and assign it to pBlock
-     * if we find a match. This allows for creating multiple aux templates with
-     * a single dogecoind instance, for example when a pool runs multiple sub-
-     * pools with different payout strategies.
-     */
-    CBlock* pblock = nullptr;
-    CScriptID scriptID (scriptPubKey);
-    auto iter = curBlocks.find(scriptID);
-    if (iter != curBlocks.end()) pblock = iter->second;
-
-    {
-        LOCK(cs_main);
-
-        // Update block
-        if (pblock == nullptr || pindexPrev != chainActive.Tip()
-            || (mempool.GetTransactionsUpdated() != nTransactionsUpdatedLast
-                && GetTime() - nStart > 60))
-        {
-            if (pindexPrev != chainActive.Tip())
-            {
-                // Clear old blocks since they're obsolete now.
-                mapNewBlock.clear();
-                vNewBlockTemplate.clear();
-                curBlocks.clear();
-                pblock = nullptr;
+    LOCK(cs_main);
+    static const CBlockIndex* cachedParent = nullptr;
+    static unsigned int extraNonce = 0;
+    const CBlockIndex* pindexPrev = chainActive.Tip();
+    const auto& params = Params().GetConsensus(pindexPrev->nHeight + 1);
+    if (cachedParent != pindexPrev) {
+        latestAuxJob.clear();
+        auxJobs.clear();
+        auxOrder.clear();
+        cachedParent = pindexPrev;
+    }
+    const auto current = latestAuxJob.find(payout);
+    auto job = current == latestAuxJob.end() ? auxJobs.end() : auxJobs.find(current->second);
+    const int64_t now = GetTime();
+    const unsigned int updates = mempool.GetTransactionsUpdated();
+    if (job == auxJobs.end() || (updates != job->second.updates && now - job->second.created > 60)) {
+        std::shared_ptr<CReserveScript> reserved;
+        if (payout.empty()) {
+            GetMainSignals().ScriptForMining(reserved);
+            if (!reserved || reserved->reserveScript.empty())
+                throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT, "No mining key available");
+        }
+        auto tmpl = BlockAssembler(Params()).CreateNewBlock(
+            reserved ? reserved->reserveScript : payout, true);
+        if (!tmpl) throw JSONRPCError(RPC_OUT_OF_MEMORY, "out of memory");
+        IncrementExtraNonce(&tmpl->block, pindexPrev, extraNonce);
+        tmpl->block.SetAuxpowFlag(true);
+        const uint256 hash = tmpl->block.GetHash();
+        // Once a job is released a pool may mine it even after a restart.
+        if (reserved) reserved->KeepScript();
+        job = auxJobs.emplace(hash, AuxJob{std::move(tmpl), updates, now}).first;
+        latestAuxJob[payout] = hash;
+        if (params.HasLegacyP2MR()) {
+            auxOrder.push_back(hash);
+            if (auxOrder.size() > MAX_LEGACY_AUX_JOBS) {
+                const uint256 oldest = auxOrder.front();
+                auxOrder.pop_front();
+                for (auto it = latestAuxJob.begin(); it != latestAuxJob.end(); ) {
+                    if (it->second == oldest) it = latestAuxJob.erase(it);
+                    else ++it;
+                }
+                auxJobs.erase(oldest);
             }
-
-            // Create new block with nonce = 0 and extraNonce = 1
-            std::unique_ptr<CBlockTemplate> newBlock
-                = BlockAssembler(Params()).CreateNewBlock(scriptPubKey, fMineWitnessTx);
-            if (!newBlock)
-                throw JSONRPCError(RPC_OUT_OF_MEMORY, "out of memory");
-
-            // Update state only when CreateNewBlock succeeded
-            nTransactionsUpdatedLast = mempool.GetTransactionsUpdated();
-            pindexPrev = chainActive.Tip();
-            nStart = GetTime();
-
-            // Finalise it by setting the version and building the merkle root
-            IncrementExtraNonce(&newBlock->block, pindexPrev, nExtraNonce);
-            newBlock->block.SetAuxpowFlag(true);
-
-            // Save
-            pblock = &newBlock->block;
-            curBlocks[scriptID] = pblock;
-            mapNewBlock[pblock->GetHash()] = pblock;
-            vNewBlockTemplate.push_back(std::move(newBlock));
         }
     }
-
-    // At this point, pblock is always initialised:  If we make it here
-    // without creating a new block above, it means that, in particular,
-    // pindexPrev == chainActive.Tip().  But for that to happen, we must
-    // already have created a pblock in a previous call, as pindexPrev is
-    // initialised only when pblock is.
-    assert(pblock);
+    const auto& tmpl = *job->second.tmpl;
+    const CBlock* pblock = &tmpl.block;
 
     arith_uint256 target;
     bool fNegative, fOverflow;
@@ -1122,29 +1113,61 @@ static UniValue AuxMiningCreateBlock(const CScript& scriptPubKey)
     result.pushKV("height", static_cast<int64_t> (pindexPrev->nHeight + 1));
     result.pushKV(fUseNamecoinApi ? "_target" : "target", HexStr(BEGIN(target), END(target)));
 
+    if (params.HasLegacyP2MR()) {
+        const auto deployment = GetLegacyP2MRState(pindexPrev, params);
+        UniValue info(UniValue::VOBJ);
+        info.pushKV("status", deployment.status);
+        info.pushKV("voting", HasLegacyP2MRVote(*pblock->vtx[0]));
+        if (deployment.height != std::numeric_limits<int>::max())
+            info.pushKV("activationheight", deployment.height);
+        if (deployment.status == "active") {
+            int64_t cost = 0;
+            UniValue spends(UniValue::VARR);
+            if (tmpl.vTxP2MRCost.size() != pblock->vtx.size())
+                throw JSONRPCError(RPC_INTERNAL_ERROR, "Incomplete template costs");
+            for (size_t i = 1; i < pblock->vtx.size(); ++i) {
+                const int64_t units = tmpl.vTxP2MRCost[i];
+                if (!units) continue;
+                if (units > MAX_P2MR_TX_COST || !AddP2MRCost(cost, units, MAX_P2MR_BLOCK_COST))
+                    throw JSONRPCError(RPC_INTERNAL_ERROR, "Invalid template cost");
+                UniValue spend(UniValue::VOBJ);
+                spend.pushKV("txid", pblock->vtx[i]->GetHash().GetHex());
+                spend.pushKV("cost", units);
+                spends.push_back(spend);
+            }
+            info.pushKV("spends", spends);
+            info.pushKV("cost", cost);
+            info.pushKV("txcostlimit", MAX_P2MR_TX_COST);
+            info.pushKV("blockcostlimit", MAX_P2MR_BLOCK_COST);
+        }
+        result.pushKV("legacyp2mr", info);
+    }
     return result;
 }
 
-static bool AuxMiningSubmitBlock(const std::string& hashHex, const std::string& auxpowHex)
+static bool AuxMiningSubmitBlock(const std::string& hashHex, const std::string& auxpowHex, bool bip22 = false)
 {
-
     AuxMiningCheck();
     LOCK(cs_auxblockCache);
 
+    if (hashHex.size() != 64 || !IsHex(hashHex))
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Expected a 32-byte job hash");
     uint256 hash;
     hash.SetHex(hashHex);
-
-    const std::map<uint256, CBlock*>::iterator mit = mapNewBlock.find(hash);
-    if (mit == mapNewBlock.end())
+    const auto mit = auxJobs.find(hash);
+    if (mit == auxJobs.end())
         throw JSONRPCError(RPC_INVALID_PARAMETER, "block hash unknown");
-    CBlock& block = *mit->second;
-
-    const std::vector<unsigned char> vchAuxPow = ParseHex(auxpowHex);
-    CDataStream ss(vchAuxPow, SER_GETHASH, PROTOCOL_VERSION);
+    // Parse into a copy. A rejected proof must not change the cached job.
+    CBlock block = mit->second.tmpl->block;
+    if (auxpowHex.size() > 2 * MAX_BLOCK_SERIALIZED_SIZE || !IsHex(auxpowHex))
+        throw JSONRPCError(RPC_MISC_ERROR, "Invalid AuxPoW encoding");
+    CDataStream ss(ParseHex(auxpowHex), SER_NETWORK, PROTOCOL_VERSION);
     CAuxPow pow;
     ss >> pow;
+    if (!ss.empty()) throw JSONRPCError(RPC_MISC_ERROR, "Trailing AuxPoW bytes");
     block.SetAuxpow(new CAuxPow(pow));
-    assert(block.GetHash() == hash);
+    if (block.GetHash() != hash)
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "AuxPoW job hash mismatch");
 
     submitblock_StateCatcher sc(block.GetHash());
     RegisterValidationInterface(&sc);
@@ -1153,10 +1176,10 @@ static bool AuxMiningSubmitBlock(const std::string& hashHex, const std::string& 
     bool fAccepted = ProcessNewBlock(Params(), shared_block, true, nullptr);
     UnregisterValidationInterface(&sc);
 
-    return fAccepted;
+    return bip22 ? fAccepted && BIP22ValidationResult(sc.state).isNull() : fAccepted;
 }
 
-UniValue getauxblockbip22(const JSONRPCRequest& request)
+UniValue getauxblock(const JSONRPCRequest& request)
 {
     if (request.fHelp
           || (request.params.size() != 0 && request.params.size() != 2))
@@ -1172,6 +1195,7 @@ UniValue getauxblockbip22(const JSONRPCRequest& request)
             "\nResult (without arguments):\n"
             "{\n"
             "  \"hash\"               (string) hash of the created block\n"
+            "  \"legacyp2mr\"        (object) legacy regtest only: vote, activation and per-job costs\n"
             "  \"chainid\"            (numeric) chain ID for this block\n"
             "  \"previousblockhash\"  (string) hash of the previous block\n"
             "  \"coinbasevalue\"      (numeric) value of the block's coinbase\n"
@@ -1191,116 +1215,8 @@ UniValue getauxblockbip22(const JSONRPCRequest& request)
             + HelpExampleRpc("getauxblock", "")
             );
 
-    std::shared_ptr<CReserveScript> coinbaseScript;
-    GetMainSignals().ScriptForMining(coinbaseScript);
-
-    // If the keypool is exhausted, no script is returned at all.  Catch this.
-    if (!coinbaseScript)
-        throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT, "Error: Keypool ran out, please call keypoolrefill first");
-
-    //throw an error if no script was provided
-    if (!coinbaseScript->reserveScript.size())
-        throw JSONRPCError(RPC_INTERNAL_ERROR, "No coinbase script available (mining requires a wallet)");
-
-    AuxMiningCheck();
-    LOCK(cs_auxblockCache);
-
-    /* Create a new block?  */
-    if (request.params.size() == 0)
-    {
-        static unsigned nTransactionsUpdatedLast;
-        static const CBlockIndex* pindexPrev = nullptr;
-        static uint64_t nStart;
-        static CBlock* pblock = nullptr;
-        static unsigned nExtraNonce = 0;
-
-        // Update block
-        // Dogecoin: witness tx are only mined once IsWitnessEnabled() (never on mainnet)
-        const bool fMineWitnessTx = true;
-        {
-            LOCK(cs_main);
-            if (pindexPrev != chainActive.Tip()
-                || (mempool.GetTransactionsUpdated() != nTransactionsUpdatedLast
-                    && GetTime() - nStart > 60))
-            {
-                if (pindexPrev != chainActive.Tip())
-                {
-                    // Clear old blocks since they're obsolete now.
-                    mapNewBlock.clear();
-                    vNewBlockTemplate.clear();
-                    pblock = nullptr;
-                }
-
-                // Create new block with nonce = 0 and extraNonce = 1
-                std::unique_ptr<CBlockTemplate> newBlock(BlockAssembler(Params()).CreateNewBlock(coinbaseScript->reserveScript, fMineWitnessTx));
-                if (!newBlock)
-                    throw JSONRPCError(RPC_OUT_OF_MEMORY, "out of memory");
-
-                // Update state only when CreateNewBlock succeeded
-                nTransactionsUpdatedLast = mempool.GetTransactionsUpdated();
-                pindexPrev = chainActive.Tip();
-                nStart = GetTime();
-
-                // Finalise it by setting the version and building the merkle root
-                IncrementExtraNonce(&newBlock->block, pindexPrev, nExtraNonce);
-                newBlock->block.SetAuxpowFlag(true);
-
-                // Save
-                pblock = &newBlock->block;
-                mapNewBlock[pblock->GetHash()] = pblock;
-                vNewBlockTemplate.push_back(std::move(newBlock));
-            }
-        }
-
-        arith_uint256 target;
-        bool fNegative, fOverflow;
-        target.SetCompact(pblock->nBits, &fNegative, &fOverflow);
-        if (fNegative || fOverflow || target == 0)
-            throw std::runtime_error("invalid difficulty bits in block");
-
-        UniValue result(UniValue::VOBJ);
-        result.pushKV("hash", pblock->GetHash().GetHex());
-        result.pushKV("chainid", pblock->GetChainId());
-        result.pushKV("previousblockhash", pblock->hashPrevBlock.GetHex());
-        result.pushKV("coinbasevalue", (int64_t)pblock->vtx[0]->vout[0].nValue);
-        result.pushKV("bits", strprintf("%08x", pblock->nBits));
-        result.pushKV("height", static_cast<int64_t> (pindexPrev->nHeight + 1));
-        result.pushKV(fUseNamecoinApi ? "_target" : "target", HexStr(BEGIN(target), END(target)));
-
-        return result;
-    }
-
-    /* Submit a block instead.  Note that this need not lock cs_main,
-       since ProcessNewBlock below locks it instead.  */
-
-    assert(request.params.size() == 2);
-    uint256 hash;
-    hash.SetHex(request.params[0].get_str());
-
-    const std::map<uint256, CBlock*>::iterator mit = mapNewBlock.find(hash);
-    if (mit == mapNewBlock.end())
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "block hash unknown");
-    CBlock& block = *mit->second;
-
-    const std::vector<unsigned char> vchAuxPow
-      = ParseHex(request.params[1].get_str());
-    CDataStream ss(vchAuxPow, SER_GETHASH, PROTOCOL_VERSION);
-    CAuxPow pow;
-    ss >> pow;
-    block.SetAuxpow(new CAuxPow(pow));
-    assert(block.GetHash() == hash);
-
-    submitblock_StateCatcher sc(block.GetHash());
-    RegisterValidationInterface(&sc);
-    std::shared_ptr<const CBlock> shared_block
-      = std::make_shared<const CBlock>(block);
-    bool fAccepted = ProcessNewBlock(Params(), shared_block, true, nullptr);
-    UnregisterValidationInterface(&sc);
-
-    if (fAccepted)
-        coinbaseScript->KeepScript();
-
-    return BIP22ValidationResult(sc.state);
+    if (request.params.size() == 0) return AuxMiningCreateBlock(CScript());
+    return AuxMiningSubmitBlock(request.params[0].get_str(), request.params[1].get_str(), true);
 }
 
 UniValue createauxblock(const JSONRPCRequest& request)
@@ -1314,6 +1230,7 @@ UniValue createauxblock(const JSONRPCRequest& request)
             "\nResult:\n"
             "{\n"
             "  \"hash\"               (string) hash of the created block\n"
+            "  \"legacyp2mr\"        (object) legacy regtest only: vote, activation and per-job costs\n"
             "  \"chainid\"            (numeric) chain ID for this block\n"
             "  \"previousblockhash\"  (string) hash of the previous block\n"
             "  \"coinbasevalue\"      (numeric) value of the block's coinbase\n"
@@ -1358,18 +1275,6 @@ UniValue submitauxblock(const JSONRPCRequest& request)
 
     return AuxMiningSubmitBlock(request.params[0].get_str(),
                                 request.params[1].get_str());
-}
-
-UniValue getauxblock(const JSONRPCRequest& request)
-{
-    const UniValue response = getauxblockbip22(request);
-
-    // this is a request for a new blocktemplate: return response
-    if (request.params.size() == 0)
-        return response;
-
-    // this is a new block submission: return bool
-    return response.isNull();
 }
 
 /* ************************************************************************** */

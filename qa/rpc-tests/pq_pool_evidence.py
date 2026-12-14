@@ -52,21 +52,64 @@ def observe(full, legacy, job, txid):
                 spend=txid, common_tip=tip, provenance="operator confirmation required")
 
 
+def observe_legacy(full, legacy, job, txid):
+    """Check a previously accepted non-witness AuxPoW spend on two nodes."""
+    for rpc in (full, legacy):
+        require(rpc("getblockchaininfo")["chain"] == "regtest", "requires regtest")
+    tip = full("getbestblockhash")
+    block = full("getblock", job, 2)
+    height = block["height"]
+    require(block["version"] == (98 << 16) | 256 | 4, "wrong chain, version or AuxPoW flag")
+    require(block.get("legacyp2mrstate") == "active", "inactive block")
+    activation = block["legacyp2mrheight"]
+    parent = bytes.fromhex(block["auxpow"]["parentblock"])
+    require(len(parent) == 80, "invalid parent header")
+    raw = bytes.fromhex(full("getblock", job, 0))
+    require(raw == bytes.fromhex(legacy("getblock", job, 0)), "serialized block mismatch")
+    require(sha256d(raw[:80])[::-1].hex() == job, "job hash mismatch")
+    require(all(t["hash"] == t["txid"] for t in block["tx"]), "unexpected witness")
+    tx = next((t for t in block["tx"][1:] if t["txid"] == txid), None)
+    require(tx is not None, "transaction absent")
+    covered = []
+    for vin in tx["vin"]:
+        prev = full("getrawtransaction", vin["txid"], 1)
+        script = bytes.fromhex(prev["vout"][vin["vout"]]["scriptPubKey"]["hex"])
+        suffix = bytes.fromhex("b975" + "6d"*9)
+        if script[:1] != b"\x20" or script[33:] not in (suffix + b"\x51", suffix + b"\x75\x51"):
+            continue
+        source = full("getblockheader", prev["blockhash"])
+        h = source["height"]
+        if activation <= h <= height and full("getblockhash", h) == prev["blockhash"]:
+            covered.append(dict(txid=vin["txid"], vout=vin["vout"], height=h, version=len(script)-44))
+    require(covered, "no enforced legacy P2MR input")
+    for rpc in (full, legacy):
+        require(rpc("getblockhash", height) == job and rpc("getbestblockhash") == tip, "chain disagreement")
+    return dict(network="regtest", chain_id=98, common_tip=tip, height=height,
+                auxiliary_hash=job, parent_hash=sha256d(parent)[::-1].hex(),
+                block_digest=sha256d(raw)[::-1].hex(), activationheight=activation,
+                spend=txid, covered=covered, provenance="operator confirmation required")
+
+
 def client(datadir):
     def call(method, *args):
         cmd = ["dogecoin-cli", "-regtest", "-datadir=" + str(datadir.resolve()), method]
         result = subprocess.check_output(cmd + list(map(str, args)), timeout=30).decode().strip()
-        return json.loads(result) if method in ("getblockchaininfo", "getblock") else result
+        structured = method in ("getblockchaininfo", "getblockheader") or (
+            method in ("getblock", "getrawtransaction") and len(args) > 1 and args[1])
+        return json.loads(result) if structured else result
     return call
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--legacy-p2mr", action="store_true", help="compare full legacy blocks and covered inputs")
     parser.add_argument("full", type=Path, help="upgraded node datadir with txindex")
     parser.add_argument("legacy", type=Path, help="stripped legacy node datadir")
     parser.add_argument("job", help="auxiliary block hash from the pool job")
-    parser.add_argument("txid", help="expected witness transaction ID")
+    parser.add_argument("txid", help="expected spending transaction ID")
     args = parser.parse_args()
     for value in (args.job, args.txid):
         require(len(value) == 64 and len(bytes.fromhex(value)) == 32, "expected 32-byte hash")
-    print(json.dumps(observe(client(args.full), client(args.legacy), args.job, args.txid), indent=2))
+    require(args.full.resolve() != args.legacy.resolve(), "two different data directories required")
+    check = observe_legacy if args.legacy_p2mr else observe
+    print(json.dumps(check(client(args.full), client(args.legacy), args.job, args.txid), indent=2))
