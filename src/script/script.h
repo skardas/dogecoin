@@ -622,7 +622,7 @@ public:
     bool IsPayToScriptHash() const;
     bool IsPayToWitnessScriptHash() const;
     // Private legacy template. OP_NOP10 retains its old meaning everywhere else.
-    // Only the v2 locking template selects legacy P2MR verification.
+    // Only the v1 locking template selects legacy P2MR verification.
     bool IsLegacyP2MR() const
     {
         if (size() != 46 || (*this)[44] != OP_DROP) return false;

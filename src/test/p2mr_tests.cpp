@@ -176,11 +176,11 @@ BOOST_AUTO_TEST_CASE(legacy_coinbase_signal)
     CMutableTransaction tx;
     tx.vin.resize(1);
     tx.vin[0].prevout.SetNull();
-    const auto bytes = ParseHex("6a09446f676550512f7632");
+    const auto bytes = ParseHex("6a09446f67654d522f7631");
     const CScript marker(bytes.begin(), bytes.end());
     BOOST_CHECK(marker == LegacyP2MRVoteScript());
     auto prior = marker;
-    prior.back() = '1';
+    prior.back() = '0';
     tx.vout.emplace_back(0, prior);
     BOOST_CHECK(!HasLegacyP2MRVote(CTransaction(tx)));
     tx.vout.clear();
@@ -374,7 +374,7 @@ BOOST_AUTO_TEST_CASE(legacy_truncated_pushes)
     }
 }
 
-BOOST_AUTO_TEST_CASE(legacy_v2_envelope)
+BOOST_AUTO_TEST_CASE(legacy_v1_envelope)
 {
     CScript old;
     old << bytes_t(32, 1) << OP_NOP10 << OP_DROP;

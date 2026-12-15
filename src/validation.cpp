@@ -506,7 +506,7 @@ unsigned int GetP2SHSigOpCount(const CTransaction& tx, const CCoinsViewCache& in
 const CScript& LegacyP2MRVoteScript()
 {
     static const CScript script = CScript() << OP_RETURN <<
-        std::vector<unsigned char>{'D', 'o', 'g', 'e', 'P', 'Q', '/', 'v', '2'};
+        std::vector<unsigned char>{'D', 'o', 'g', 'e', 'M', 'R', '/', 'v', '1'};
     return script;
 }
 

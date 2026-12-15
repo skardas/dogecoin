@@ -1,27 +1,26 @@
 # DogePQ P2MR regtest prototype — tests and measurements
 
-## Legacy P5 external signer
+## Legacy external signer
 
-See the [wallet guide](legacy-p2mr-wallet.md#p5-external-shrincs-signer)
-for opt-in stateful spend finalization, checkpoint and journal tests and stateless recovery.
-The wallet and signer are separate. The P5 tests exercise the v2 output template
+See the [wallet guide](legacy-p2mr-wallet.md#external-shrincs-signer)
+for conditional stateful signing, checkpoint and journal tests and stateless recovery.
+The wallet and signer are separate. The wallet tests exercise the v1 output template
 under fixed height and voting without changing consensus.
 
 ## Optional P-521 on fresh legacy regtest chains
 
-Only the 46-byte v2 template activates. It requires 19 pushes and accepts
-up to four distinct suites, K, P, F and S. The leaf and spend domains are
-DogePQ/LegacyLeaf/v2 and DogePQ/LegacySpend/v2. The old 45-byte script
-has no PQ authorization check. Never send coins to it. The profile guard
-rejects data directories from dual-template builds.
+Only the 46-byte v1 template activates. It requires 19 pushes and accepts
+up to four distinct suites, K, P, F and S. The leaf and spend domain IDs are fixed
+32-byte constants in LegacyP2MRLeafHash and LegacyP2MRSpendHash. Preserve
+their byte order. Start each profile in a fresh directory.
 The witness profile is unchanged. Use fresh data directories and upgraded
 validators. Old nodes do not enforce the new template. Never fund it on a
 public network.
 
 P verifies low-S ECDSA on secp521r1 over SHA-512 of the 32-byte signer
 message using the test image's OpenSSL library. Use compressed SEC1 keys
-(67 bytes) and two big-endian scalars (66 bytes each). P costs 500
-provisional units. The maximum KPFS leaf costs 1,425 and occupies 9,641
+(67 bytes) and two big-endian scalars (66 bytes each). P costs 2,650
+provisional units. The maximum KPFS leaf costs 3,575 and occupies 9,641
 scriptSig bytes with stateless S at depth eight. P is classical, not PQ.
 
 The Python harness signs the new policies. KP, PF, PS and PFS require
@@ -37,7 +36,7 @@ Use a fresh regtest directory per deployment. Start both validators with
 miners. Never combine this option with fixed heights. Start and exclusive
 expiry must span 1–100 complete periods of 20 blocks. A voting miner
 adds a zero-value Dogecoin coinbase output with exact script
-`6a09446f676550512f7632` during voting. Old v1 votes do not count. Base version stays 4. Multiple matching
+`6a09446f67654d522f7631` during voting. Only DogeMR/v1 counts. Base version stays 4. Multiple matching
 outputs count once. Use a fresh directory when switching from the old
 version-bit profile. Pools constructing their own coinbase can read
 `legacyp2mrvotescript` and `legacyp2mrvoting` from `getblocktemplate`.
@@ -56,7 +55,7 @@ both AuxPoW RPCs, expiry, alternate histories, restart and reindex.
 Set P2MR_LEGACY_SIGNALING=sustained to exercise 57 votes within the old
 observer's 100-block warning window. Both runs inspect its debug log.
 
-## Legacy v2 tests
+## Legacy v1 tests
 
 Use the [wallet and test guide](legacy-p2mr-wallet.md). The fixed-height and
 voting tests each cover all 15 nonempty policies with both SHRINCS modes

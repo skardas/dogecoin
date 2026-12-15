@@ -13,6 +13,23 @@ from .p2mr import SPEND_CONTEXT, SUITE_S
 from .shrincs_reference import shrincs_keygen, shrincs_sign, shrincs_verify
 
 
+class TestCounterGuard:
+    """Simulate an independent monotonic store in one regtest process only.
+
+    Never provision this from an existing seed, wallet or SQLite snapshot.
+    A real signer needs protected, durable, per-key compare-and-advance.
+    """
+    def __init__(self, fresh_pk):
+        self.pk = fresh_pk
+        self.next_index = 0
+
+    def advance(self, pk, expected, new):
+        if pk != self.pk or expected != self.next_index or new <= expected:
+            return False
+        self.next_index = new
+        return True
+
+
 class LegacySigner:
     suite = SUITE_S
     SHAPE = bytes([0, 8])  # unbalanced FXMSS, nine one-time leaves
@@ -28,7 +45,7 @@ class LegacySigner:
         self._checkpoint = Path(checkpoint).absolute() if checkpoint is not None else None
         if (journal is None) != (checkpoint is None):
             raise ValueError("both signer stores required")
-        self._auth = hmac.digest(seed, b"DogePQ/RegtestJournal/v2", "sha256")
+        self._auth = hmac.digest(seed, b"DogePQ/LegacyJournal/v1", "sha256")
 
     @classmethod
     def create(cls, path, checkpoint):
@@ -111,7 +128,7 @@ class LegacySigner:
         with self._locked() as (_, _, current):
             return current
 
-    def _reserve(self, retire=False):
+    def _reserve(self, retire=False, guard=None):
         with self._locked() as (journal, checkpoint, current):
             if current == self.LIMIT:
                 return None
@@ -121,20 +138,24 @@ class LegacySigner:
                                  (new, self._mac(role, new), current))
                 if row.rowcount != 1 or self._read(db, role) != new:
                     raise ValueError("reservation failed")
+            # A failed local commit after this step may burn a slot. Never
+            # rewind the guard or synchronize disagreeing stores.
+            if guard is not None and guard.advance(self.pk, current, new) is not True:
+                raise ValueError("counter freshness unknown, recover statelessly")
             # Deliberately separate commits. A crash between them stops future
             # reservations on this pair. Never automatically repair a mismatch.
             journal.commit()
             checkpoint.commit()
             return None if retire else current
 
-    def retire_stateful(self):
+    def retire_stateful(self, guard=None):
         """Permanently exhaust the live counter before switching to recovery."""
-        self._reserve(retire=True)
+        self._reserve(retire=True, guard=guard)
 
-    def _sign(self, msg, spend):
+    def _sign(self, msg, guard=None):
         if not isinstance(msg, bytes) or len(msg) != 32:
             raise ValueError("expected verified 32-byte message")
-        index = self._reserve() if spend and self._journal is not None else None
+        index = self._reserve(guard=guard) if guard is not None and self._journal is not None else None
         # No exception after this point can make a reserved index available again.
         sig = shrincs_sign(msg, SPEND_CONTEXT, self._sk, index, None)
         if (not isinstance(sig, bytes) or not sig or (sig[0] == 255) != (index is None)
@@ -143,8 +164,16 @@ class LegacySigner:
         return sig
 
     def sign_registration(self, challenge):
-        return self._sign(challenge, False)
+        return self._sign(challenge)
 
-    def sign(self, msg):
-        """Called only after independently reconstructing the spend message."""
-        return self._sign(msg, True)
+    def sign(self, msg, policy="stateless", guard=None):
+        """The wallet may restrict signing. Only the signer supplies a guard.
+
+        No guard, no journal (including recovery), or no remaining slots
+        means stateless. A failed reservation aborts this attempt. Recover
+        explicitly with the verified seed rather than retrying either file.
+        """
+        if policy not in ("stateless", "prefer_stateful_if_safe"):
+            raise ValueError("unknown SHRINCS signing policy")
+        prefer = policy == "prefer_stateful_if_safe" and guard is not None
+        return self._sign(msg, guard if prefer else None)

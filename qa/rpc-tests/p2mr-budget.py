@@ -7,7 +7,7 @@ from test_framework.blocktools import create_block, create_coinbase, add_witness
 from test_framework.mininode import CTransaction, CTxIn, CTxInWitness, CTxOut, COutPoint, COIN, FromHex
 from test_framework.p2mr import K1Key, Leaf, p2mr_script, witness_for, T, V, compact_size
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.p2mr_legacy import envelope, output
+from test_framework.p2mr_legacy import legacy_leaf, legacy_spend, envelope, output
 from test_framework.util import (assert_equal, assert_raises_jsonrpc, start_node, connect_nodes, sync_blocks)
 
 
@@ -35,7 +35,7 @@ class BudgetTest(BitcoinTestFramework):
         sync_blocks(self.nodes)
         leaf = Leaf([K1Key()])
         if self.legacy:
-            leaf.hash = T("DogePQ/LegacyLeaf/v2", leaf.hash)
+            leaf.hash = legacy_leaf(leaf.hash)
         script = output(leaf.hash) if self.legacy else p2mr_script(leaf.hash)
         genesis = bytes.fromhex(node.getblockhash(0))[::-1]
         dest = bytes.fromhex(node.validateaddress(node.getnewaddress())["scriptPubKey"])
@@ -67,7 +67,7 @@ class BudgetTest(BitcoinTestFramework):
             for index in range(len(coins)):
                 d = T("DogePQ/Spend/v1", base + struct.pack("<I", index) + leaf.hash * 2 + b"\x01")
                 if self.legacy:
-                    stack = witness_for(leaf, [], T("DogePQ/LegacySpend/v2", d))
+                    stack = witness_for(leaf, [], legacy_spend(d))
                     payload = bytes([0]) + stack[-1] + stack[-2] + b"".join(stack[:-2])
                     tx.vin[index].scriptSig = envelope(payload)
                     continue

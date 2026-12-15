@@ -80,7 +80,7 @@ def observe_legacy(full, legacy, job, txid):
         source = full("getblockheader", prev["blockhash"])
         h = source["height"]
         if activation <= h <= height and full("getblockhash", h) == prev["blockhash"]:
-            covered.append(dict(txid=vin["txid"], vout=vin["vout"], height=h, version=2))
+            covered.append(dict(txid=vin["txid"], vout=vin["vout"], height=h, version=1))
     require(covered, "no enforced legacy P2MR input")
     for rpc in (full, legacy):
         require(rpc("getblockhash", height) == job and rpc("getbestblockhash") == tip, "chain disagreement")
