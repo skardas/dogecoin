@@ -2447,7 +2447,7 @@ static uint32_t GetLocktimeForNewTransaction()
 }
 
 bool CWallet::CreateTransaction(const vector<CRecipient>& vecSend, CWalletTx& wtxNew, CReserveKey& reservekey, CAmount& nFeeRet,
-                                int& nChangePosInOut, std::string& strFailReason, const CCoinControl* coinControl, bool sign)
+                                int& nChangePosInOut, std::string& strFailReason, const CCoinControl* coinControl, bool sign, const CTxOut* legacyChange)
 {
     CAmount nValue = 0;
     int nChangePosRequest = nChangePosInOut;
@@ -2573,8 +2573,14 @@ bool CWallet::CreateTransaction(const vector<CRecipient>& vecSend, CWalletTx& wt
                     // change transaction isn't always pay-to-bitcoin-address
                     CScript scriptChange;
 
-                    // coin control: send change to custom address
-                    if (coinControl && !boost::get<CNoDestination>(&coinControl->destChange))
+                    // The legacy regtest RPC verifies the registered change tree before coin selection.
+                    if (legacyChange) {
+                        if (!legacyChange->scriptPubKey.IsLegacyP2MR() || !AllowP2MRFunding(legacyChange->scriptPubKey)) {
+                            strFailReason = _("Invalid or inactive P2MR change");
+                            return false;
+                        }
+                        scriptChange = legacyChange->scriptPubKey;
+                    } else if (coinControl && !boost::get<CNoDestination>(&coinControl->destChange))
                         scriptChange = GetScriptForDestination(coinControl->destChange);
 
                     // no coin control: send change to newly generated address
@@ -2628,6 +2634,10 @@ bool CWallet::CreateTransaction(const vector<CRecipient>& vecSend, CWalletTx& wt
                     // if we would, just discard the change to the fee.
                     if (newTxOut.IsDust(discardThreshold))
                     {
+                        if (legacyChange) {
+                            strFailReason = _("Cannot discard protected change");
+                            return false;
+                        }
                         nChangePosInOut = -1;
                         nFeeRet += nChange;
                         reservekey.ReturnKey();
@@ -2770,6 +2780,12 @@ bool CWallet::CreateTransaction(const vector<CRecipient>& vecSend, CWalletTx& wt
             }
         }
 
+        // For explicit P2MR change the caller supplies the minimum future
+        // spendable value. Check the final value after all fee adjustments.
+        if (legacyChange && nChangePosInOut >= 0 && txNew.vout.at(nChangePosInOut).nValue < legacyChange->nValue) {
+            strFailReason = _("Below minimum PQ change");
+            return false;
+        }
         if (sign)
         {
             CTransaction txNewConst(txNew);

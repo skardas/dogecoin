@@ -6,6 +6,7 @@ export PYTHONUNBUFFERED=1
 cd /src/qa/rpc-tests
 python3 p2mr-recovery.py
 python3 p2mr-journal.py
+python3 p2mr-payments.py --srcdir=/src/src
 P2MR_SETTLEMENT=1 python3 p2mr-wallet-aux.py --srcdir=/src/src
 P2MR_WALLET_PRESETS=1 python3 p2mr-wallet-aux.py --srcdir=/src/src
 P2MR_WALLET_UPGRADE=1 python3 p2mr-wallet-aux.py --srcdir=/src/src
