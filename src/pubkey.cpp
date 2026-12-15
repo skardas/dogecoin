@@ -185,6 +185,20 @@ bool CPubKey::Verify(const uint256 &hash, const std::vector<unsigned char>& vchS
     return secp256k1_ecdsa_verify(secp256k1_context_verify, &sig, hash.begin(), &pubkey);
 }
 
+bool CPubKey::VerifyCompactStrict(const uint256 &hash, const std::vector<unsigned char>& vchSig64) const {
+    if (size() != 33 || vchSig64.size() != 64)
+        return false;
+    secp256k1_pubkey pubkey;
+    secp256k1_ecdsa_signature sig;
+    if (!secp256k1_ec_pubkey_parse(secp256k1_context_verify, &pubkey, &(*this)[0], size()))
+        return false;
+    // Fails if r or s >= n. r == 0 or s == 0 fails in verify.
+    if (!secp256k1_ecdsa_signature_parse_compact(secp256k1_context_verify, &sig, vchSig64.data()))
+        return false;
+    // secp256k1_ecdsa_verify only accepts lower-S signatures: no normalization here.
+    return secp256k1_ecdsa_verify(secp256k1_context_verify, &sig, hash.begin(), &pubkey);
+}
+
 bool CPubKey::RecoverCompact(const uint256 &hash, const std::vector<unsigned char>& vchSig) {
     if (vchSig.size() != CPubKey::SIZE)
         return false;

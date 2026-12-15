@@ -18,6 +18,18 @@ static const unsigned int MAX_BLOCK_BASE_SIZE = 1000000;
 /** The maximum allowed number of signature check operations in a block (network rule) */
 static const int64_t MAX_BLOCK_SIGOPS_COST = 80000;
 
+/** Legacy v1 per-input maximum: stateless KPFS, 50 + 2,650 + 125 + 750. */
+static const int64_t MAX_LEGACY_P2MR_INPUT_COST = 3575;
+static const int64_t MAX_P2MR_TX_COST = 20000;
+static const int64_t MAX_P2MR_BLOCK_COST = 200000;
+
+inline bool AddP2MRCost(int64_t& total, int64_t cost, int64_t limit)
+{
+    if (cost < 0 || total < 0 || total > limit || cost > limit - total) return false;
+    total += cost;
+    return true;
+}
+
 /** Flags for nSequence and nLockTime locks */
 enum {
     /* Interpret sequence numbers as relative lock-time constraints. */

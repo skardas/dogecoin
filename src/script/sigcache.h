@@ -23,11 +23,19 @@ class CachingTransactionSignatureChecker : public TransactionSignatureChecker
 {
 private:
     bool store;
+    bool legacyP2MR;
+
+protected:
+    // Separate the cryptographic operation from the bounded positive cache.
+    virtual bool VerifyP2MRUncached(unsigned char suite, const std::vector<unsigned char>& pubkey,
+                                   const std::vector<unsigned char>& sig, const uint256& msg) const;
 
 public:
-    CachingTransactionSignatureChecker(const CTransaction* txToIn, unsigned int nInIn, const CAmount& amount, bool storeIn, PrecomputedTransactionData& txdataIn) : TransactionSignatureChecker(txToIn, nInIn, amount, txdataIn), store(storeIn) {}
+    CachingTransactionSignatureChecker(const CTransaction* txToIn, unsigned int nInIn, const CAmount& amount, bool storeIn, PrecomputedTransactionData& txdataIn, bool legacyP2MRIn = false) :
+        TransactionSignatureChecker(txToIn, nInIn, amount, txdataIn), store(storeIn), legacyP2MR(legacyP2MRIn) {}
 
     bool VerifySignature(const std::vector<unsigned char>& vchSig, const CPubKey& vchPubKey, const uint256& sighash) const;
+    bool CheckP2MRSignature(unsigned char suite, const std::vector<unsigned char>& pubkey, const std::vector<unsigned char>& sig, const uint256& msg) const;
 };
 
 void InitSignatureCache();

@@ -621,6 +621,18 @@ public:
 
     bool IsPayToScriptHash() const;
     bool IsPayToWitnessScriptHash() const;
+    // Private legacy template. OP_NOP10 retains its old meaning everywhere else.
+    // Only the v1 locking template selects legacy P2MR verification.
+    bool IsLegacyP2MR() const
+    {
+        if (size() != 46 || (*this)[44] != OP_DROP) return false;
+        if ((*this)[0] != 32 || (*this)[33] != OP_NOP10 ||
+            (*this)[34] != OP_DROP || back() != OP_1) return false;
+        for (size_t i = 35; i < 44; ++i)
+            if ((*this)[i] != OP_2DROP) return false;
+        return true;
+    }
+
     bool IsWitnessProgram(int& version, std::vector<unsigned char>& program) const;
 
     /** Called by IsStandardTx and P2SH/BIP62 VerifyScript (which makes it consensus-critical). */

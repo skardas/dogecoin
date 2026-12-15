@@ -125,4 +125,7 @@ void SelectParams(const std::string& chain);
  */
 void UpdateRegtestBIP9Parameters(Consensus::DeploymentPos d, int64_t nStartTime, int64_t nTimeout);
 
+/** PQ prototype (regtest only): configure legacy P2MR activation. */
+void UpdateRegtestPQHeights(int legacyHeight, int start = 0, int expiry = 0);
+
 #endif // BITCOIN_CHAINPARAMS_H

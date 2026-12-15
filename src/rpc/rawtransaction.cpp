@@ -682,6 +682,9 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
     // mergedTx will end up with all the signatures; it
     // starts as a clone of the rawtx:
     CMutableTransaction mergedTx(txVariants[0]);
+    for (const auto& out : mergedTx.vout)
+        if (!AllowP2MRFunding(out.scriptPubKey))
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "P2MR funding requires an active matching profile and a valid root");
 
     // Fetch previous transactions (inputs):
     CCoinsView viewDummy;

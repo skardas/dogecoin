@@ -9,6 +9,7 @@
 #endif
 
 #include "init.h"
+#include <fstream>
 
 #include "addrman.h"
 #include "amount.h"
@@ -31,6 +32,7 @@
 #include "rpc/server.h"
 #include "rpc/register.h"
 #include "script/standard.h"
+#include "script/pqverify.h"
 #include "script/sigcache.h"
 #include "scheduler.h"
 #include "timedata.h"
@@ -45,6 +47,7 @@
 #include "wallet/wallet.h"
 #endif
 #include "warnings.h"
+#include <limits>
 #include <stdint.h>
 #include <stdio.h>
 #include <memory>
@@ -439,6 +442,10 @@ std::string HelpMessage(HelpMessageMode mode)
         strUsage += HelpMessageOpt("-limitdescendantcount=<n>", strprintf("Do not accept transactions if any ancestor would have <n> or more in-mempool descendants (default: %u)", DEFAULT_DESCENDANT_LIMIT));
         strUsage += HelpMessageOpt("-limitdescendantsize=<n>", strprintf("Do not accept transactions if any ancestor would have more than <n> kilobytes of in-mempool descendants (default: %u).", DEFAULT_DESCENDANT_SIZE_LIMIT));
         strUsage += HelpMessageOpt("-bip9params=deployment:start:end", "Use given start/end times for specified BIP9 deployment (regtest-only)");
+        strUsage += HelpMessageOpt("-legacyp2mrdeployment=<start>:<expiry>", "Regtest-only legacy P2MR voting in complete 20-block periods (exclusive expiry)");
+        strUsage += HelpMessageOpt("-legacyp2mrstateful=<0|1>", "Legacy regtest wallet: 1 prefers stateful SHRINCS with a safe external counter (default), 0 requires stateless. Registration is always stateless.");
+        strUsage += HelpMessageOpt("-signallegacyp2mr=<0|1>", "Vote in legacy P2MR regtest templates during voting (default 0)");
+        strUsage += HelpMessageOpt("-legacyp2mrheight=<n>", "Enable legacy P2MR on a fresh regtest chain without witness (exclusive)");
     }
     std::string debugCategories = "addrman, alert, bench, cmpctblock, coindb, db, http, libevent, lock, mempool, mempoolrej, net, proxy, prune, rand, reindex, rpc, selectcoins, tor, zmq"; // Don't translate these and qt below
     if (mode == HMM_BITCOIN_QT)
@@ -1123,6 +1130,39 @@ bool AppInitParameterInteraction()
         fEnableReplacement = (std::find(vstrReplacementModes.begin(), vstrReplacementModes.end(), "fee") != vstrReplacementModes.end());
     }
 
+    if (IsArgSet("-legacyp2mrstateful") &&
+        ((!IsArgSet("-legacyp2mrdeployment") && !IsArgSet("-legacyp2mrheight")) ||
+         (GetArg("-legacyp2mrstateful", "") != "0" && GetArg("-legacyp2mrstateful", "") != "1")))
+        return InitError("-legacyp2mrstateful requires a legacy regtest profile and explicit 0 or 1.");
+    if (IsArgSet("-signallegacyp2mr") && (!IsArgSet("-legacyp2mrdeployment") ||
+            (GetArg("-signallegacyp2mr", "") != "0" && GetArg("-signallegacyp2mr", "") != "1")))
+        return InitError("-signallegacyp2mr requires a deployment and an explicit 0 or 1.");
+    if (IsArgSet("-legacyp2mrdeployment")) {
+        if (!chainparams.MineBlocksOnDemand() || IsArgSet("-segwitheight") ||
+            IsArgSet("-p2mrheight") || IsArgSet("-legacyp2mrheight"))
+            return InitError("-legacyp2mrdeployment requires exclusive regtest mode.");
+        std::vector<std::string> fields;
+        const std::string deployment = GetArg("-legacyp2mrdeployment", "");
+        boost::split(fields, deployment, boost::is_any_of(":"));
+        int32_t start, expiry;
+        const int never = std::numeric_limits<int>::max();
+        if (fields.size() != 2 || !ParseInt32(fields[0], &start) || !ParseInt32(fields[1], &expiry) ||
+            start < 1 || expiry <= start || expiry >= never - Consensus::LEGACY_PQ_DELAY ||
+            (expiry - start) % Consensus::LEGACY_PQ_WINDOW ||
+            (expiry - start) / Consensus::LEGACY_PQ_WINDOW > Consensus::LEGACY_PQ_MAX_WINDOWS)
+            return InitError("Invalid legacy P2MR deployment. Specify start:expiry with 1 to 100 complete 20-block windows.");
+        UpdateRegtestPQHeights(never, start, expiry);
+    } else if (IsArgSet("-legacyp2mrheight")) {
+        if (!chainparams.MineBlocksOnDemand() || IsArgSet("-segwitheight") || IsArgSet("-p2mrheight"))
+            return InitError("-legacyp2mrheight requires regtest without witness options.");
+        const int never = std::numeric_limits<int>::max();
+        const int64_t height = GetArg("-legacyp2mrheight", (int64_t)0);
+        if (height < 1 || height >= never) return InitError("Invalid legacy P2MR activation height.");
+        UpdateRegtestPQHeights((int)height);
+    } else if (IsArgSet("-segwitheight") || IsArgSet("-p2mrheight")) {
+        return InitError("This build only supports legacy P2MR on regtest.");
+    }
+
     if (mapMultiArgs.count("-bip9params")) {
         // Allow overriding BIP9 parameters for testing
         if (!chainparams.MineBlocksOnDemand()) {
@@ -1191,6 +1231,8 @@ bool AppInitSanityChecks()
     RandomInit();
     ECC_Start();
     globalVerifyHandle.reset(new ECCVerifyHandle());
+    if (Params().GetConsensus(0).HasLegacyP2MR() && !CheckP2MRBackends())
+        return InitError("P2MR regtest requires all profile known answers (K/P/F/S) and liboqs 0.12.0.");
 
     // Sanity check
     if (!InitSanityCheck())
@@ -1198,6 +1240,40 @@ bool AppInitSanityChecks()
 
     // Probe the data directory lock to give an early error message, if possible
     return LockDataDirectory(true);
+}
+
+// Called under the data directory lock, before opening or wiping any index.
+// The marker lives outside the indexes so -reindex cannot erase the binding.
+static bool CheckPQProfile(const CChainParams& chain)
+{
+    if (!chain.MineBlocksOnDemand()) return true;
+    const auto& rules = chain.GetConsensus(0);
+    const auto dir = GetDataDir();
+    const auto file = dir / "pq-profile";
+    const bool legacy = rules.HasLegacyP2MR();
+    const std::string expected = rules.LegacyP2MRStart ?
+        strprintf("regtest:%s:legacy-dogemr-coinbase-v1:KPFS:19:legacy-p2mr-v1:p%d:%d:%d:%d:%d:%d", chain.GenesisBlock().GetHash().GetHex(),
+                  P2MR_P521_UNITS, rules.LegacyP2MRStart, rules.LegacyP2MRExpiry,
+                  Consensus::LEGACY_PQ_WINDOW, Consensus::LEGACY_PQ_THRESHOLD, Consensus::LEGACY_PQ_DELAY) : legacy ?
+        strprintf("regtest:%s:legacy-p521-fixed:KPFS:19:legacy-p2mr-v1:p%d:%d", chain.GenesisBlock().GetHash().GetHex(), P2MR_P521_UNITS, rules.LegacyP2MRHeight) :
+        std::string();
+    if (boost::filesystem::exists(file)) {
+        std::ifstream in(file.string());
+        std::string stored;
+        if (!legacy || !std::getline(in, stored) || stored != expected || in.peek() != EOF || in.bad())
+            return InitError("PQ profile mismatch. Use a fresh regtest data directory.");
+        return true;
+    }
+    if (!legacy) return true;
+    if (boost::filesystem::exists(dir / "chainstate") || boost::filesystem::exists(dir / "blocks") ||
+        boost::filesystem::exists(dir / "blk0001.dat"))
+        return InitError("Missing PQ profile for existing chain. Use a fresh regtest data directory.");
+    const auto tmp = dir / "pq-profile.tmp";
+    std::ofstream out(tmp.string(), std::ios::trunc);
+    out << expected << '\n';
+    out.close();
+    if (!out || !RenameOver(tmp, file)) return InitError("Cannot persist PQ profile.");
+    return true;
 }
 
 bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
@@ -1211,6 +1287,7 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
         // Detailed error printed inside LockDataDirectory
         return false;
     }
+    if (!CheckPQProfile(chainparams)) return false;
 
 #ifndef WIN32
     CreatePidFile(GetPidFile(), getpid());
@@ -1630,7 +1707,8 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
         }
     }
 
-    if (chainparams.GetConsensus(0).vDeployments[Consensus::DEPLOYMENT_SEGWIT].nTimeout != 0) {
+    if (!chainparams.GetConsensus(0).HasLegacyP2MR() &&
+        chainparams.GetConsensus(0).vDeployments[Consensus::DEPLOYMENT_SEGWIT].nTimeout != 0) {
         // Only advertise witness capabilities if they have a reasonable start time.
         // This allows us to have the code merged without a defined softfork, by setting its
         // end time to 0.

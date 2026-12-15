@@ -4,6 +4,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "interpreter.h"
+#include "script/shrincs.h"
+#include "consensus/consensus.h"
 
 #include "primitives/transaction.h"
 #include "crypto/ripemd160.h"
@@ -1168,11 +1170,298 @@ uint256 GetOutputsHash(const CTransaction& txTo) {
 
 } // anon namespace
 
-PrecomputedTransactionData::PrecomputedTransactionData(const CTransaction& txTo)
+PrecomputedTransactionData::PrecomputedTransactionData(const CTransaction& txTo) : fP2MRReady(false)
 {
     hashPrevouts = GetPrevoutHash(txTo);
     hashSequence = GetSequenceHash(txTo);
     hashOutputs = GetOutputsHash(txTo);
+}
+
+// ---------------------------------------------------------------------------
+// Legacy P2MR v1. The decoded stack is internal to scriptSig validation.
+// ---------------------------------------------------------------------------
+namespace {
+
+typedef std::vector<unsigned char> bytes_t;
+
+void AppendLE32(bytes_t& out, uint32_t v) { for (int i = 0; i < 4; i++) out.push_back((v >> (8 * i)) & 0xff); }
+void AppendLE64(bytes_t& out, uint64_t v) { for (int i = 0; i < 8; i++) out.push_back((v >> (8 * i)) & 0xff); }
+void AppendCompactSize(bytes_t& out, uint64_t n)
+{
+    if (n < 253) { out.push_back(n); }
+    else if (n <= 0xffff) { out.push_back(253); out.push_back(n & 0xff); out.push_back(n >> 8); }
+    else if (n <= 0xffffffffULL) { out.push_back(254); AppendLE32(out, n); }
+    else { out.push_back(255); AppendLE64(out, n); }
+}
+void AppendBytes(bytes_t& out, const unsigned char* p, size_t n) { out.insert(out.end(), p, p + n); }
+//! V(x) = CompactSize(len(x)) || x
+void AppendV(bytes_t& out, const unsigned char* p, size_t n) { AppendCompactSize(out, n); AppendBytes(out, p, n); }
+
+//! Start T(tag, ...) = SHA256(SHA256(tag) || SHA256(tag) || ...)
+CSHA256 TaggedHasher(const std::string& tag)
+{
+    unsigned char th[CSHA256::OUTPUT_SIZE];
+    CSHA256().Write((const unsigned char*)tag.data(), tag.size()).Finalize(th);
+    CSHA256 h;
+    h.Write(th, sizeof(th)).Write(th, sizeof(th));
+    return h;
+}
+
+uint256 TaggedHash(const std::string& tag, const bytes_t& data)
+{
+    uint256 out;
+    TaggedHasher(tag).Write(data.data(), data.size()).Finalize(out.begin());
+    return out;
+}
+
+bool P2MRSuiteSizes(unsigned char suite, const bytes_t& sig, size_t& pkLen, size_t& sigLen, int64_t& units)
+{
+    switch (suite) {
+    case P2MR_SUITE_SECP256K1: units = 50; pkLen = 33; sigLen = 64;  return true;
+    // P: 53 x K is a fixed validation charge, not a timing prediction.
+    case P2MR_SUITE_P521: units = P2MR_P521_UNITS; pkLen = 67; sigLen = 132; return true;
+    case P2MR_SUITE_FALCON: units = 125; pkLen = 1793; sigLen = 1280; return true;
+    case P2MR_SUITE_SHRINCS:
+        if (sig.empty()) return false;
+        pkLen = 48;
+        sigLen = ShrincsSignatureSize(sig.front());
+        units = sig.front() == 255 ? 750 : 200;
+        return true;
+    default: return false;
+    }
+}
+
+} // namespace
+
+void PrecomputedTransactionData::InitP2MR(const CTransaction& tx, const std::vector<CTxOut>& vSpentOutputs, const uint256& hashGenesis)
+{
+    assert(vSpentOutputs.size() == tx.vin.size());
+    // base = chain || version_u32 || inputs || outputs || locktime_u32
+    bytes_t base;
+    AppendBytes(base, hashGenesis.begin(), 32);
+    AppendLE32(base, (uint32_t)tx.nVersion);
+    AppendCompactSize(base, tx.vin.size());
+    for (size_t i = 0; i < tx.vin.size(); i++) {
+        AppendBytes(base, tx.vin[i].prevout.hash.begin(), 32);
+        AppendLE32(base, tx.vin[i].prevout.n);
+        AppendLE64(base, (uint64_t)vSpentOutputs[i].nValue);
+        const CScript& spk = vSpentOutputs[i].scriptPubKey;
+        AppendV(base, spk.data(), spk.size());
+        AppendLE32(base, tx.vin[i].nSequence);
+    }
+    AppendCompactSize(base, tx.vout.size());
+    for (const CTxOut& out : tx.vout) {
+        AppendLE64(base, (uint64_t)out.nValue);
+        AppendV(base, out.scriptPubKey.data(), out.scriptPubKey.size());
+    }
+    AppendLE32(base, tx.nLockTime);
+    p2mrBaseHasher = TaggedHasher("DogePQ/Spend/v1");
+    p2mrBaseHasher.Write(base.data(), base.size());
+    fP2MRReady = true;
+}
+
+uint256 P2MRKeyCommitment(unsigned char suite, const std::vector<unsigned char>& pubkey)
+{
+    bytes_t d;
+    d.push_back(suite);
+    AppendV(d, pubkey.data(), pubkey.size());
+    return TaggedHash("DogePQ/Key/v1", d);
+}
+
+static uint256 VersionedP2MRLeafHash(const bytes_t& body, unsigned char version)
+{
+    bytes_t d;
+    d.push_back(version);
+    AppendV(d, body.data(), body.size());
+    return TaggedHash("TapLeaf", d);
+}
+
+uint256 P2MRLeafHash(const bytes_t& body)
+{
+    return VersionedP2MRLeafHash(body, P2MR_LEAF_VERSION);
+}
+
+// Domain IDs are fixed protocol bytes. Preserve the signed 46-byte corpus
+// independently of wallet or release numbering. See DIP sections 4 and 6.
+static uint256 LegacyDomainHash(const unsigned char (&id)[32], const uint256& digest)
+{
+    uint256 out;
+    CSHA256().Write(id, 32).Write(id, 32).Write(digest.begin(), 32).Finalize(out.begin());
+    return out;
+}
+
+uint256 LegacyP2MRLeafHash(const uint256& inner)
+{
+    static const unsigned char domain[32] = {
+        0xc0, 0xe7, 0x50, 0xb5, 0x83, 0x9b, 0x60, 0x3d,
+        0x85, 0x26, 0x41, 0x80, 0xf0, 0x93, 0x27, 0x65,
+        0x1b, 0x55, 0x32, 0x83, 0x86, 0x7f, 0x9c, 0xd8,
+        0x0b, 0x4f, 0x5a, 0x3f, 0xee, 0x0e, 0x71, 0xd5
+    };
+    return LegacyDomainHash(domain, inner);
+}
+
+uint256 LegacyP2MRSpendHash(const uint256& digest)
+{
+    static const unsigned char domain[32] = {
+        0xa8, 0x2d, 0xb6, 0xd5, 0x15, 0x6c, 0x6b, 0x4e,
+        0x4a, 0xfe, 0x3e, 0x94, 0x76, 0x63, 0xd5, 0xe8,
+        0x89, 0x70, 0x98, 0xab, 0x05, 0xa0, 0xe8, 0x13,
+        0x42, 0x61, 0x52, 0x31, 0x03, 0x27, 0xef, 0xe3
+    };
+    return LegacyDomainHash(domain, digest);
+}
+
+uint256 P2MRBranchHash(const uint256& a, const uint256& b)
+{
+    bytes_t d;
+    const bool aFirst = std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end());
+    const uint256& lo = aFirst ? a : b;
+    const uint256& hi = aFirst ? b : a;
+    AppendBytes(d, lo.begin(), 32);
+    AppendBytes(d, hi.begin(), 32);
+    return TaggedHash("TapBranch", d);
+}
+
+uint256 P2MRSignMessage(unsigned char suite, const uint256& keyCommitment, const uint256& spendDigest)
+{
+    bytes_t d;
+    d.push_back(suite);
+    AppendBytes(d, keyCommitment.begin(), 32);
+    AppendBytes(d, spendDigest.begin(), 32);
+    return TaggedHash("DogePQ/Sign/v1", d);
+}
+
+bool GetP2MRInputCost(const CScriptWitness& witness, int64_t& cost, ScriptError* serror)
+{
+    cost = 0;
+    const std::vector<std::vector<unsigned char> >& stack = witness.stack;
+    // The reserved leaf adds one bounded extension immediately before the body.
+    if (stack.size() < 4) return set_error(serror, SCRIPT_ERR_P2MR_WITNESS);
+    const std::vector<unsigned char>& control = stack[stack.size() - 1];
+    const std::vector<unsigned char>& body = stack[stack.size() - 2];
+
+    // Cheap structural checks first; no signature work before these pass.
+    if (control.empty() || control[0] != P2MR_CONTROL_BYTE ||
+        (control.size() - 1) % 32 != 0 ||
+        (control.size() - 1) / 32 > P2MR_MAX_DEPTH)
+        return set_error(serror, SCRIPT_ERR_P2MR_WITNESS);
+    if (body.empty()) return set_error(serror, SCRIPT_ERR_P2MR_WITNESS);
+    const unsigned int nKeys = body[0];
+    if (nKeys < 1 || nKeys > 4U || body.size() != 1 + 33 * (size_t)nKeys ||
+               stack.size() != 2 + 2 * (size_t)nKeys) {
+        return set_error(serror, SCRIPT_ERR_P2MR_WITNESS);
+    }
+
+    int prevSuite = -1;
+    for (unsigned int i = 0; i < nKeys; i++) {
+        const unsigned char suite = body[1 + 33 * i];
+        if ((int)suite <= prevSuite) return set_error(serror, SCRIPT_ERR_P2MR_WITNESS); // strictly increasing: no duplicates, no reordering
+        prevSuite = suite;
+        size_t pkLen, sigLen;
+        int64_t units;
+        if (!P2MRSuiteSizes(suite, stack[2 * i + 1], pkLen, sigLen, units)) return set_error(serror, SCRIPT_ERR_P2MR_SUITE);
+        const std::vector<unsigned char>& pk = stack[2 * i];
+        const std::vector<unsigned char>& sig = stack[2 * i + 1];
+        if (pk.size() != pkLen || sig.size() != sigLen) return set_error(serror, SCRIPT_ERR_P2MR_SUITE);
+        if (!AddP2MRCost(cost, units, MAX_LEGACY_P2MR_INPUT_COST))
+            return set_error(serror, SCRIPT_ERR_P2MR_SUITE);
+    }
+    return set_success(serror);
+}
+
+// Legacy P2MR v1: 19 minimal pushes, full chunks before a final short chunk,
+// followed only by empty pushes. Data lengths are intrinsic to the leaf.
+bool DecodeLegacyP2MR(const CScript& scriptSig, CScriptWitness& decoded, ScriptError* serror)
+{
+    decoded.stack.clear();
+    // Depth eight, stateless S. KPFS: 9585 + 56.
+    if (scriptSig.size() > 9641U) return set_error(serror, SCRIPT_ERR_SCRIPT_SIZE);
+    auto pc = scriptSig.begin();
+    bytes_t data;
+    data.reserve(scriptSig.size());
+    bool ended = false;
+    for (int i = 0; i < 19; ++i) {
+        opcodetype op;
+        bytes_t item;
+        if (!scriptSig.GetOp(pc, op, item)) return set_error(serror, SCRIPT_ERR_P2MR_WITNESS);
+        if (op >= OP_1 && op <= OP_16) item.push_back(CScript::DecodeOP_N(op));
+        else if (op == OP_1NEGATE) item.push_back(0x81);
+        else if (op > OP_PUSHDATA4 || !CheckMinimalPush(item, op))
+            return set_error(serror, SCRIPT_ERR_P2MR_WITNESS);
+        if (item.size() > MAX_SCRIPT_ELEMENT_SIZE || (ended && !item.empty()))
+            return set_error(serror, SCRIPT_ERR_P2MR_WITNESS);
+        if (item.size() < MAX_SCRIPT_ELEMENT_SIZE) ended = true;
+        data.insert(data.end(), item.begin(), item.end());
+    }
+    if (pc != scriptSig.end() || data.size() < 3 || data[0] > P2MR_MAX_DEPTH || data[1] != P2MR_CONTROL_BYTE)
+        return set_error(serror, SCRIPT_ERR_P2MR_WITNESS);
+    const size_t body = 2 + 32 * data[0];
+    if (body >= data.size() || data[body] < 1 || data[body] > 4)
+        return set_error(serror, SCRIPT_ERR_P2MR_WITNESS);
+    const size_t endBody = body + 1 + 33 * data[body];
+    if (endBody > data.size()) return set_error(serror, SCRIPT_ERR_P2MR_WITNESS);
+    size_t pos = endBody;
+    for (size_t i = 0; i < data[body]; ++i) {
+        const unsigned char suite = data[body + 1 + 33 * i];
+        if (i && suite <= data[body + 1 + 33 * (i - 1)])
+            return set_error(serror, SCRIPT_ERR_P2MR_SUITE);
+        size_t pk = 0, sig = 0;
+        if (suite == P2MR_SUITE_SECP256K1) { pk = 33; sig = 64; }
+        else if (suite == P2MR_SUITE_P521) { pk = 67; sig = 132; }
+        else if (suite == P2MR_SUITE_FALCON) { pk = 1793; sig = 1280; }
+        else if (suite == P2MR_SUITE_SHRINCS && pos + 48 < data.size()) {
+            pk = 48;
+            sig = ShrincsSignatureSize(data[pos + pk]);
+        } else return set_error(serror, SCRIPT_ERR_P2MR_SUITE);
+        if (pos + pk + sig > data.size()) return set_error(serror, SCRIPT_ERR_P2MR_WITNESS);
+        decoded.stack.emplace_back(data.begin() + pos, data.begin() + pos + pk);
+        pos += pk;
+        decoded.stack.emplace_back(data.begin() + pos, data.begin() + pos + sig);
+        pos += sig;
+    }
+    if (pos != data.size()) return set_error(serror, SCRIPT_ERR_P2MR_WITNESS);
+    decoded.stack.emplace_back(data.begin() + body, data.begin() + endBody);
+    decoded.stack.emplace_back(data.begin() + 1, data.begin() + body);
+    return set_success(serror);
+}
+
+static bool VerifyP2MR(const CScriptWitness& witness, const std::vector<unsigned char>& program, const BaseSignatureChecker& checker, ScriptError* serror)
+{
+    int64_t cost;
+    if (!GetP2MRInputCost(witness, cost, serror)) return false;
+    const auto& stack = witness.stack;
+    const auto& control = stack.back();
+    const auto& body = stack[stack.size() - 2];
+    const unsigned int nKeys = body[0];
+    for (unsigned int i = 0; i < nKeys; i++) {
+        const unsigned char suite = body[1 + 33 * i];
+        const uint256 commit = P2MRKeyCommitment(suite, stack[2 * i]);
+        if (memcmp(commit.begin(), &body[1 + 33 * i + 1], 32) != 0) return set_error(serror, SCRIPT_ERR_P2MR_COMMITMENT);
+    }
+
+    const uint256 leaf = LegacyP2MRLeafHash(P2MRLeafHash(body));
+    uint256 node = leaf;
+    for (size_t off = 1; off < control.size(); off += 32) {
+        uint256 sibling;
+        memcpy(sibling.begin(), &control[off], 32);
+        node = P2MRBranchHash(node, sibling);
+    }
+    if (program.size() != 32 || memcmp(node.begin(), program.data(), 32) != 0)
+        return set_error(serror, SCRIPT_ERR_P2MR_ROOT);
+
+    uint256 digest;
+    if (!checker.ComputeP2MRSpendDigest(node, leaf, digest)) return set_error(serror, SCRIPT_ERR_P2MR_SIG);
+    digest = LegacyP2MRSpendHash(digest);
+    for (unsigned int i = 0; i < nKeys; i++) {
+        const unsigned char suite = body[1 + 33 * i];
+        uint256 commit;
+        memcpy(commit.begin(), &body[1 + 33 * i + 1], 32);
+        const uint256 msg = P2MRSignMessage(suite, commit, digest);
+        if (!checker.CheckP2MRSignature(suite, stack[2 * i], stack[2 * i + 1], msg))
+            return set_error(serror, SCRIPT_ERR_P2MR_SIG);
+    }
+    return set_success(serror);
 }
 
 uint256 SignatureHash(const CScript& scriptCode, const CTransaction& txTo, unsigned int nIn, int nHashType, const CAmount& amount, SigVersion sigversion, const PrecomputedTransactionData* cache)
@@ -1268,6 +1557,17 @@ bool TransactionSignatureChecker::CheckSig(const vector<unsigned char>& vchSigIn
     if (!VerifySignature(vchSig, pubkey, sighash))
         return false;
 
+    return true;
+}
+
+bool TransactionSignatureChecker::ComputeP2MRSpendDigest(const uint256& root, const uint256& leaf, uint256& digestOut) const
+{
+    if (txdata == NULL || !txdata->fP2MRReady) return false;
+    // D = T("DogePQ/Spend/v1", base || input_index_u32 || root || L || 0x01)
+    CSHA256 h = txdata->p2mrBaseHasher;
+    unsigned char idx[4] = {(unsigned char)(nIn & 0xff), (unsigned char)((nIn >> 8) & 0xff), (unsigned char)((nIn >> 16) & 0xff), (unsigned char)((nIn >> 24) & 0xff)};
+    const unsigned char mode = 0x01;
+    h.Write(idx, 4).Write(root.begin(), 32).Write(leaf.begin(), 32).Write(&mode, 1).Finalize(digestOut.begin());
     return true;
 }
 
@@ -1415,6 +1715,16 @@ bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, const C
     bool hadWitness = false;
 
     set_error(serror, SCRIPT_ERR_UNKNOWN_ERROR);
+
+    if ((flags & SCRIPT_VERIFY_LEGACY_P2MR) && scriptPubKey.IsLegacyP2MR()) {
+        if (!witness->IsNull()) return set_error(serror, SCRIPT_ERR_WITNESS_UNEXPECTED);
+        CScriptWitness decoded;
+        if (!DecodeLegacyP2MR(scriptSig, decoded, serror)) return false;
+        // The exact template consumes 19 pushes and the root, then pushes true.
+        // No changes to EvalScript, P2SH, or OP_NOP10 in any other script.
+        bytes_t root(scriptPubKey.begin() + 1, scriptPubKey.begin() + 33);
+        return VerifyP2MR(decoded, root, checker, serror);
+    }
 
     if ((flags & SCRIPT_VERIFY_SIGPUSHONLY) != 0 && !scriptSig.IsPushOnly()) {
         return set_error(serror, SCRIPT_ERR_SIG_PUSHONLY);

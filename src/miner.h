@@ -30,6 +30,7 @@ struct CBlockTemplate
     CBlock block;
     std::vector<CAmount> vTxFees;
     std::vector<int64_t> vTxSigOpsCost;
+    std::vector<int64_t> vTxP2MRCost;
     std::vector<unsigned char> vchCoinbaseCommitment;
 };
 
@@ -150,6 +151,7 @@ private:
     uint64_t nBlockWeight;
     uint64_t nBlockSize;
     uint64_t nBlockTx;
+    int64_t nBlockP2MRCost;
     uint64_t nBlockSigOpsCost;
     CAmount nFees;
     CTxMemPool::setEntries inBlock;

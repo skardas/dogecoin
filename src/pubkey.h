@@ -161,6 +161,13 @@ public:
     bool Verify(const uint256& hash, const std::vector<unsigned char>& vchSig) const;
 
     /**
+     * PQ prototype (P2MR suite K): strict ECDSA verification. Requires a 33-byte
+     * compressed key and a 64-byte compact r||s signature in lower-S form;
+     * unlike Verify(), high-S signatures are rejected, never normalized.
+     */
+    bool VerifyCompactStrict(const uint256& hash, const std::vector<unsigned char>& vchSig64) const;
+
+    /**
      * Check whether a signature is normalized (lower-S).
      */
     static bool CheckLowS(const std::vector<unsigned char>& vchSig);

@@ -41,6 +41,59 @@ extern CAmount nDustLimit;
 
 BOOST_FIXTURE_TEST_SUITE(wallet_tests, WalletTestingSetup)
 
+BOOST_AUTO_TEST_CASE(legacy_policy_atomic_retry)
+{
+    struct PolicyDB : CWalletDB {
+        PolicyDB() : CWalletDB("legacy-test.dat", "cr+") {}
+        using CDB::Read;
+        using CDB::Exists;
+        using CDB::Write;
+    };
+    CScript script;
+    script << vector<unsigned char>(32, 1) << OP_NOP10 << OP_DROP;
+    for (int i = 0; i < 9; ++i) script << OP_2DROP;
+    CScript retired(script);
+    retired << OP_1;
+    script << OP_DROP << OP_1;
+    const auto key = [&](const string& type) {
+        return make_pair(type, static_cast<const CScriptBase&>(script));
+    };
+    const string saved = "ordered descriptor";
+    {
+        PolicyDB db;
+        BOOST_CHECK(!db.WriteLegacyPolicy(retired, saved));
+        BOOST_REQUIRE(db.TxnBegin());
+        BOOST_CHECK(!db.WriteLegacyPolicy(script, saved));
+        BOOST_REQUIRE(db.TxnAbort());
+        BOOST_CHECK(!db.WriteLegacyPolicy(script, string(131073, 'x')));
+        BOOST_CHECK(!db.Exists(key("legacypq")));
+        // Simulate a descriptor surviving without its watch records.
+        BOOST_REQUIRE(db.Write(key("legacypq"), saved));
+        BOOST_CHECK(!db.WriteLegacyPolicy(script, "different order"));
+        BOOST_CHECK(!db.Exists(key("watchmeta")));
+        BOOST_CHECK(!db.Exists(key("watchs")));
+    }
+    {
+        PolicyDB db;
+        string stored;
+        BOOST_REQUIRE(db.Read(key("legacypq"), stored));
+        BOOST_CHECK_EQUAL(stored, saved);
+        BOOST_REQUIRE(db.WriteLegacyPolicy(script, saved));
+        BOOST_REQUIRE(db.WriteLegacyPolicy(script, saved));
+        BOOST_CHECK(!db.WriteLegacyPolicy(script, "different order"));
+    }
+    PolicyDB db;
+    CKeyMetadata metadata;
+    char watch = 0;
+    string stored;
+    BOOST_REQUIRE(db.Read(key("watchs"), watch));
+    BOOST_CHECK_EQUAL(watch, '1');
+    BOOST_REQUIRE(db.Read(key("watchmeta"), metadata));
+    BOOST_CHECK_EQUAL(metadata.nCreateTime, 1);
+    BOOST_REQUIRE(db.Read(key("legacypq"), stored));
+    BOOST_CHECK_EQUAL(stored, saved);
+}
+
 static const CWallet wallet;
 static vector<COutput> vCoins;
 

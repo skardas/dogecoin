@@ -2478,6 +2478,12 @@ bool CWallet::CreateTransaction(const vector<CRecipient>& vecSend, CWalletTx& wt
         set<pair<const CWalletTx*,unsigned int> > setCoins;
         LOCK2(cs_main, cs_wallet);
         {
+            for (const auto& recipient : vecSend) {
+                if (!AllowP2MRFunding(recipient.scriptPubKey)) {
+                    strFailReason = _("P2MR funding requires an active matching profile and a valid root");
+                    return false;
+                }
+            }
             txNew.nLockTime = GetLocktimeForNewTransaction();
 
             std::vector<COutput> vAvailableCoins;

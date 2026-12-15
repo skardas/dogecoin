@@ -1,0 +1,27 @@
+name: Legacy P2MR regtest
+on:
+  pull_request:
+    branches: [pq-legacy-p2mr-master]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  legacy:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch unmodified v1.14.9 and check its identity
+        run: |
+          git clone --depth=1 --branch v1.14.9 https://github.com/dogecoin/dogecoin.git "$RUNNER_TEMP/baseline"
+          test "$(git -C "$RUNNER_TEMP/baseline" rev-parse HEAD)" = e0a1c157791544e818c901bd9341896965afbf9d
+      - name: Fetch the pinned Dogecoin master snapshot
+        run: |
+          git init "$RUNNER_TEMP/upstream"
+          git -C "$RUNNER_TEMP/upstream" fetch --depth=1 https://github.com/dogecoin/dogecoin.git 13ab626ec4d18fdf4e6c82eac8b84e8831cbc667
+          git -C "$RUNNER_TEMP/upstream" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/upstream" rev-parse HEAD)" = 13ab626ec4d18fdf4e6c82eac8b84e8831cbc667
+      - name: Build and test against both unmodified observers
+        run: bash contrib/pq-docker/run.sh "$RUNNER_TEMP/baseline" "$RUNNER_TEMP/upstream"

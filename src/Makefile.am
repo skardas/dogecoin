@@ -139,6 +139,10 @@ BITCOIN_CORE_H = \
   rpc/register.h \
   scheduler.h \
   script/sigcache.h \
+  script/shrincs.h \
+  script/pqverify.h \
+  script/pq_kat.h \
+  script/shrincs_vectors.h \
   script/sign.h \
   script/standard.h \
   script/ismine.h \
@@ -219,6 +223,8 @@ libdogecoin_server_a_SOURCES = \
   rpc/rawtransaction.cpp \
   rpc/server.cpp \
   script/sigcache.cpp \
+  script/shrincs.cpp \
+  script/pqverify.cpp \
   script/ismine.cpp \
   timedata.cpp \
   torcontrol.cpp \
@@ -250,6 +256,7 @@ libdogecoin_wallet_a_SOURCES = \
   wallet/db.cpp \
   wallet/rpcdump.cpp \
   wallet/rpcutil.cpp \
+  wallet/rpclegacy.cpp \
   wallet/rpcwallet.cpp \
   wallet/wallet.cpp \
   wallet/walletdb.cpp \
@@ -465,7 +472,7 @@ if GLIBC_BACK_COMPAT
 endif
 
 libdogecoinconsensus_la_LDFLAGS = $(AM_LDFLAGS) -no-undefined $(RELDFLAGS)
-libdogecoinconsensus_la_LIBADD = $(LIBSECP256K1)
+libdogecoinconsensus_la_LIBADD = $(LIBSECP256K1) $(CRYPTO_LIBS)
 libdogecoinconsensus_la_CPPFLAGS = $(AM_CPPFLAGS) -I$(builddir)/obj -I$(srcdir)/secp256k1/include -DBUILD_BITCOIN_INTERNAL
 libdogecoinconsensus_la_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
 

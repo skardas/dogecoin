@@ -383,7 +383,8 @@ int64_t GetTransactionSigOpCost(const CTransaction& tx, const CCoinsViewCache& i
  * instead of being performed inline.
  */
 bool CheckInputs(const CTransaction& tx, CValidationState &state, const CCoinsViewCache &view, bool fScriptChecks,
-                 unsigned int flags, bool cacheStore, PrecomputedTransactionData& txdata, std::vector<CScriptCheck> *pvChecks = NULL);
+                 unsigned int flags, bool cacheStore, PrecomputedTransactionData& txdata, std::vector<CScriptCheck> *pvChecks = NULL,
+                 int legacyHeight = std::numeric_limits<int>::max());
 
 /** Apply the effects of this transaction on the UTXO set represented by view */
 void UpdateCoins(const CTransaction& tx, CCoinsViewCache& inputs, int nHeight);
@@ -519,6 +520,22 @@ bool TestBlockValidity(CValidationState& state, const CChainParams& chainparams,
 
 /** Check whether witness commitments are required for block. */
 bool IsWitnessEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& params);
+
+/** Private regtest signal. A zero-valued coinbase output must match this script exactly. */
+const CScript& LegacyP2MRVoteScript();
+bool HasLegacyP2MRVote(const CTransaction& coinbase);
+
+/** Legacy deployment state for the block after the supplied parent. */
+struct LegacyP2MRState {
+    std::string status = "disabled";
+    int height = std::numeric_limits<int>::max();
+    int windowStart = 0;
+    int votes = 0;
+};
+LegacyP2MRState GetLegacyP2MRState(const CBlockIndex* parent, const Consensus::Params& params);
+bool IsLegacyP2MREnabled(const CBlockIndex* parent, const Consensus::Params& params);
+// Policy only. Caller holds cs_main.
+bool AllowP2MRFunding(const CScript& script);
 
 /** When there are blocks in the active chain with missing data, rewind the chainstate and remove them from the block index */
 bool RewindBlockIndex(const CChainParams& params);
