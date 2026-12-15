@@ -458,6 +458,56 @@ bool CheckSegWitP2MRBackends()
         !SegWitP2MRSuiteAvailable(SEGWIT_P2MR_SUITE_SHRINCS)) {
         return false;
     }
+
+    // Suite 0x01 (BIP 340 Schnorr / MuSig2) self-test using official BIP 340 vector 0
+    {
+        const std::vector<unsigned char> pk0 = ParseHex("f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9");
+        const uint256 msg0 = uint256S("0000000000000000000000000000000000000000000000000000000000000000");
+        const std::vector<unsigned char> sig0 = ParseHex(
+            "e907831f80848d1069a5371b402410364bdf1c5f8307b0084c55f1ce2dca8215"
+            "25f66a4a85ea8b71e482a74f382d2ce5ebeee8fdb2172f477df4900d310536c0");
+        uint256 badMsg0 = msg0;
+        badMsg0.begin()[0] ^= 0xff;
+        if (!SegWitP2MRVerifySignature(SEGWIT_P2MR_SUITE_MUSIG, pk0, sig0, msg0)) return false;
+        if (SegWitP2MRVerifySignature(SEGWIT_P2MR_SUITE_MUSIG, pk0, sig0, badMsg0)) return false;
+    }
+
+    // Suite 0x04 (SHRINCS) self-test with pinned SegWit context + indicator sizes
+    {
+        if (ShrincsSignatureSize(255) != 5777 || ShrincsSignatureSize(254) != 548 || ShrincsSignatureSize(0) != 4619) {
+            return false;
+        }
+        const std::vector<unsigned char> shrPk = ParseHex(
+            "7777777777777777777777777777777773f9756092776e601cdc118ddcb73e576930c8de4e6dc1e47dece272aa4f0334");
+        const std::vector<unsigned char> shrMsgBytes = ParseHex(
+            "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20");
+        uint256 shrMsg;
+        std::memcpy(shrMsg.begin(), shrMsgBytes.data(), 32);
+        const std::vector<unsigned char> shrSig = ParseHex(
+            "fedc3f721a51a92025c055470231f9dc6201000750296f76776dcdc9479fff8e"
+            "f7ef0d42176e0557e1d35b8fc8ffa947f13ced7d922918ac111464446f9dc1fc"
+            "d8be4d09d36de6a0ee7a4e0c448021b0f0ca830b6f4f1af827fc12e88279277f"
+            "093e62f0f4bd20cdbcf2f5f99710c1d542ff0125110d0f39e0f8116a97917124"
+            "981059d3b22d7f353440622ed75e778f32a6a6cd377dfa7c6f9063bcfbf9beb2"
+            "fa774ebd757f419bf90584ab2b92080aefd1b015da7c3c1aa7486e3fd67777a"
+            "44f33a6ad47d0cdf94274d8af88db0f31a62944b2fb55fd99276d58bf1175b3a"
+            "dac32150965f8c897ffc700318fc033e023904ad3dc20c805c724de9c8a326cb"
+            "c97a72e486e74f7dfc0bcacd9a52dd18c5c1aa7b0100d379e394b444e512581e"
+            "28e8eb0b373be810bef40c274afcb4dc3ae127380af062735d7fe1250400804f"
+            "42f5d9e9a2bf806a823bd9639bb99d51253bfb377ccbaa0ab54352ed57c7049c"
+            "4f408c17add25468a1a18e68e9bc9f917162b81310aeb7e579bb26c2ab511838"
+            "70b8c04d3dafe87a04e2d657fb342828f89cfbbbbfa8d72e91faaebb0cac1230"
+            "ce46a6bb585511e58c260ba2d803368f3da7c8e79cb1c521184f6a712e089d18"
+            "5601c0e4ca7507d89539d44e64a2caea1c6c24ce8779d8c3e22cba269bf8fbb1"
+            "c1304305ee0f579e9f01052fe2533ce2e5441064383f8b88eaab8991806e1e16"
+            "f55654672f13f8ded122ebd1aee46b0502449789519059f65d9f3fd0cb6e24f8"
+            "1e68d7b0a");
+        uint256 badShrMsg = shrMsg;
+        badShrMsg.begin()[0] ^= 0xff;
+        if (!SegWitP2MRVerifySignature(SEGWIT_P2MR_SUITE_SHRINCS, shrPk, shrSig, shrMsg)) return false;
+        if (SegWitP2MRVerifySignature(SEGWIT_P2MR_SUITE_SHRINCS, shrPk, shrSig, badShrMsg)) return false;
+    }
+
 #ifdef ENABLE_LIBOQS
     const OQS_SIG* d = SegWitOQSBackend(SEGWIT_P2MR_SUITE_MLDSA);
     const OQS_SIG* h = SegWitOQSBackend(SEGWIT_P2MR_SUITE_SLHDSA);
@@ -490,8 +540,10 @@ bool CheckSegWitP2MRBackends()
             return false;
         }
     }
-#endif
     return true;
+#else
+    return false;
+#endif
 }
 
 bool SegWitP2MRVerifySignature(unsigned char suite, const std::vector<unsigned char>& pubkey,
@@ -501,7 +553,7 @@ bool SegWitP2MRVerifySignature(unsigned char suite, const std::vector<unsigned c
     case SEGWIT_P2MR_SUITE_MUSIG:
         return CPubKey::VerifySchnorr(pubkey, msg, sig);
     case SEGWIT_P2MR_SUITE_SHRINCS:
-        return VerifyShrincs(pubkey, sig, msg, ShrincsPurpose::SegWitSpend);
+        return VerifyShrincs(pubkey, sig, msg);
 #ifdef ENABLE_LIBOQS
     case SEGWIT_P2MR_SUITE_MLDSA:
     case SEGWIT_P2MR_SUITE_SLHDSA:

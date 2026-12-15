@@ -638,6 +638,11 @@ BOOST_AUTO_TEST_CASE(suites_multisig_musig2_hybrid_timelock_and_export)
         CMutableTransaction bad = pair.first;
         bad.vin[0].scriptWitness.stack[1][33] ^= 0x01;
         recordCase("single_schnorr_bad_sig", CTransaction(bad), pair.second, flags, false, 0, SCRIPT_ERR_P2MR_SIG);
+
+        // Control block without parity bit 0x01 MUST FAIL (anti-malleability)
+        CMutableTransaction badParity = pair.first;
+        badParity.vin[0].scriptWitness.stack.back()[0] = SEGWIT_P2MR_LEAF_VERSION;
+        recordCase("control_block_bad_parity_fail", CTransaction(badParity), pair.second, flags, false, 0, SCRIPT_ERR_P2MR_WITNESS);
     }
 
     // 2. Real BIP 327 MuSig2 2-of-2 aggregated key

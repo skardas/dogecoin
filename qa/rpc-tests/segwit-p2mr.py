@@ -15,10 +15,10 @@ import os
 import struct
 import sys
 
+from test_framework.authproxy import JSONRPCException
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
-    assert_raises_jsonrpc,
     hex_str_to_bytes,
     bytes_to_hex_str,
     start_node,
@@ -186,6 +186,7 @@ class SegWitP2MRTest(BitcoinTestFramework):
         self.nodes = [start_node(0, self.options.tmpdir, [
             "-segwitp2mrdeployment=40:80",
             "-signalsegwitp2mr=1",
+            "-acceptnonstdtxn=0",
         ])]
 
     def run_test(self):
@@ -239,43 +240,55 @@ class SegWitP2MRTest(BitcoinTestFramework):
         assert_equal(dec["valid"], True)
         assert_equal(dec["root"], bytes_to_hex_str(root))
 
-        # 3. Reject SegWit v0 output via standardness
-        v0_raw = node.createrawtransaction([], {node.getnewaddress(): 1.0})
-        # Also verify premature/nonstandard v0 script fails mempool
+        # 3. Reject SegWit v0 output and zero-root OP_2 output via standardness
         utxos = node.listunspent()
         u0 = utxos[0]
         v0_spk = "0014" + "11" * 20
+        zero_root_spk = "5220" + "00" * 32
         v2_spk = enc["scriptPubKey"]
 
-        # Fund v2 P2MR output using createrawtransaction + fundrawtransaction/signrawtransaction
-        # Build 1-in -> 1-out raw tx manually from mature coinbase utxo
-        in_txid = hex_str_to_bytes(u0["txid"])[::-1]
-        raw_fund = serialize_segwit_tx(2, [(in_txid, u0["vout"], 0xFFFFFFFD)],
-                                       [(int((u0["amount"] - 1) * 100000000), hex_str_to_bytes(v2_spk))],
-                                       0, [[]])
-        # Strip witness for legacy signing
-        raw_legacy_fund = node.createrawtransaction([{"txid": u0["txid"], "vout": u0["vout"]}], {node.getnewaddress(): float(u0["amount"]) - 1.0})
-        # Replace output scriptPubKey with OP_2 <root>
-        ver_f, ins_f, outs_f, lt_f = decode_tx_inputs_outputs(raw_legacy_fund)
-        outs_f[0] = (outs_f[0][0], hex_str_to_bytes(v2_spk))
-        raw_unsigned = bytes_to_hex_str(
-            struct.pack("<I", ver_f) + b"\x01" + ins_f[0][0] + struct.pack("<I", ins_f[0][1]) + b"\x00" +
-            struct.pack("<I", ins_f[0][2]) + b"\x01" + struct.pack("<Q", outs_f[0][0]) + vbytes(outs_f[0][1]) +
-            struct.pack("<I", lt_f)
-        )
-        signed_fund = node.signrawtransaction(raw_unsigned)
-        assert_equal(signed_fund["complete"], True)
-        fund_txid = node.sendrawtransaction(signed_fund["hex"])
+        def build_signed_fund(utxo, out_spk_hex):
+            raw_leg = node.createrawtransaction(
+                [{"txid": utxo["txid"], "vout": utxo["vout"]}],
+                {node.getnewaddress(): float(utxo["amount"]) - 1.0},
+            )
+            ver_f, ins_f, outs_f, lt_f = decode_tx_inputs_outputs(raw_leg)
+            outs_f[0] = (outs_f[0][0], hex_str_to_bytes(out_spk_hex))
+            raw_u = bytes_to_hex_str(
+                struct.pack("<I", ver_f) + b"\x01" + ins_f[0][0] + struct.pack("<I", ins_f[0][1]) + b"\x00" +
+                struct.pack("<I", ins_f[0][2]) + b"\x01" + struct.pack("<Q", outs_f[0][0]) + vbytes(outs_f[0][1]) +
+                struct.pack("<I", lt_f)
+            )
+            sf = node.signrawtransaction(raw_u)
+            assert_equal(sf["complete"], True)
+            return sf["hex"], outs_f[0][0]
+
+        v0_fund_hex, _ = build_signed_fund(u0, v0_spk)
+        try:
+            node.sendrawtransaction(v0_fund_hex)
+            raise AssertionError("SegWit v0 output unexpectedly accepted")
+        except JSONRPCException:
+            pass
+
+        zr_fund_hex, _ = build_signed_fund(u0, zero_root_spk)
+        try:
+            node.sendrawtransaction(zr_fund_hex)
+            raise AssertionError("Zero-root OP_2 output unexpectedly accepted")
+        except JSONRPCException:
+            pass
+
+        # Fund valid v2 P2MR output
+        v2_fund_hex, v2_val = build_signed_fund(u0, v2_spk)
+        fund_txid = node.sendrawtransaction(v2_fund_hex)
         node.generate(1)
 
         # 4. Spend through leaf_multisig (2-of-3 Schnorr) with witness commitment in AuxPoW block!
-        spent_outs = [(outs_f[0][0], hex_str_to_bytes(v2_spk))]
+        spent_outs = [(v2_val, hex_str_to_bytes(v2_spk))]
         dest_spk = hex_str_to_bytes(node.validateaddress(node.getnewaddress())["scriptPubKey"])
-        spend_outs = [(outs_f[0][0] - 1000000, dest_spk)]
+        spend_outs = [(v2_val - 1000000, dest_spk)]
         spend_ins = [(hex_str_to_bytes(fund_txid)[::-1], 0, 0xFFFFFFFD)]
         d_spend = compute_spend_digest(genesis_wire, 2, spend_ins, spent_outs, spend_outs, 0, 0, lh_ms, root)
 
-        chosen = sorted(commits[:2], key=lambda x: commits.index(x))
         wit_items = [b""]
         for idx_c, (c_bytes, orig_i, pk_bytes) in enumerate(commits[:2]):
             sk_use = [sk1, sk2, sk3][orig_i]
@@ -327,6 +340,40 @@ class SegWitP2MRTest(BitcoinTestFramework):
         spend_txid2 = node.sendrawtransaction(raw_spend2)
         bhash2 = node.generate(1)[0]
         assert spend_txid2 in node.getblock(bhash2, True)["tx"]
+
+        # 6. CLTV timelock enforcement via regtest RPC
+        u2 = node.listunspent()[0]
+        unlock_h = node.getblockcount() + 4
+        leaf_cltv = bytes([0x01]) + struct.pack("<I", unlock_h) + bytes([0x01, 0x01, 0x01, 0x01]) + c_sch
+        lh_cltv = leaf_hash(leaf_cltv)
+        cltv_spk = "5220" + bytes_to_hex_str(lh_cltv)
+        cltv_fund_hex, cltv_val = build_signed_fund(u2, cltv_spk)
+        cltv_fund_txid = node.sendrawtransaction(cltv_fund_hex)
+        node.generate(1)
+
+        cltv_spent = [(cltv_val, hex_str_to_bytes(cltv_spk))]
+        cltv_outs = [(cltv_val - 1000000, dest_spk)]
+        cltv_ins = [(hex_str_to_bytes(cltv_fund_txid)[::-1], 0, 0xFFFFFFFD)]
+
+        # Early spend with nLockTime < unlock_h must fail CLTV even though tx itself is final
+        early_lt = unlock_h - 1
+        d_early = compute_spend_digest(genesis_wire, 2, cltv_ins, cltv_spent, cltv_outs, early_lt, 0, lh_cltv, lh_cltv)
+        sig_early = schnorr_sign(sk1, tagged_hash("DogePQ/SegWitSign/v1", bytes([0x01, 0x00]) + c_sch + d_early))
+        wit_early = [b"", bytes([0]) + pk1 + sig_early, leaf_cltv, bytes([0xD3])]
+        try:
+            node.sendrawtransaction(serialize_segwit_tx(2, cltv_ins, cltv_outs, early_lt, [wit_early]))
+            raise AssertionError("Unsatisfied CLTV spend unexpectedly accepted")
+        except JSONRPCException:
+            pass
+
+        # Mature to unlock_h and spend with nLockTime = unlock_h
+        node.generate(4)
+        d_cltv = compute_spend_digest(genesis_wire, 2, cltv_ins, cltv_spent, cltv_outs, unlock_h, 0, lh_cltv, lh_cltv)
+        sig_cltv = schnorr_sign(sk1, tagged_hash("DogePQ/SegWitSign/v1", bytes([0x01, 0x00]) + c_sch + d_cltv))
+        wit_cltv = [b"", bytes([0]) + pk1 + sig_cltv, leaf_cltv, bytes([0xD3])]
+        cltv_spend_txid = node.sendrawtransaction(serialize_segwit_tx(2, cltv_ins, cltv_outs, unlock_h, [wit_cltv]))
+        bhash3 = node.generate(1)[0]
+        assert cltv_spend_txid in node.getblock(bhash3, True)["tx"]
 
         print("ALL SEGWIT P2MR REGTEST RPC CHECKS PASSED")
 

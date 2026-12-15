@@ -124,7 +124,7 @@ Node Stateless(Tree t, const Digest& d, const Byte*& sig)
 } // namespace
 
 bool VerifyShrincs(const std::vector<Byte>& pk, const std::vector<Byte>& signature,
-                   const uint256& msg, ShrincsPurpose purpose)
+                   const uint256& msg)
 {
     if (pk.size() != 48 || signature.empty() ||
         signature.size() != ShrincsSignatureSize(signature[0])) return false;
@@ -135,24 +135,8 @@ bool VerifyShrincs(const std::vector<Byte>& pk, const std::vector<Byte>& signatu
     Tree t{CSHA256(), 0, 0};
     t.prefix.Write(pk.data(), 16).Write(zeros, 48);
     const bool stateful = signature[0] != 255;
-    static const Byte spend[] = "dogecoin/p2mr/v1";
-    static const Byte pop[] = "dogecoin/migration-pop/v1";
-    static const Byte segwit_spend[] = "dogecoin/segwit-p2mr/v1";
-    const Byte* context = nullptr;
-    size_t context_len = 0;
-    if (purpose == ShrincsPurpose::MigrationPoP) {
-        if (stateful) return false;
-        context = pop;
-        context_len = sizeof(pop) - 1;
-    } else if (purpose == ShrincsPurpose::Spend) {
-        context = spend;
-        context_len = sizeof(spend) - 1;
-    } else if (purpose == ShrincsPurpose::SegWitSpend) {
-        context = segwit_spend;
-        context_len = sizeof(segwit_spend) - 1;
-    } else {
-        return false;
-    }
+    static const Byte context[] = "dogecoin/segwit-p2mr/v1";
+    const size_t context_len = sizeof(context) - 1;
     const Byte prefix[] = {0, static_cast<Byte>(context_len)};
     const Byte* expected = pk.data() + (stateful ? 32 : 16);
     const Byte* other = pk.data() + (stateful ? 16 : 32);

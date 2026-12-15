@@ -82,11 +82,10 @@ BlockAssembler::BlockAssembler(const CChainParams& _chainparams)
     // If only one is given, only restrict the specified resource.
     // If both are given, restrict both.
     nBlockMaxWeight = DEFAULT_BLOCK_MAX_WEIGHT;
-    nBlockMaxSize = DEFAULT_BLOCK_MAX_SIZE;
+    nBlockMaxSize = MAX_BLOCK_SERIALIZED_SIZE;
     bool fWeightSet = false;
     if (IsArgSet("-blockmaxweight")) {
         nBlockMaxWeight = GetArg("-blockmaxweight", DEFAULT_BLOCK_MAX_WEIGHT);
-        nBlockMaxSize = MAX_BLOCK_SERIALIZED_SIZE;
         fWeightSet = true;
     }
     if (IsArgSet("-blockmaxsize")) {
