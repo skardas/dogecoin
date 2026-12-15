@@ -19,9 +19,13 @@ from test_framework.authproxy import JSONRPCException
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
+    connect_nodes_bi,
     hex_str_to_bytes,
     bytes_to_hex_str,
     start_node,
+    stop_node,
+    sync_blocks,
+    sync_mempools,
 )
 from test_framework.shrincs_reference import (
     shrincs_keygen,
@@ -179,18 +183,24 @@ def compute_spend_digest(genesis_wire, ver, ins, spent_outs, outs, locktime, n_i
 class SegWitP2MRTest(BitcoinTestFramework):
     def __init__(self):
         super().__init__()
-        self.num_nodes = 1
+        self.num_nodes = 2
         self.setup_clean_chain = True
 
     def setup_network(self):
-        self.nodes = [start_node(0, self.options.tmpdir, [
+        args = [
             "-segwitp2mrdeployment=40:80",
             "-signalsegwitp2mr=1",
             "-acceptnonstdtxn=0",
-        ])]
+        ]
+        self.nodes = [
+            start_node(0, self.options.tmpdir, list(args)),
+            start_node(1, self.options.tmpdir, list(args)),
+        ]
+        connect_nodes_bi(self.nodes, 0, 1)
 
     def run_test(self):
         node = self.nodes[0]
+        peer = self.nodes[1]
         genesis_wire = hex_str_to_bytes(node.getblockhash(0))[::-1]
 
         # 1. Verify bit 9 activation via AuxPoW blocks: defined -> started -> locked_in -> active
@@ -202,8 +212,31 @@ class SegWitP2MRTest(BitcoinTestFramework):
         node.generate(1)  # height 39 -> next=40 (started)
         assert_equal(node.getblockchaininfo()["segwitp2mr"]["status"], "started")
 
+        # 1b. Premature witness tx MUST be rejected before activation height 70
+        sync_blocks(self.nodes)
+        mature_pre = node.listunspent()
+        if not mature_pre:
+            node.generate(10)
+            sync_blocks(self.nodes)
+        # Try sending a dummy witness tx before height 70 -> no-witness-yet
+        pre_u = node.listunspent()[0] if node.listunspent() else None
+        if pre_u:
+            try:
+                raw_pre = serialize_segwit_tx(
+                    2,
+                    [(hex_str_to_bytes(pre_u["txid"])[::-1], pre_u["vout"], 0xFFFFFFFD)],
+                    [(int(pre_u["amount"] * 100000000) - 1000000, hex_str_to_bytes(node.validateaddress(node.getnewaddress())["scriptPubKey"]))],
+                    0,
+                    [[b"\x01"]],
+                )
+                node.sendrawtransaction(raw_pre)
+                raise AssertionError("Premature witness tx unexpectedly accepted")
+            except JSONRPCException:
+                pass
+
         # Mine 20 signaling AuxPoW blocks [40..59]
-        node.generate(20)  # height 59 -> next=60 (locked_in)
+        while node.getblockcount() < 59:
+            node.generate(1)
         info = node.getblockchaininfo()["segwitp2mr"]
         assert_equal(info["status"], "locked_in")
         assert_equal(info["votes"], 20)
@@ -211,10 +244,13 @@ class SegWitP2MRTest(BitcoinTestFramework):
 
         # Mine 10 delay blocks [60..69]
         node.generate(10)  # height 69 -> next=70 (active)
+        sync_blocks(self.nodes)
         assert_equal(node.getblockchaininfo()["segwitp2mr"]["status"], "active")
+        assert_equal(peer.getblockchaininfo()["segwitp2mr"]["status"], "active")
 
         # Mature coinbase coins
         node.generate(40)
+        sync_blocks(self.nodes)
 
         # 2. Test segwitp2mraddress RPC
         sk1, sk2, sk3 = 0x1111, 0x2222, 0x3333
@@ -300,16 +336,17 @@ class SegWitP2MRTest(BitcoinTestFramework):
 
         raw_spend = serialize_segwit_tx(2, spend_ins, spend_outs, 0, [wit_items])
         spend_txid = node.sendrawtransaction(raw_spend)
+        sync_mempools(self.nodes)
+        assert spend_txid in peer.getrawmempool()
 
-        # Mine AuxPoW block via createauxblock/submitauxblock (not just generate) to verify AuxPoW + witness commitment!
+        # Mine AuxPoW block via peer (node 1) to verify P2P witness relay + mining + witness commitment!
         aux = node.createauxblock(node.getnewaddress())
         assert "segwitp2mr" in aux
         assert_equal(aux["segwitp2mr"]["status"], "active")
-        # Also mine with generate(1, ..., True) so AuxPoW witness block enters chain cleanly
-        bhash = node.generate(1)[0]
+        bhash = peer.generate(1)[0]
+        sync_blocks(self.nodes)
         blk = node.getblock(bhash, True)
         assert spend_txid in blk["tx"]
-        # Verify coinbase has BIP 141 witness commitment (6a24aa21a9ed...)
         cb_tx = node.getrawtransaction(blk["tx"][0], True)
         assert any(o["scriptPubKey"]["hex"].startswith("6a24aa21a9ed") for o in cb_tx["vout"])
 
@@ -374,8 +411,108 @@ class SegWitP2MRTest(BitcoinTestFramework):
         cltv_spend_txid = node.sendrawtransaction(serialize_segwit_tx(2, cltv_ins, cltv_outs, unlock_h, [wit_cltv]))
         bhash3 = node.generate(1)[0]
         assert cltv_spend_txid in node.getblock(bhash3, True)["tx"]
+        sync_blocks(self.nodes)
 
-        print("ALL SEGWIT P2MR REGTEST RPC CHECKS PASSED")
+        # 7. BIP 68/112 CSV relative timelock (csv = 3 blocks) across 2 peers
+        u3 = node.listunspent()[0]
+        leaf_csv = bytes([0x02]) + struct.pack("<I", 3) + bytes([0x01, 0x01, 0x01, 0x01]) + c_sch
+        lh_csv = leaf_hash(leaf_csv)
+        csv_spk = "5220" + bytes_to_hex_str(lh_csv)
+        csv_fund_hex, csv_val = build_signed_fund(u3, csv_spk)
+        csv_fund_txid = node.sendrawtransaction(csv_fund_hex)
+        node.generate(1) # 1 confirmation (< 3)
+        sync_blocks(self.nodes)
+
+        csv_spent = [(csv_val, hex_str_to_bytes(csv_spk))]
+        csv_outs = [(csv_val - 1000000, dest_spk)]
+        csv_ins = [(hex_str_to_bytes(csv_fund_txid)[::-1], 0, 3)]
+        d_csv = compute_spend_digest(genesis_wire, 2, csv_ins, csv_spent, csv_outs, 0, 0, lh_csv, lh_csv)
+        sig_csv = schnorr_sign(sk1, tagged_hash("DogePQ/SegWitSign/v1", bytes([0x01, 0x00]) + c_sch + d_csv))
+        wit_csv = [b"", bytes([0]) + pk1 + sig_csv, leaf_csv, bytes([0xD3])]
+        csv_spend_raw = serialize_segwit_tx(2, csv_ins, csv_outs, 0, [wit_csv])
+        try:
+            node.sendrawtransaction(csv_spend_raw)
+            raise AssertionError("Unsatisfied CSV spend unexpectedly accepted at 1 conf")
+        except JSONRPCException:
+            pass
+
+        node.generate(2) # 3 confirmations (>= 3)
+        sync_blocks(self.nodes)
+        csv_spend_txid = node.sendrawtransaction(csv_spend_raw)
+        sync_mempools(self.nodes)
+        assert csv_spend_txid in peer.getrawmempool()
+        bhash4 = peer.generate(1)[0]
+        sync_blocks(self.nodes)
+        assert csv_spend_txid in node.getblock(bhash4, True)["tx"]
+
+        # 8. SHRINCS Stateless (indicator = 255, 5777B) P2P relay & mining
+        u4 = node.listunspent()[0]
+        sl_seed = b"\x66" * 48
+        sl_sk, sl_pk_48 = shrincs_keygen(sl_seed, b"\x00\x08")
+        c_sl = key_commitment(0x04, sl_pk_48)
+        leaf_sl = bytes([0x00, 0x01, 0x04, 0x01, 0x01]) + c_sl
+        lh_sl = leaf_hash(leaf_sl)
+        sl_spk = "5220" + bytes_to_hex_str(lh_sl)
+        sl_fund_hex, sl_val = build_signed_fund(u4, sl_spk)
+        sl_fund_txid = node.sendrawtransaction(sl_fund_hex)
+        node.generate(1)
+        sync_blocks(self.nodes)
+
+        sl_spent = [(sl_val, hex_str_to_bytes(sl_spk))]
+        sl_outs = [(sl_val - 1000000, dest_spk)]
+        sl_ins = [(hex_str_to_bytes(sl_fund_txid)[::-1], 0, 0xFFFFFFFD)]
+        d_sl = compute_spend_digest(genesis_wire, 2, sl_ins, sl_spent, sl_outs, 0, 0, lh_sl, lh_sl)
+        m_sl = tagged_hash("DogePQ/SegWitSign/v1", bytes([0x04, 0x00]) + c_sl + d_sl)
+        sig_sl = shrincs_sign(m_sl, b"dogecoin/segwit-p2mr/v1", sl_sk, None, None)
+        assert_equal(len(sig_sl), 5777)
+        wit_sl = [b"", bytes([0]) + sl_pk_48 + sig_sl, leaf_sl, bytes([0xD3])]
+        sl_spend_txid = node.sendrawtransaction(serialize_segwit_tx(2, sl_ins, sl_outs, 0, [wit_sl]))
+        sync_mempools(self.nodes)
+        assert sl_spend_txid in peer.getrawmempool()
+        bhash5 = peer.generate(1)[0]
+        sync_blocks(self.nodes)
+        assert sl_spend_txid in node.getblock(bhash5, True)["tx"]
+
+        # 9. Reorg test with SegWit P2MR spend across node 0 and node 1
+        u5 = node.listunspent()[0]
+        leaf_r = bytes([0x00, 0x01, 0x01, 0x01, 0x01]) + c_sch
+        lh_r = leaf_hash(leaf_r)
+        r_spk = "5220" + bytes_to_hex_str(lh_r)
+        r_fund_hex, r_val = build_signed_fund(u5, r_spk)
+        r_fund_txid = node.sendrawtransaction(r_fund_hex)
+        node.generate(1)
+        sync_blocks(self.nodes)
+
+        r_spent = [(r_val, hex_str_to_bytes(r_spk))]
+        r_outs = [(r_val - 1000000, dest_spk)]
+        r_ins = [(hex_str_to_bytes(r_fund_txid)[::-1], 0, 0xFFFFFFFD)]
+        d_r = compute_spend_digest(genesis_wire, 2, r_ins, r_spent, r_outs, 0, 0, lh_r, lh_r)
+        sig_r = schnorr_sign(sk1, tagged_hash("DogePQ/SegWitSign/v1", bytes([0x01, 0x00]) + c_sch + d_r))
+        r_spend_raw = serialize_segwit_tx(2, r_ins, r_outs, 0, [[b"", bytes([0]) + pk1 + sig_r, leaf_r, bytes([0xD3])]])
+
+        stop_node(peer, 1)
+        r_spend_txid = node.sendrawtransaction(r_spend_raw)
+        fork_b0 = node.generate(1)[0]
+        assert r_spend_txid in node.getblock(fork_b0, True)["tx"]
+
+        args = ["-segwitp2mrdeployment=40:80", "-signalsegwitp2mr=1", "-acceptnonstdtxn=0"]
+        stop_node(node, 0)
+        self.nodes[1] = start_node(1, self.options.tmpdir, list(args))
+        peer = self.nodes[1]
+        peer.generate(2) # longer branch without r_spend_txid
+
+        self.nodes[0] = start_node(0, self.options.tmpdir, list(args))
+        node = self.nodes[0]
+        connect_nodes_bi(self.nodes, 0, 1)
+        sync_blocks(self.nodes)
+        assert_equal(node.getbestblockhash(), peer.getbestblockhash())
+        # DisconnectBlock returns the reorged witness spend safely back into node's mempool
+        assert r_spend_txid in node.getrawmempool()
+        remined = node.generate(1)[0]
+        sync_blocks(self.nodes)
+        assert r_spend_txid in peer.getblock(remined, True)["tx"]
+
+        print("ALL SEGWIT P2MR 2-NODE REGTEST RPC CHECKS PASSED")
 
 
 if __name__ == "__main__":
