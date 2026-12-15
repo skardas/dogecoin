@@ -1,28 +1,28 @@
 #!/usr/bin/env python3
-"""Legacy fixed height or v2 voting, v2 envelope only. Two strict peers and an unmodified v1.14.9 observer, no witness."""
+"""Legacy fixed height or v1 voting, v1 envelope only. Two strict peers and an unmodified v1.14.9 observer, no witness."""
 import os
 import subprocess
 
 from test_framework.blocktools import create_block, create_coinbase
 from test_framework.mininode import CTransaction, CTxIn, CTxOut, COutPoint, COIN
-from test_framework.p2mr import (K1Key, FalconKey, ShrincsKey, Leaf, T, branch,
+from test_framework.p2mr import (K1Key, FalconKey, ShrincsKey, Leaf, branch,
                                  spend_digest, witness_for)
-from test_framework.p2mr_legacy import P521Key, envelope, output
+from test_framework.p2mr_legacy import legacy_leaf, legacy_spend, P521Key, envelope, output
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (assert_equal, assert_raises_jsonrpc, start_node,
                                  connect_nodes, stop_node, sync_blocks, sync_mempools)
 
 
-VOTE_SCRIPT = "6a09446f676550512f7632"
+VOTE_SCRIPT = "6a09446f67654d522f7631"
 
 
-def v2_cases():
+def v1_cases():
     """AND within a leaf, OR across leaves. Fund each OR root twice to exercise both choices."""
     keys = {"K": K1Key, "P": P521Key, "F": FalconKey, "S": ShrincsKey}
 
     def make_leaf(name, stateful=False):
         leaf = Leaf([ShrincsKey(True) if k == "S" and stateful else keys[k]() for k in name])
-        leaf.hash = T("DogePQ/LegacyLeaf/v2", leaf.hash)
+        leaf.hash = legacy_leaf(leaf.hash)
         return leaf
 
     for name in ("K", "F", "KF", "S", "KS", "FS", "KFS", "P", "KP", "PF", "PS", "KPF", "KPS", "PFS", "KPFS"):
@@ -200,7 +200,7 @@ class LegacyP2MR(BitcoinTestFramework):
         assert_equal(n.getblockchaininfo()["nextblockrules"],
                      {"segwit": False, "p2mr": False, "legacy_p2mr": False})
         assert_equal(int(n.getnetworkinfo()["localservices"], 16) & 8, 0)
-        cases = list(v2_cases())
+        cases = list(v1_cases())
         assert_equal(len(cases), 31)
         for name, _, leaf, _, _ in cases:
             assert_equal(leaf.name, name)
@@ -234,8 +234,7 @@ class LegacyP2MR(BitcoinTestFramework):
             tx.vout = [CTxOut(9 * COIN, dest)]
             d = spend_digest(genesis, tx, [(10 * COIN, script)], 0, script[1:33], leaf.hash)
             assert_equal(len(script), 46)
-            tag = "DogePQ/LegacySpend/v2"
-            stack = witness_for(leaf, path, T(tag, d))
+            stack = witness_for(leaf, path, legacy_spend(d))
             payload = bytes([len(path)]) + stack[-1] + stack[-2] + b"".join(stack[:-2])
             tx.vin[0].scriptSig = envelope(payload)
             tx.rehash()

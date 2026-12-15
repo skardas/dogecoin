@@ -7,9 +7,9 @@ One signaling node with manual pruning, fed by a P2P test peer and hand-built bl
    bodies. Only connected full blocks count. Votes recorded on header-first
    index entries lock in once the bodies arrive.
 2. Upward boundary. With nonstandard mempool settings, pre-activation spends
-   of an unconfirmed v2 output and of an unconfirmed P2SH output are evicted when
+   of an unconfirmed v1 output and of an unconfirmed P2SH output are evicted when
    the next block becomes the first covered height. An ordinary child stays.
-   The v2 spend cannot re-enter or be mined. The P2SH spend can re-enter.
+   The v1 spend cannot re-enter or be mined. The P2SH spend can re-enter.
 3. Pruning. After the voting blocks are pruned from disk, the deployment state
    and H are unchanged, including after a restart.
 """
@@ -24,7 +24,7 @@ from test_framework.script import CScript, OP_0, OP_TRUE, OP_RETURN, OP_HASH160,
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (assert_equal, assert_raises_jsonrpc, p2p_port, start_node, stop_node)
 
-VOTE = bytes.fromhex("6a09446f676550512f7632")
+VOTE = bytes.fromhex("6a09446f67654d522f7631")
 ARGS = ["-legacyp2mrdeployment=40:80", "-prune=1", "-promiscuousmempoolflags=1"]
 MIN_BLOCKS_TO_KEEP = 1440
 
@@ -153,26 +153,26 @@ class P2MRVoteStorage(BitcoinTestFramework):
             (10, bytes(CScript([OP_TRUE]))),
             (funding.vout[0].nValue // COIN - 31, bytes(CScript([OP_TRUE]))),
         ])
-        legacy_v2 = self.tx(parent, 0, bytes(CScript([OP_0] * 19)), [(9, bytes(CScript([OP_TRUE])))])
+        legacy_v1 = self.tx(parent, 0, bytes(CScript([OP_0] * 19)), [(9, bytes(CScript([OP_TRUE])))])
         p2sh = self.tx(parent, 1, bytes(CScript([redeem])), [(9, bytes(CScript([OP_TRUE])))])
         ordinary = self.tx(parent, 2, b"", [(9, bytes(CScript([OP_TRUE])))])
-        for t in (parent, legacy_v2, p2sh, ordinary):
+        for t in (parent, legacy_v1, p2sh, ordinary):
             n.sendrawtransaction(t.serialize().hex(), True)
-        assert_equal(set(n.getrawmempool()), {parent.hash, legacy_v2.hash, p2sh.hash, ordinary.hash})
+        assert_equal(set(n.getrawmempool()), {parent.hash, legacy_v1.hash, p2sh.hash, ordinary.hash})
 
         # An empty block at 69 makes 70 the first covered candidate.
         self.submit(self.next_block())
         assert_equal(n.getblockchaininfo()["nextblockrules"]["legacy_p2mr"], True)
         assert_equal(set(n.getrawmempool()), {parent.hash, ordinary.hash})
-        assert_raises_jsonrpc(-26, "P2MR", n.sendrawtransaction, legacy_v2.serialize().hex(), True)
+        assert_raises_jsonrpc(-26, "P2MR", n.sendrawtransaction, legacy_v1.serialize().hex(), True)
         n.sendrawtransaction(p2sh.serialize().hex(), True)
         block70 = n.generate(1)[0]
         assert_equal(set(n.getblock(block70)["tx"][1:]), {parent.hash, p2sh.hash, ordinary.hash})
         out = n.gettxout(parent.hash, 0)
         assert_equal((out["p2mrenforced"], out["creationheight"]), (True, 70))
-        assert n.submitblock(self.next_block([legacy_v2]).serialize().hex()) is not None
+        assert n.submitblock(self.next_block([legacy_v1]).serialize().hex()) is not None
         assert_equal(n.getbestblockhash(), block70)
-        print("Crossing into H evicted the v2 and P2SH spends, kept the ordinary child and covered the parent at 70")
+        print("Crossing into H evicted the v1 and P2SH spends, kept the ordinary child and covered the parent at 70")
 
     def prune(self, votes):
         n = self.nodes[0]

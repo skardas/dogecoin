@@ -1,8 +1,20 @@
 """Legacy P2MR test encoder. Independent of the C++ decoder."""
+from hashlib import sha256
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, utils
 from .script import CScript
+
+
+# Frozen domain IDs, hashed once in the original 46-byte profile.
+def legacy_leaf(inner):
+    domain = bytes.fromhex("c0e750b5839b603d85264180f09327651b553283867f9cd80b4f5a3fee0e71d5")
+    return sha256(domain * 2 + inner).digest()
+
+
+def legacy_spend(digest):
+    domain = bytes.fromhex("a82db6d5156c6b4e4afe3e947663d5e8897098ab05a0e813426152310327efe3")
+    return sha256(domain * 2 + digest).digest()
 
 
 class P521Key:

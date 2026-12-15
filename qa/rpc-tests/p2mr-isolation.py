@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
-"""Legacy P2MR v2 activation boundary and template isolation (DIP §2.2, §3).
+"""Legacy P2MR v1 activation boundary and template isolation (DIP §2.2, §3).
 
 A strict node at fixed height 90 and an unmodified v1.14.9 observer. Hand-built
 blocks bypass funding policy, as a third-party miner could.
 
-- A v2 lookalike created before H keeps legacy semantics forever: 19 empty
+- A v1 lookalike created before H keeps legacy semantics forever: 19 empty
   pushes spend it after H.
 - The same template created at or after H rejects that spend.
-- Only the exact 46-byte scriptPubKey selects the verifier. The retired 45-byte
-  form, the v2 template as a P2SH redeem script and an isolated NOP10 remain
+- Only the exact 46-byte scriptPubKey selects the verifier. The short 45-byte
+  form, the v1 template as a P2SH redeem script and an isolated NOP10 remain
   ordinary Script even when created after H.
 """
 import os
 
 from test_framework.blocktools import create_block, create_coinbase
 from test_framework.mininode import CTransaction, CTxIn, CTxOut, COutPoint, COIN
-from test_framework.p2mr import K1Key, Leaf, T
-from test_framework.p2mr_legacy import envelope, output
+from test_framework.p2mr import K1Key, Leaf
+from test_framework.p2mr_legacy import legacy_leaf, envelope, output
 from test_framework.script import CScript, OP_0, OP_1, OP_HASH160, OP_EQUAL, OP_NOP10, hash160
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_jsonrpc, start_node, connect_nodes, sync_blocks
@@ -24,7 +24,7 @@ from test_framework.util import assert_equal, assert_raises_jsonrpc, start_node,
 H = 90
 
 
-def retired(root):
+def missing_drop(root):
     return b"\x20" + root + b"\xb9\x75" + b"\x6d" * 9 + b"\x51"
 
 
@@ -92,21 +92,21 @@ class P2MRIsolation(BitcoinTestFramework):
         # low-S signature over the wrong message, so only the signature check can reject it.
         key = K1Key()
         leaf = Leaf([key])
-        leaf.hash = T("DogePQ/LegacyLeaf/v2", leaf.hash)
+        leaf.hash = legacy_leaf(leaf.hash)
         root = leaf.hash
         forged = envelope(b"\x00\xd1" + leaf.body + key.pk + key.sign(bytes(32)))
-        v2 = output(root)
-        assert_equal(len(v2), 46)
-        assert_equal(len(retired(root)), 45)
+        v1 = output(root)
+        assert_equal(len(v1), 46)
+        assert_equal(len(missing_drop(root)), 45)
 
         # DIP §10 and §10.1 published vectors, before activation.
         pk = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
         assert_equal(n.getblockhash(0), "3d2160a3b5dc4a9d62e7e66a295f70313ac808440ef7400d6c0772171ce973a5")
-        vector = n.legacyp2mrpolicy(2, [["50" + pk]])
+        vector = n.legacyp2mrpolicy(1, [["50" + pk]])
         assert_equal(vector["scriptPubKey"], "204e7efc1b28fbce76a55a83eaeb0ba04af6699c5081dfe0118600a319f6ed7331"
                                              "b9756d6d6d6d6d6d6d6d6d7551")
         assert_equal(vector["ordered_leaves_hash"], "be6d266d2383785b3576cf0be5217543b8eae25c3a8c89fea3b487aa3d603706")
-        assert_equal(vector["challenges"], [["07db2f4bc583853c21d90817ebd11e3f4fe97057f191549aecdc9624c8f8580d"]])
+        assert_equal(vector["challenges"], [["8bfc158f0a704ece6fcfbedee15bdbe2f59cd7dfe790f06391f16ca3ae16ad08"]])
         assert_equal(vector["registered"], False)
 
         # Leave initial block download, then pay an anyone-can-spend coinbase used for all funding.
@@ -117,7 +117,7 @@ class P2MRIsolation(BitcoinTestFramework):
         sync_blocks(self.nodes)
 
         # Before H: a third party mines the exact template.
-        early = self.fund(cb.sha256, 0, [v2, CScript([OP_1])], 1000)
+        early = self.fund(cb.sha256, 0, [v1, CScript([OP_1])], 1000)
         assert_raises_jsonrpc(-26, "p2mr-funding", n.sendrawtransaction, early.serialize().hex())
         self.submit([early])
         created = n.getblockcount()
@@ -129,7 +129,7 @@ class P2MRIsolation(BitcoinTestFramework):
         assert_equal((out["p2mrenforced"], out["creationheight"]), (False, created))
 
         # At H: fund the same template again, and the forms that must stay ordinary Script.
-        scripts = [v2, retired(root), p2sh(v2), bytes(CScript([OP_NOP10, OP_1]))]
+        scripts = [v1, missing_drop(root), p2sh(v1), bytes(CScript([OP_NOP10, OP_1]))]
         late = self.fund(early.sha256, 1, scripts, 100)
         self.submit([late])
         assert_equal(n.getblockcount(), H)
@@ -157,8 +157,8 @@ class P2MRIsolation(BitcoinTestFramework):
         # Everything else keeps ordinary Script semantics after H.
         spends = [
             self.spend(early, 0, forged),                               # lookalike created before H
-            self.spend(late, 1, empty18),                               # retired 45-byte form
-            self.spend(late, 2, empty19 + bytes(CScript([v2]))),        # v2 template inside P2SH
+            self.spend(late, 1, empty18),                               # short 45-byte form
+            self.spend(late, 2, empty19 + bytes(CScript([v1]))),        # v1 template inside P2SH
             self.spend(late, 3, b""),                                   # isolated NOP10
         ]
         for tx in spends:
@@ -168,7 +168,7 @@ class P2MRIsolation(BitcoinTestFramework):
             assert_equal(n.getrawtransaction(tx.hash, 1)["confirmations"], 1)
         assert_equal(n.getblock(n.getbestblockhash(), False), old.getblock(old.getbestblockhash(), False))
         assert_equal(n.verifychain(4, 0), True)
-        print("Pre-H lookalike, retired template, P2SH-wrapped template and isolated NOP10 kept legacy semantics")
+        print("Pre-H lookalike, short script, P2SH-wrapped template and isolated NOP10 kept legacy semantics")
 
 
 if __name__ == "__main__":

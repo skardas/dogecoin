@@ -444,7 +444,7 @@ std::string HelpMessage(HelpMessageMode mode)
         strUsage += HelpMessageOpt("-bip9params=deployment:start:end", "Use given start/end times for specified BIP9 deployment (regtest-only)");
         strUsage += HelpMessageOpt("-segwitheight=<n>", "PQ prototype: enforce native witness from height n (regtest-only)");
         strUsage += HelpMessageOpt("-legacyp2mrdeployment=<start>:<expiry>", "Regtest-only legacy P2MR voting in complete 20-block periods (exclusive expiry)");
-        strUsage += HelpMessageOpt("-legacyp2mrstateful=<0|1>", "Allow detached stateful SHRINCS spends on legacy regtest (default 0, external signer must durably reserve each index)");
+        strUsage += HelpMessageOpt("-legacyp2mrstateful=<0|1>", "Legacy regtest wallet: 1 prefers stateful SHRINCS with a safe external counter (default), 0 requires stateless. Registration is always stateless.");
         strUsage += HelpMessageOpt("-signallegacyp2mr=<0|1>", "Vote in legacy P2MR regtest templates during voting (default 0)");
         strUsage += HelpMessageOpt("-legacyp2mrheight=<n>", "Enable legacy P2MR on a fresh regtest chain without witness (exclusive)");
         strUsage += HelpMessageOpt("-p2mrheight=<n>", "PQ prototype: enforce P2MR witness v2 rules from height n (regtest-only, requires -segwitheight)");
@@ -1263,10 +1263,10 @@ static bool CheckPQProfile(const CChainParams& chain)
     const auto file = dir / "pq-profile";
     const bool legacy = rules.HasLegacyP2MR();
     const std::string expected = rules.LegacyP2MRStart ?
-        strprintf("regtest:%s:legacy-p521-coinbase-v2:KPFS:19:legacy-v2:p%d:%d:%d:%d:%d:%d", chain.GenesisBlock().GetHash().GetHex(),
+        strprintf("regtest:%s:legacy-dogemr-coinbase-v1:KPFS:19:legacy-p2mr-v1:p%d:%d:%d:%d:%d:%d", chain.GenesisBlock().GetHash().GetHex(),
                   P2MR_P521_UNITS, rules.LegacyP2MRStart, rules.LegacyP2MRExpiry,
                   Consensus::LEGACY_PQ_WINDOW, Consensus::LEGACY_PQ_THRESHOLD, Consensus::LEGACY_PQ_DELAY) : legacy ?
-        strprintf("regtest:%s:legacy-p521-fixed:KPFS:19:legacy-v2:p%d:%d", chain.GenesisBlock().GetHash().GetHex(), P2MR_P521_UNITS, rules.LegacyP2MRHeight) :
+        strprintf("regtest:%s:legacy-p521-fixed:KPFS:19:legacy-p2mr-v1:p%d:%d", chain.GenesisBlock().GetHash().GetHex(), P2MR_P521_UNITS, rules.LegacyP2MRHeight) :
         strprintf("regtest:%s:v0-dummy-only:P1:KFSH:spend-v1:pop-v1:%d:%d",
         chain.GenesisBlock().GetHash().GetHex(), rules.SegwitHeight, rules.P2MRHeight);
     if (boost::filesystem::exists(file)) {

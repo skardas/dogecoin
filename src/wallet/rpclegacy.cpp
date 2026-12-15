@@ -99,7 +99,7 @@ struct Policy {
 
     Policy(int version, const UniValue& tree)
     {
-        Require(version == 2, "Use template version 2");
+        Require(version == 1, "Use template version 1");
         Require(tree.isArray() && tree.size() >= 1 && tree.size() <= 16, "Expected 1 to 16 leaves");
         std::set<uint256> seen;
         for (const auto& row : tree.getValues()) {
@@ -149,7 +149,7 @@ struct Policy {
     // digest or reuse the migration proof context.
     uint256 Challenge(const Leaf& leaf, const Signer& key) const
     {
-        static const unsigned char tag[] = "DogePQ/WalletRegistration/v2";
+        static const unsigned char tag[] = "DogePQ/LegacyRegistration/v1";
         const auto genesis = Params().GenesisBlock().GetHash();
         uint256 challenge;
         CSHA256().Write(tag, sizeof(tag) - 1).Write(genesis.begin(), 32)
@@ -184,7 +184,7 @@ struct Policy {
     {
         UniValue result(UniValue::VOBJ);
         result.pushKV("scriptPubKey", HexStr(script));
-        result.pushKV("version", 2);
+        result.pushKV("version", 1);
         result.pushKV("leaves", descriptors);
         DescribePolicy(result, "warning");
         return result;
@@ -198,7 +198,7 @@ Policy LoadPolicy(const CScript& script)
             "No registered wallet policy for this output");
     UniValue tree;
     Require(tree.read(item->second), "Unreadable wallet policy");
-    Policy policy(2, tree);
+    Policy policy(1, tree);
     Require(script == policy.script, "Wallet policy mismatch");
     return policy;
 }
@@ -207,8 +207,8 @@ UniValue LegacyPolicy(const JSONRPCRequest& request)
 {
     if (request.fHelp || request.params.size() < 2 || request.params.size() > 3)
         throw std::runtime_error("legacyp2mrpolicy version leaves ( proofs )\n"
-            "Legacy regtest, version 2 only. Each leaf is an array of hex suite||pubkey, sorted K/P/F/S.\n"
-            "Suggested KS: [[50||K,54||S]]. Optional PS (v2 only): [[52||P,54||S]].\n"
+            "Legacy regtest, version 1 only. Each leaf is an array of hex suite||pubkey, sorted K/P/F/S.\n"
+            "Suggested KS: [[50||K,54||S]]. Optional PS: [[52||P,54||S]].\n"
             "wallet_preset identifies an exact single-leaf KS or PS policy, otherwise custom.\n"
             "requires_pq is true only if classical_only_leaves (zero-based indices) is empty.\n"
             "Preview the script and per-key challenges. Supply matching nested signature arrays\n"
@@ -252,7 +252,7 @@ UniValue LegacyPolicy(const JSONRPCRequest& request)
     }
     auto result = policy.Describe();
     result.pushKV("challenges", challenges);
-    result.pushKV("registration_version", 2);
+    result.pushKV("registration_version", 1);
     result.pushKV("ordered_leaves_hash", HexStr(policy.orderedLeaves));
     result.pushKV("registered", pwalletMain->legacyP2MRPolicies.count(script) && pwalletMain->HaveWatchOnly(script));
     result.pushKV("active", AllowP2MRFunding(policy.script));
@@ -336,7 +336,8 @@ UniValue SpendLegacy(const JSONRPCRequest& request)
         throw std::runtime_error("spendlegacyp2mr txid vout leaf address fee ( signatures )\n"
             "Sweep one confirmed input to an address or p2mr:<registered script hex>. Leaf index is zero-based.\n"
             "Supply a flat array of detached signatures in suite order to verify and finalize. Does not broadcast.\n"
-            "Stateful SHRINCS requires -legacyp2mrstateful=1 and an external durable signer.\n"
+            "shrincs_policy: none, stateless, or prefer_stateful_if_safe (default for S).\n"
+            "Only the external signer can validate counter freshness. Use stateless on recovery or uncertainty.\n"
             "Check requires_pq and input_warning for the entire input tree, even if leaf_requires_pq is true.\n"
             "Check destination_requires_pq and warning separately for the output.\n"
             "Preview returns shrincs_stateful_allowed. Finalization reports shrincs_mode and p2mrcost.");
@@ -397,8 +398,12 @@ UniValue SpendLegacy(const JSONRPCRequest& request)
     result.pushKV("leaf_hash", HexStr(leaf.hash));
     result.pushKV("leaf_requires_pq", leaf.RequiresPQ());
     // Wallet acceptance only. Never derive signing state from chain or wallet data.
-    const bool allowStateful = GetBoolArg("-legacyp2mrstateful", false);
+    const bool hasShrincs = std::any_of(leaf.keys.begin(), leaf.keys.end(),
+        [](const Signer& key) { return key.suite == P2MR_SUITE_SHRINCS; });
+    const bool allowStateful = hasShrincs && GetBoolArg("-legacyp2mrstateful", true);
     result.pushKV("shrincs_stateful_allowed", allowStateful);
+    result.pushKV("shrincs_policy", std::string(!hasShrincs ? "none" :
+        (allowStateful ? "prefer_stateful_if_safe" : "stateless")));
     const char* mode = "none";
     const bool finalize = request.params.size() == 6;
     if (finalize) Require(request.params[5].isArray() && request.params[5].size() == leaf.keys.size(), "Wrong signature count");
