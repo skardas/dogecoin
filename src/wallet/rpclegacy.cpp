@@ -14,6 +14,7 @@
 #include "script/sigcache.h"
 #include "script/shrincs.h"
 #include "util.h"
+#include "utilmoneystr.h"
 #include "txmempool.h"
 #include "utilstrencodings.h"
 #include "validation.h"
@@ -238,6 +239,8 @@ Policy LoadPolicy(const CScript& script)
     return policy;
 }
 
+void DescribeFuture(const Policy& policy, UniValue& result);
+
 UniValue LegacyPolicy(const JSONRPCRequest& request)
 {
     if (request.fHelp || request.params.size() < 2 || request.params.size() > 3)
@@ -248,6 +251,7 @@ UniValue LegacyPolicy(const JSONRPCRequest& request)
             "requires_pq is true only if classical_only_leaves (zero-based indices) is empty.\n"
             "Preview the script and per-key challenges. Supply matching nested signature arrays\n"
             "to register for watch-only monitoring. Back up the wallet and external keys separately.\n"
+            "Check minimum_funding and future_sweeps for the cost of each recovery path.\n"
             "No automatic rescan. Use rescan after importing an existing policy.");
     RequireProfile();
     Policy policy(request.params[0].get_int(), request.params[1]);
@@ -269,6 +273,8 @@ UniValue LegacyPolicy(const JSONRPCRequest& request)
         challenges.push_back(row);
     }
     LOCK2(cs_main, pwalletMain->cs_wallet);
+    auto result = policy.Describe();
+    DescribeFuture(policy, result);
     const auto& script = policy.script;
     const auto existing = pwalletMain->legacyP2MRPolicies.find(script);
     const bool registered = existing != pwalletMain->legacyP2MRPolicies.end();
@@ -285,7 +291,6 @@ UniValue LegacyPolicy(const JSONRPCRequest& request)
         pwalletMain->MarkDirty();
         pwalletMain->NotifyWatchonlyChanged(true);
     }
-    auto result = policy.Describe();
     result.pushKV("challenges", challenges);
     result.pushKV("registration_version", 1);
     result.pushKV("registered", pwalletMain->legacyP2MRPolicies.count(script) && pwalletMain->HaveWatchOnly(script));
@@ -313,43 +318,6 @@ UniValue ListLegacy(const JSONRPCRequest& request)
     return result;
 }
 
-UniValue FundLegacy(const JSONRPCRequest& request)
-{
-    if (request.fHelp || request.params.size() != 2)
-        throw std::runtime_error("fundlegacyp2mr scriptPubKey amount\nCreate signed wallet funding for a registered active policy. Does not broadcast.\n"
-            "Use script hex or the registered p2mr1: regtest address. Only the requested output goes to the registered policy. change_vout and change_amount, if present, remain ordinary wallet funds.");
-    RequireProfile();
-    LOCK2(cs_main, pwalletMain->cs_wallet);
-    Require(request.params[0].isStr(), "Expected a script or regtest address");
-    const CScript script = ParseLegacyTarget(request.params[0].get_str());
-    const auto policy = LoadPolicy(script);
-    Require(AllowP2MRFunding(script), "Inactive legacy P2MR funding");
-    EnsureWalletIsUnlocked();
-    const CAmount amount = AmountFromValue(request.params[1]);
-    Require(amount > 0, "Funding amount must be positive");
-    CWalletTx tx;
-    CReserveKey change(pwalletMain);
-    CAmount fee = 0;
-    int position = -1;
-    std::string reason;
-    if (!pwalletMain->CreateTransaction({CRecipient{script, amount, false}}, tx, change, fee, position, reason))
-        throw JSONRPCError(RPC_WALLET_ERROR, reason);
-    Require(fee <= maxTxFee, "Funding fee exceeds wallet limit");
-    if (position != -1) change.KeepKey();
-    auto result = policy.Describe();
-    result.pushKV("hex", EncodeHexTx(*tx.tx));
-    result.pushKV("fee", ValueFromAmount(fee));
-    result.pushKV("vout", position == 0 ? 1 : 0);
-    // A partial transfer does not migrate the change. Keep policy warnings
-    // separate so a classical fallback cannot be hidden by a change warning.
-    if (position != -1) {
-        result.pushKV("change_vout", position);
-        result.pushKV("change_amount", ValueFromAmount(tx.tx->vout.at(position).nValue));
-        result.pushKV("change_warning", "Change remains in the ordinary wallet without P2MR protection");
-    }
-    return result;
-}
-
 CScript Envelope(const Bytes& payload)
 {
     CScript ss;
@@ -369,121 +337,390 @@ CScript Envelope(const Bytes& payload)
     return ss;
 }
 
-UniValue SpendLegacy(const JSONRPCRequest& request)
+// Always budget for stateless recovery. An all-zero last byte needs a
+// two-byte push, so the estimate also covers one-byte payload tails.
+Bytes StartPayload(const Leaf& leaf)
 {
-    if (request.fHelp || request.params.size() < 5 || request.params.size() > 6)
-        throw std::runtime_error("spendlegacyp2mr txid vout leaf address fee ( signatures )\n"
-            "Sweep one confirmed input to an address, p2mr1: regtest address or p2mr:<registered script hex>. Leaf index is zero-based.\n"
-            "Supply a flat array of detached signatures in suite order to verify and finalize. Does not broadcast.\n"
-            "shrincs_policy: none, stateless, or prefer_stateful_if_safe (default for S).\n"
-            "Only the external signer can validate counter freshness. Use stateless on recovery or uncertainty.\n"
-            "Check requires_pq and input_warning for the entire input tree, even if leaf_requires_pq is true.\n"
-            "Check destination_requires_pq and warning separately for the output.\n"
-            "Preview returns shrincs_stateful_allowed. Finalization reports shrincs_mode and p2mrcost.");
-    RequireProfile();
-    LOCK2(cs_main, pwalletMain->cs_wallet);
-    const uint256 txid = ParseHashV(request.params[0], "txid");
-    const int index = request.params[1].get_int();
-    const int chosen = request.params[2].get_int();
-    Require(index >= 0 && !pwalletMain->IsLockedCoin(txid, index), "Invalid or locked input");
-    CCoins coins;
-    Require(pcoinsTip->GetCoins(txid, coins), "Unknown or unconfirmed input");
-    {
-        LOCK(mempool.cs);
-        mempool.pruneSpent(txid, coins);
-    }
-    Require(coins.IsAvailable(index) && !coins.IsCoinBase(), "Unavailable or coinbase input");
-    const CTxOut& prev = coins.vout[index];
-    const auto policy = LoadPolicy(prev.scriptPubKey);
-    const auto state = GetLegacyP2MRState(chainActive.Tip(), Params().GetConsensus(chainActive.Height() + 1));
-    Require(state.status == "active" && int(coins.nHeight) >= state.height, "Unprotected input");
-    Require(chosen >= 0 && size_t(chosen) < policy.leaves.size(), "Unknown leaf");
-    const auto& leaf = policy.leaves[chosen];
-    const std::string destination = request.params[3].get_str();
-    CScript output;
-    bool destinationPQ = false;
-    if (destination.compare(0, 5, "p2mr:") == 0 || destination.compare(0, 6, "p2mr1:") == 0) {
-        if (destination.compare(0, 5, "p2mr:") == 0) {
-            const auto raw = ReadHex(UniValue(destination.substr(5)), 46);
-            output.assign(raw.begin(), raw.end());
-        } else {
-            output = ParseLegacyTarget(destination);
-        }
-        destinationPQ = LoadPolicy(output).RequiresPQ();
-        Require(AllowP2MRFunding(output), "Inactive legacy P2MR funding");
-    } else {
-        const CBitcoinAddress address(destination);
-        Require(address.IsValid() && address.ToString() == destination, "Invalid destination");
-        output = GetScriptForDestination(address.Get());
-    }
-    const CAmount fee = AmountFromValue(request.params[4]);
-    Require(fee > 0 && fee < prev.nValue && fee <= maxTxFee, "Invalid or excessive fee");
-    CMutableTransaction tx;
-    tx.vin.emplace_back(COutPoint(txid, index));
-    tx.vout.emplace_back(prev.nValue - fee, output);
-    Require(!tx.vout[0].IsDust(nHardDustLimit), "Dust destination");
-    const CTransaction unsignedTx(tx);
-    PrecomputedTransactionData data(unsignedTx);
-    data.InitP2MR(unsignedTx, {prev}, Params().GenesisBlock().GetHash());
-    TransactionSignatureChecker checker(&unsignedTx, 0, prev.nValue, data);
-    uint256 digest;
-    Require(checker.ComputeP2MRSpendDigest(policy.root, leaf.hash, digest), "Cannot compute digest");
-    digest = LegacyP2MRSpendHash(digest);
-    UniValue result(UniValue::VOBJ), messages(UniValue::VARR);
-    result.pushKV("destination_requires_pq", destinationPQ);
-    if (!destinationPQ) result.pushKV("warning", "Destination may be spent without a PQ signature");
-    result.pushKV("prevscript", HexStr(prev.scriptPubKey));
-    result.pushKV("input", ValueFromAmount(prev.nValue));
-    result.pushKV("amount", ValueFromAmount(tx.vout[0].nValue));
-    result.pushKV("fee", ValueFromAmount(fee));
-    policy.DescribePolicy(result, "input_warning");
-    result.pushKV("leaf_index", chosen);
-    result.pushKV("leaf_hash", HexStr(leaf.hash));
-    result.pushKV("leaf_requires_pq", leaf.RequiresPQ());
-    // Wallet acceptance only. Never derive signing state from chain or wallet data.
-    const bool hasShrincs = std::any_of(leaf.keys.begin(), leaf.keys.end(),
-        [](const Signer& key) { return key.suite == P2MR_SUITE_SHRINCS; });
-    const bool allowStateful = hasShrincs && GetBoolArg("-legacyp2mrstateful", true);
-    result.pushKV("shrincs_stateful_allowed", allowStateful);
-    result.pushKV("shrincs_policy", std::string(!hasShrincs ? "none" :
-        (allowStateful ? "prefer_stateful_if_safe" : "stateless")));
-    const char* mode = "none";
-    const bool finalize = request.params.size() == 6;
-    if (finalize) Require(request.params[5].isArray() && request.params[5].size() == leaf.keys.size(), "Wrong signature count");
     Bytes payload{static_cast<unsigned char>(leaf.path.size()), P2MR_CONTROL_BYTE};
     for (const auto& node : leaf.path) payload.insert(payload.end(), node.begin(), node.end());
     payload.insert(payload.end(), leaf.body.begin(), leaf.body.end());
-    for (size_t i = 0; i < leaf.keys.size(); ++i) {
-        const auto& key = leaf.keys[i];
-        const auto msg = P2MRSignMessage(key.suite, key.commitment, digest);
-        messages.push_back(HexStr(msg));
-        if (!finalize) continue;
-        const auto sig = ReadSignature(request.params[5][i], key.suite, allowStateful);
-        if (key.suite == P2MR_SUITE_SHRINCS)
-            mode = sig.front() == 255 ? "stateless" : "stateful";
-        payload.insert(payload.end(), key.key.begin(), key.key.end());
-        payload.insert(payload.end(), sig.begin(), sig.end());
+    return payload;
+}
+
+CScript BudgetScript(const Leaf& leaf)
+{
+    Bytes payload = StartPayload(leaf);
+    for (const auto& signer : leaf.keys) {
+        payload.insert(payload.end(), signer.key.begin(), signer.key.end());
+        size_t len = 0;
+        switch (signer.suite) {
+        case P2MR_SUITE_SECP256K1: len = 64; break;
+        case P2MR_SUITE_P521: len = 132; break;
+        case P2MR_SUITE_FALCON: len = 1280; break;
+        case P2MR_SUITE_SHRINCS: len = ShrincsSignatureSize(255); break;
+        default: throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown signer");
+        }
+        const size_t offset = payload.size();
+        payload.resize(offset + len);
+        if (signer.suite == P2MR_SUITE_SHRINCS) payload[offset] = 255;
     }
-    result.pushKV("messages", messages);
+    return Envelope(payload);
+}
+
+int64_t InputCost(const CScript& script)
+{
+    CScriptWitness normalized;
+    ScriptError err;
+    int64_t cost = 0;
+    Require(DecodeLegacyP2MR(script, normalized, &err) &&
+            GetP2MRInputCost(normalized, cost, &err, true), "Invalid legacy spend cost");
+    return cost;
+}
+
+CAmount CheckedSum(CAmount a, CAmount b)
+{
+    Require(MoneyRange(a) && MoneyRange(b) && b <= MAX_MONEY - a, "Amount out of range");
+    return a + b;
+}
+
+struct FeePolicy {
+    const CFeeRate pool = mempool.GetMinFee(GetArg("-maxmempool", DEFAULT_MAX_MEMPOOL_SIZE) * 1000000);
+    CAmount Minimum(size_t bytes, CAmount dust = 0) const
+    {
+        return std::max(pool.GetFee(bytes), CheckedSum(minRelayTxFeeRate.GetFee(bytes), dust));
+    }
+    CAmount Recommended(size_t bytes, CAmount dust = 0) const
+    {
+        return std::max(Minimum(bytes, dust), CheckedSum(CFeeRate(RECOMMENDED_MIN_TX_FEE).GetFee(bytes), dust));
+    }
+};
+
+// Model one future sweep to a 46-byte P2MR output. Leave at least the
+// soft dust limit after fees. A remote root discloses no leaf information.
+CAmount FundingFloor(const Policy* policy, const FeePolicy& rates, UniValue& result)
+{
+    CMutableTransaction tx;
+    tx.vin.resize(1);
+    tx.vout.emplace_back(0, CScript());
+    tx.vout[0].scriptPubKey.resize(46);
+    CAmount floor = 0;
+    UniValue paths(UniValue::VARR);
+    for (size_t i = 0; i < (policy ? policy->leaves.size() : 1); ++i) {
+        if (policy) tx.vin[0].scriptSig = BudgetScript(policy->leaves[i]);
+        else tx.vin[0].scriptSig.resize(9641); // Largest valid v1 envelope.
+        const size_t bytes = CTransaction(tx).GetTotalSize();
+        const auto fee = std::max<CAmount>(1, rates.Minimum(bytes));
+        Require(fee <= maxTxFee, "Future relay fee exceeds wallet limit");
+        floor = std::max(floor, CheckedSum(std::max(nDustLimit, nHardDustLimit), fee));
+        UniValue path(UniValue::VOBJ);
+        if (policy) path.pushKV("leaf_index", int(i));
+        path.pushKV("max_bytes", int(bytes));
+        path.pushKV("minimum_fee", ValueFromAmount(fee));
+        path.pushKV("recommended_fee", ValueFromAmount(rates.Recommended(bytes)));
+        paths.push_back(path);
+    }
+    result.pushKV("future_sweeps", paths);
+    result.pushKV("minimum_funding", ValueFromAmount(floor));
+    return floor;
+}
+
+void DescribeFuture(const Policy& policy, UniValue& result)
+{
+    FundingFloor(&policy, FeePolicy(), result);
+}
+
+// Only a canonical network-checked address can opt into an unknown policy.
+// A missing watch record on an existing registration must still fail closed.
+CScript PaymentTarget(const std::string& address, bool allowUnknown, bool change,
+                      const FeePolicy& rates, CAmount& floor, UniValue& details, bool funding = false)
+{
+    const bool encoded = address.compare(0, 6, "p2mr1:") == 0;
+    const bool raw = address.compare(0, 5, "p2mr:") == 0;
+    if (!encoded && !raw) {
+        const CBitcoinAddress ordinary(address);
+        Require(!change && !allowUnknown && ordinary.IsValid() && ordinary.ToString() == address, "Invalid destination");
+        details.pushKV("destination_requires_pq", false);
+        details.pushKV("warning", "Destination may be spent without a PQ signature");
+        floor = nHardDustLimit;
+        return GetScriptForDestination(ordinary.Get());
+    }
+    if (raw) Require(IsHex(address.substr(5)), "Expected registered script hex");
+    const auto script = ParseLegacyTarget(raw ? address.substr(5) : address);
+    const bool known = pwalletMain->legacyP2MRPolicies.count(script);
+    if (known) {
+        const auto policy = LoadPolicy(script);
+        Require(!change || policy.RequiresPQ(), "Change must require PQ on every path");
+        details.pushKV("destination_requires_pq", policy.RequiresPQ());
+        if (!funding && !policy.RequiresPQ()) details.pushKV("warning", "Destination may be spent without a PQ signature");
+        floor = FundingFloor(&policy, rates, details);
+    } else {
+        Require(encoded && allowUnknown && !change, "No registered wallet policy for this output");
+        details.pushKV("destination_requires_pq", UniValue());
+        details.pushKV("warning", "Unknown recipient policy. Key control and PQ protection are unverified");
+        floor = FundingFloor(nullptr, rates, details);
+    }
+    Require(script.IsLegacyP2MR() && AllowP2MRFunding(script), "Inactive legacy P2MR funding or invalid root");
+    details.pushKV("policy_known", known);
+    return script;
+}
+
+UniValue FundLegacy(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() < 2 || request.params.size() > 4)
+        throw std::runtime_error("fundlegacyp2mr scriptPubKey amount ( allow_unknown change_address )\n"
+            "Use registered script hex or a checksummed regtest address. Explicit true permits an unknown address.\n"
+            "Optional change must be registered and require PQ on every path. Otherwise change stays ordinary.\n"
+            "Returns a signed transaction without broadcasting. Check minimum_funding and future_sweeps.");
+    RequireProfile();
+    LOCK2(cs_main, pwalletMain->cs_wallet);
+    Require(request.params[0].isStr(), "Expected a script or regtest address");
+    const auto& target = request.params[0].get_str();
+    const FeePolicy rates;
+    UniValue result(UniValue::VOBJ);
+    CAmount floor;
+    const auto script = PaymentTarget(target.compare(0, 6, "p2mr1:") == 0 ? target : "p2mr:" + target,
+                                      request.params.size() >= 3 && request.params[2].get_bool(), false, rates, floor, result, true);
+    if (pwalletMain->legacyP2MRPolicies.count(script)) {
+        const auto policy = LoadPolicy(script);
+        result.pushKVs(policy.Describe());
+    } else {
+        result.pushKV("scriptPubKey", HexStr(script));
+        result.pushKV("requires_pq", UniValue());
+    }
+    EnsureWalletIsUnlocked();
+    const CAmount amount = AmountFromValue(request.params[1]);
+    Require(amount > 0, "Funding amount must be positive");
+    Require(amount >= floor, "Below minimum funding for a future spend");
+    CScript changeScript;
+    CAmount changeFloor = 0;
+    UniValue changeInfo(UniValue::VOBJ);
+    if (request.params.size() == 4) {
+        changeScript = PaymentTarget(request.params[3].get_str(), false, true, rates, changeFloor, changeInfo);
+    }
+    const CTxOut changeRequest(changeFloor, changeScript);
+    CWalletTx tx;
+    CReserveKey change(pwalletMain);
+    CAmount fee = 0;
+    int position = -1;
+    std::string reason;
+    if (!pwalletMain->CreateTransaction({CRecipient{script, amount, false}}, tx, change, fee, position, reason,
+                                         nullptr, true, changeScript.empty() ? nullptr : &changeRequest))
+        throw JSONRPCError(RPC_WALLET_ERROR, reason);
+    Require(fee <= maxTxFee, "Funding fee exceeds wallet limit");
+    Require(fee >= rates.Minimum(tx.tx->GetTotalSize(), GetDogecoinDustFee(tx.tx->vout, nDustLimit)),
+            "Funding fee below relay minimum");
+    if (position != -1) {
+        const auto& out = tx.tx->vout.at(position);
+        result.pushKV("change_vout", position);
+        result.pushKV("change_amount", ValueFromAmount(out.nValue));
+        if (changeScript.empty()) {
+            change.KeepKey();
+            result.pushKV("change_warning", "Change remains in the ordinary wallet without P2MR protection");
+        } else {
+            Require(out.scriptPubKey == changeScript && out.nValue >= changeFloor, "Below minimum PQ change");
+            result.pushKV("change_policy", changeInfo);
+        }
+    }
+    result.pushKV("hex", EncodeHexTx(*tx.tx));
+    result.pushKV("fee", ValueFromAmount(fee));
+    result.pushKV("vout", position == 0 ? 1 : 0);
+    return result;
+}
+
+struct Selection {
+    Policy policy;
+    int index;
+};
+
+// Both payment RPCs use exactly the same signing and verification path.
+UniValue BuildPayment(const UniValue& inputs, const UniValue& payments, CAmount fee,
+                      const std::string& change, const UniValue& signatures, bool sweep)
+{
+    RequireProfile();
+    LOCK2(cs_main, pwalletMain->cs_wallet);
+    Require(inputs.isArray() && inputs.size() && inputs.size() <= 100, "Expected 1 to 100 inputs");
+    Require(payments.isArray() && payments.size() && payments.size() <= 100, "Expected 1 to 100 payments");
+    const bool finalize = !signatures.isNull();
+    if (finalize) Require(signatures.isArray() && signatures.size() == inputs.size(), "Expected one signature array per input");
+    const FeePolicy rates;
+    const auto state = GetLegacyP2MRState(chainActive.Tip(), Params().GetConsensus(chainActive.Height() + 1));
+    CMutableTransaction tx;
+    std::vector<CTxOut> prevouts;
+    std::vector<Selection> selected;
+    std::set<COutPoint> seen;
+    CAmount total = 0;
+    int64_t budget = 0;
+    for (const auto& row : inputs.getValues()) {
+        Require(row.isArray() && row.size() == 3, "Expected [txid,vout,leaf]");
+        const uint256 txid = ParseHashV(row[0], "txid");
+        const int index = row[1].get_int();
+        const int chosen = row[2].get_int();
+        Require(index >= 0 && !pwalletMain->IsLockedCoin(txid, index), "Invalid or locked input");
+        Require(seen.emplace(txid, index).second, "Duplicate input");
+        CCoins coins;
+        Require(pcoinsTip->GetCoins(txid, coins), "Unknown or unconfirmed input");
+        {
+            LOCK(mempool.cs);
+            mempool.pruneSpent(txid, coins);
+        }
+        Require(coins.IsAvailable(index) && !coins.IsCoinBase(), "Unavailable or coinbase input");
+        const CTxOut& prev = coins.vout[index];
+        auto policy = LoadPolicy(prev.scriptPubKey);
+        Require(state.status == "active" && int(coins.nHeight) >= state.height, "Unprotected input");
+        Require(chosen >= 0 && size_t(chosen) < policy.leaves.size(), "Unknown leaf");
+        total = CheckedSum(total, prev.nValue);
+        tx.vin.emplace_back(COutPoint(txid, index), BudgetScript(policy.leaves[chosen]));
+        Require(AddP2MRCost(budget, InputCost(tx.vin.back().scriptSig), MAX_P2MR_TX_COST), "P2MR transaction cost limit");
+        prevouts.push_back(prev);
+        selected.push_back({std::move(policy), chosen});
+    }
+
+    Require(fee > 0 && fee < total && fee <= maxTxFee, "Invalid or excessive fee");
+    CAmount left = total - fee;
+    UniValue result(UniValue::VOBJ), outputs(UniValue::VARR);
+    auto addOutput = [&](const std::string& address, CAmount value, bool allowUnknown, bool isChange) {
+        Require(value > 0 && value <= left, "Invalid or insufficient payment amount");
+        UniValue info(UniValue::VOBJ);
+        CAmount floor;
+        const CScript output = PaymentTarget(address, allowUnknown, isChange, rates, floor, info);
+        Require(value >= floor, isChange ? "Below minimum PQ change" : "Dust destination or below minimum funding");
+        tx.vout.emplace_back(value, output);
+        left -= value;
+        info.pushKV("amount", ValueFromAmount(value));
+        if (sweep) result.pushKVs(info);
+        else {
+            info.pushKV("scriptPubKey", HexStr(output));
+            info.pushKV("change", isChange);
+            outputs.push_back(info);
+        }
+    };
+    for (const auto& row : payments.getValues()) {
+        Require(row.isArray() && (row.size() == 2 || row.size() == 3), "Expected [address,amount,allow_unknown?]");
+        addOutput(row[0].get_str(), sweep ? left : AmountFromValue(row[1]), row.size() == 3 && row[2].get_bool(), false);
+    }
+    if (left) {
+        Require(!change.empty(), "Specify registered PQ change for the remaining amount");
+        result.pushKV("change_vout", int(tx.vout.size()));
+        result.pushKV("change_amount", ValueFromAmount(left));
+        addOutput(change, left, false, true);
+    } else Require(change.empty(), "No remaining amount for change");
+    if (!sweep) result.pushKV("outputs", outputs);
+
+    const CTransaction estimate(tx);
+    const size_t bytes = estimate.GetTotalSize();
+    Require(bytes * WITNESS_SCALE_FACTOR < MAX_STANDARD_TX_WEIGHT, "Transaction too large");
+    const CAmount dust = GetDogecoinDustFee(tx.vout, nDustLimit);
+    const CAmount minimum = rates.Minimum(bytes, dust);
+    const CAmount recommended = rates.Recommended(bytes, dust);
+    if (fee < minimum)
+        throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Fee below relay minimum of %s DOGE for %u bytes", FormatMoney(minimum), bytes));
+    result.pushKV("fee", ValueFromAmount(fee));
+    result.pushKV("max_bytes", int(bytes));
+    result.pushKV("max_p2mrcost", budget);
+    result.pushKV("minimum_fee", ValueFromAmount(minimum));
+    result.pushKV("recommended_fee", ValueFromAmount(recommended));
+    if (fee < recommended) result.pushKV("fee_warning", "Fee below recommended rate. Confirmation may be delayed");
+    for (auto& in : tx.vin) in.scriptSig.clear();
+    const CTransaction unsignedTx(tx);
+    PrecomputedTransactionData data(unsignedTx);
+    data.InitP2MR(unsignedTx, prevouts, Params().GenesisBlock().GetHash());
+    UniValue records(UniValue::VARR);
+    for (size_t i = 0; i < selected.size(); ++i) {
+        const auto& policy = selected[i].policy;
+        const auto& leaf = policy.leaves[selected[i].index];
+        TransactionSignatureChecker checker(&unsignedTx, i, prevouts[i].nValue, data);
+        uint256 digest;
+        Require(checker.ComputeP2MRSpendDigest(policy.root, leaf.hash, digest), "Cannot compute digest");
+        digest = LegacyP2MRSpendHash(digest);
+        UniValue record(UniValue::VOBJ), messages(UniValue::VARR);
+        record.pushKV("prevscript", HexStr(prevouts[i].scriptPubKey));
+        record.pushKV("input", ValueFromAmount(prevouts[i].nValue));
+        policy.DescribePolicy(record, "input_warning");
+        record.pushKV("leaf_index", selected[i].index);
+        record.pushKV("leaf_hash", HexStr(leaf.hash));
+        record.pushKV("leaf_requires_pq", leaf.RequiresPQ());
+        const bool hasS = leaf.keys.back().suite == P2MR_SUITE_SHRINCS;
+        const bool allowStateful = hasS && GetBoolArg("-legacyp2mrstateful", true);
+        record.pushKV("shrincs_stateful_allowed", allowStateful);
+        record.pushKV("shrincs_policy", std::string(!hasS ? "none" :
+            (allowStateful ? "prefer_stateful_if_safe" : "stateless")));
+        if (finalize) Require(signatures[i].isArray() && signatures[i].size() == leaf.keys.size(), "Wrong signature count");
+        auto payload = StartPayload(leaf);
+        const char* mode = "none";
+        for (size_t j = 0; j < leaf.keys.size(); ++j) {
+            const auto& key = leaf.keys[j];
+            messages.push_back(HexStr(P2MRSignMessage(key.suite, key.commitment, digest)));
+            if (!finalize) continue;
+            const auto sig = ReadSignature(signatures[i][j], key.suite, allowStateful);
+            if (key.suite == P2MR_SUITE_SHRINCS) mode = sig.front() == 255 ? "stateless" : "stateful";
+            payload.insert(payload.end(), key.key.begin(), key.key.end());
+            payload.insert(payload.end(), sig.begin(), sig.end());
+        }
+        record.pushKV("messages", messages);
+        if (finalize) {
+            tx.vin[i].scriptSig = Envelope(payload);
+            record.pushKV("shrincs_mode", std::string(mode));
+        }
+        if (sweep) result.pushKVs(record);
+        else records.push_back(record);
+    }
+    if (!sweep) result.pushKV("inputs", records);
     if (finalize) {
-        tx.vin[0].scriptSig = Envelope(payload);
         const CTransaction signedTx(tx);
-        CachingTransactionSignatureChecker verifier(&signedTx, 0, prev.nValue, false, data, true);
-        CScriptWitness empty;
-        ScriptError err;
-        Require(VerifyScript(tx.vin[0].scriptSig, prev.scriptPubKey, &empty, SCRIPT_VERIFY_LEGACY_P2MR, verifier, &err),
-                "Invalid legacy authorization");
-        CScriptWitness normalized;
+        std::string reason;
+        Require(signedTx.GetTotalSize() <= bytes && IsStandardTx(signedTx, reason, false, true), "Nonstandard legacy transaction");
         int64_t cost = 0;
-        Require(DecodeLegacyP2MR(tx.vin[0].scriptSig, normalized, &err) &&
-                GetP2MRInputCost(normalized, cost, &err, true), "Invalid legacy spend cost");
+        for (size_t i = 0; i < tx.vin.size(); ++i) {
+            CachingTransactionSignatureChecker verifier(&signedTx, i, prevouts[i].nValue, false, data, true);
+            CScriptWitness empty;
+            ScriptError err;
+            Require(VerifyScript(tx.vin[i].scriptSig, prevouts[i].scriptPubKey, &empty, SCRIPT_VERIFY_LEGACY_P2MR, verifier, &err),
+                    "Invalid legacy authorization");
+            Require(AddP2MRCost(cost, InputCost(tx.vin[i].scriptSig), MAX_P2MR_TX_COST), "P2MR transaction cost limit");
+        }
         result.pushKV("p2mrcost", cost);
-        result.pushKV("shrincs_mode", std::string(mode));
+        result.pushKV("signed_bytes", int(signedTx.GetTotalSize()));
         Require(fee >= GetDogecoinMinRelayFee(signedTx, signedTx.GetTotalSize(), false), "Fee below relay minimum");
     }
     result.pushKV("complete", finalize);
     result.pushKV("hex", EncodeHexTx(CTransaction(tx)));
     return result;
+}
+
+UniValue SpendLegacy(const JSONRPCRequest& request)
+{
+    const auto& p = request.params;
+    if (request.fHelp || p.size() < 5 || p.size() > 6)
+        throw std::runtime_error("spendlegacyp2mr txid vout leaf address fee ( signatures )\n"
+            "Sweep a confirmed input to an ordinary address or registered P2MR address or p2mr:script.\n"
+            "Leaf indices start at zero. Preview the fee bounds and signing messages first.\n"
+            "Supply a flat array of signatures in suite order. Never broadcasts.\n"
+            "Check input_warning, requires_pq, leaf_requires_pq and destination_requires_pq separately.\n"
+            "Only the signer can establish counter freshness. Use stateless on recovery or uncertainty.");
+    UniValue inputs(UniValue::VARR), payments(UniValue::VARR), in(UniValue::VARR), out(UniValue::VARR), sigs;
+    for (unsigned i = 0; i < 3; ++i) in.push_back(p[i]);
+    inputs.push_back(in);
+    out.push_back(p[3]);
+    out.push_back(UniValue());
+    payments.push_back(out);
+    if (p.size() == 6) {
+        sigs.setArray();
+        sigs.push_back(p[5]);
+    }
+    return BuildPayment(inputs, payments, AmountFromValue(p[4]), "", sigs, true);
+}
+
+UniValue PayLegacy(const JSONRPCRequest& request)
+{
+    const auto& p = request.params;
+    if (request.fHelp || p.size() < 4 || p.size() > 5)
+        throw std::runtime_error("paylegacyp2mr inputs payments fee change_address ( signatures )\n"
+            "Inputs are [txid,vout,leaf] rows. Payments are [address,amount] rows.\n"
+            "Append true to a payment row only to accept an unverified p2mr1: recipient.\n"
+            "Use a registered PQ-only change address or an empty string for exact payments.\n"
+            "Preview first. Verify each input, change and fee independently before signing.\n"
+            "Supply one signature array per input, in suite order. Never broadcasts.");
+    return BuildPayment(p[0], p[1], AmountFromValue(p[2]), p[3].get_str(), p.size() == 5 ? p[4] : UniValue(), false);
 }
 } // namespace
 
@@ -492,7 +729,8 @@ void RegisterLegacyWalletRPCCommands(CRPCTable& table)
     static const CRPCCommand commands[] = {
         {"wallet", "legacyp2mrpolicy", &LegacyPolicy, false, {"version","leaves","proofs"}},
         {"wallet", "listlegacyp2mr", &ListLegacy, false, {}},
-        {"wallet", "fundlegacyp2mr", &FundLegacy, false, {"scriptPubKey","amount"}},
+        {"wallet", "fundlegacyp2mr", &FundLegacy, false, {"scriptPubKey","amount","allow_unknown","change_address"}},
+        {"wallet", "paylegacyp2mr", &PayLegacy, false, {"inputs","payments","fee","change_address","signatures"}},
         {"wallet", "spendlegacyp2mr", &SpendLegacy, false, {"txid","vout","leaf","address","fee","signatures"}},
     };
     for (const auto& cmd : commands) table.appendCommand(cmd.name, &cmd);
