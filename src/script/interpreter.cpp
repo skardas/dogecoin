@@ -11,7 +11,10 @@
 #include "crypto/sha256.h"
 #include "pubkey.h"
 #include "script/script.h"
+#include "script/segwit_p2mr.h"
+#include "streams.h"
 #include "uint256.h"
+#include "version.h"
 
 using namespace std;
 
@@ -1175,6 +1178,55 @@ PrecomputedTransactionData::PrecomputedTransactionData(const CTransaction& txTo)
     hashOutputs = GetOutputsHash(txTo);
 }
 
+PrecomputedTransactionData::PrecomputedTransactionData(const CTransaction& txTo, std::vector<CTxOut> spentOutputsIn, const uint256& genesisHashIn)
+    : PrecomputedTransactionData(txTo)
+{
+    SetSpentOutputs(txTo, std::move(spentOutputsIn), genesisHashIn);
+}
+
+void PrecomputedTransactionData::SetSpentOutputs(const CTransaction& txTo, std::vector<CTxOut> spentOutputsIn, const uint256& genesisHashIn)
+{
+    spentOutputs = std::move(spentOutputsIn);
+    genesisHash = genesisHashIn;
+    if (spentOutputs.size() != txTo.vin.size()) {
+        hasSpentOutputs = false;
+        return;
+    }
+    CSHA256 hp, ha, hsp, hs, ho;
+    for (size_t i = 0; i < txTo.vin.size(); ++i) {
+        std::vector<unsigned char> prev;
+        CVectorWriter wp(SER_NETWORK, PROTOCOL_VERSION, prev, 0);
+        wp << txTo.vin[i].prevout;
+        hp.Write(prev.data(), prev.size());
+
+        unsigned char amt[8];
+        uint64_t val = static_cast<uint64_t>(spentOutputs[i].nValue);
+        for (int b = 0; b < 8; ++b) amt[b] = static_cast<unsigned char>((val >> (8 * b)) & 0xff);
+        ha.Write(amt, 8);
+
+        std::vector<unsigned char> spk;
+        CVectorWriter wsp(SER_NETWORK, PROTOCOL_VERSION, spk, 0);
+        wsp << static_cast<const CScriptBase&>(spentOutputs[i].scriptPubKey);
+        hsp.Write(spk.data(), spk.size());
+
+        unsigned char seq[4];
+        for (int b = 0; b < 4; ++b) seq[b] = static_cast<unsigned char>((txTo.vin[i].nSequence >> (8 * b)) & 0xff);
+        hs.Write(seq, 4);
+    }
+    for (const auto& out : txTo.vout) {
+        std::vector<unsigned char> buf;
+        CVectorWriter wo(SER_NETWORK, PROTOCOL_VERSION, buf, 0);
+        wo << out;
+        ho.Write(buf.data(), buf.size());
+    }
+    hp.Finalize(shaPrevouts.begin());
+    ha.Finalize(shaAmounts.begin());
+    hsp.Finalize(shaScriptPubKeys.begin());
+    hs.Finalize(shaSequences.begin());
+    ho.Finalize(shaOutputsSingle.begin());
+    hasSpentOutputs = true;
+}
+
 uint256 SignatureHash(const CScript& scriptCode, const CTransaction& txTo, unsigned int nIn, int nHashType, const CAmount& amount, SigVersion sigversion, const PrecomputedTransactionData* cache)
 {
     if (sigversion == SIGVERSION_WITNESS_V0) {
@@ -1353,57 +1405,43 @@ bool TransactionSignatureChecker::CheckSequence(const CScriptNum& nSequence) con
     return true;
 }
 
+bool TransactionSignatureChecker::CheckSegWitP2MRSignature(unsigned char suite, const std::vector<unsigned char>& pubkey,
+                                                          const std::vector<unsigned char>& sig, const uint256& msg) const
+{
+    return SegWitP2MRVerifySignature(suite, pubkey, sig, msg);
+}
+
+bool TransactionSignatureChecker::GetSegWitP2MRContext(const CTransaction*& txOut, unsigned int& nInOut,
+                                                       const std::vector<CTxOut>*& spentOutputsOut,
+                                                       uint256& genesisHashOut,
+                                                       const PrecomputedTransactionData*& cacheOut) const
+{
+    if (!txTo || !txdata || !txdata->hasSpentOutputs) return false;
+    txOut = txTo;
+    nInOut = nIn;
+    spentOutputsOut = &txdata->spentOutputs;
+    genesisHashOut = txdata->genesisHash;
+    cacheOut = txdata;
+    return true;
+}
+
 static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, const std::vector<unsigned char>& program, unsigned int flags, const BaseSignatureChecker& checker, ScriptError* serror)
 {
-    vector<vector<unsigned char> > stack;
-    CScript scriptPubKey;
-
     if (witversion == 0) {
-        if (program.size() == 32) {
-            // Version 0 segregated witness program: SHA256(CScript) inside the program, CScript + inputs in witness
-            if (witness.stack.size() == 0) {
-                return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_WITNESS_EMPTY);
-            }
-            scriptPubKey = CScript(witness.stack.back().begin(), witness.stack.back().end());
-            stack = std::vector<std::vector<unsigned char> >(witness.stack.begin(), witness.stack.end() - 1);
-            uint256 hashScriptPubKey;
-            CSHA256().Write(&scriptPubKey[0], scriptPubKey.size()).Finalize(hashScriptPubKey.begin());
-            if (memcmp(hashScriptPubKey.begin(), &program[0], 32)) {
-                return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
-            }
-        } else if (program.size() == 20) {
-            // Special case for pay-to-pubkeyhash; signature + pubkey in witness
-            if (witness.stack.size() != 2) {
-                return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH); // 2 items in witness
-            }
-            scriptPubKey << OP_DUP << OP_HASH160 << program << OP_EQUALVERIFY << OP_CHECKSIG;
-            stack = witness.stack;
-        } else {
+        // SegWit v0 (P2WPKH / P2WSH) is explicitly disabled under SegWit P2MR.
+        return set_error(serror, SCRIPT_ERR_WITNESS_V0_DISABLED);
+    }
+    if (witversion == 2) {
+        if (program.size() != 32) {
             return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_WRONG_LENGTH);
         }
-    } else if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM) {
+        return VerifySegWitP2MRWitness(witness, program, checker, serror);
+    }
+    if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM) {
         return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM);
-    } else {
-        // Higher version witness scripts return true for future softfork compatibility
-        return set_success(serror);
     }
-
-    // Disallow stack item size > MAX_SCRIPT_ELEMENT_SIZE in witness stack
-    for (unsigned int i = 0; i < stack.size(); i++) {
-        if (stack.at(i).size() > MAX_SCRIPT_ELEMENT_SIZE)
-            return set_error(serror, SCRIPT_ERR_PUSH_SIZE);
-    }
-
-    if (!EvalScript(stack, scriptPubKey, flags, checker, SIGVERSION_WITNESS_V0, serror)) {
-        return false;
-    }
-
-    // Scripts inside witness implicitly require cleanstack behaviour
-    if (stack.size() != 1)
-        return set_error(serror, SCRIPT_ERR_EVAL_FALSE);
-    if (!CastToBool(stack.back()))
-        return set_error(serror, SCRIPT_ERR_EVAL_FALSE);
-    return true;
+    // Other future witness versions remain upgrade hooks for soft-fork compatibility.
+    return set_success(serror);
 }
 
 bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, const CScriptWitness* witness, unsigned int flags, const BaseSignatureChecker& checker, ScriptError* serror)
@@ -1480,23 +1518,7 @@ bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, const C
         if (!CastToBool(stack.back()))
             return set_error(serror, SCRIPT_ERR_EVAL_FALSE);
 
-        // P2SH witness program
-        if (flags & SCRIPT_VERIFY_WITNESS) {
-            if (pubKey2.IsWitnessProgram(witnessversion, witnessprogram)) {
-                hadWitness = true;
-                if (scriptSig != CScript() << std::vector<unsigned char>(pubKey2.begin(), pubKey2.end())) {
-                    // The scriptSig must be _exactly_ a single push of the redeemScript. Otherwise we
-                    // reintroduce malleability.
-                    return set_error(serror, SCRIPT_ERR_WITNESS_MALLEATED_P2SH);
-                }
-                if (!VerifyWitnessProgram(*witness, witnessversion, witnessprogram, flags, checker, serror)) {
-                    return false;
-                }
-                // Bypass the cleanstack check at the end. The actual stack is obviously not clean
-                // for witness programs.
-                stack.resize(1);
-            }
-        }
+        // P2SH-nested SegWit is explicitly not enabled; P2SH redeem scripts remain pure legacy Script.
     }
 
     // The CLEANSTACK check is only performed after potential P2SH evaluation,
@@ -1525,49 +1547,14 @@ bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, const C
     return set_success(serror);
 }
 
-size_t static WitnessSigOps(int witversion, const std::vector<unsigned char>& witprogram, const CScriptWitness& witness, int flags)
-{
-    if (witversion == 0) {
-        if (witprogram.size() == 20)
-            return 1;
-
-        if (witprogram.size() == 32 && witness.stack.size() > 0) {
-            CScript subscript(witness.stack.back().begin(), witness.stack.back().end());
-            return subscript.GetSigOpCount(true);
-        }
-    }
-
-    // Future flags may be implemented here.
-    return 0;
-}
-
 size_t CountWitnessSigOps(const CScript& scriptSig, const CScript& scriptPubKey, const CScriptWitness* witness, unsigned int flags)
 {
-    static const CScriptWitness witnessEmpty;
-
     if ((flags & SCRIPT_VERIFY_WITNESS) == 0) {
         return 0;
     }
     assert((flags & SCRIPT_VERIFY_P2SH) != 0);
 
-    int witnessversion;
-    std::vector<unsigned char> witnessprogram;
-    if (scriptPubKey.IsWitnessProgram(witnessversion, witnessprogram)) {
-        return WitnessSigOps(witnessversion, witnessprogram, witness ? *witness : witnessEmpty, flags);
-    }
-
-    if (scriptPubKey.IsPayToScriptHash() && scriptSig.IsPushOnly()) {
-        CScript::const_iterator pc = scriptSig.begin();
-        vector<unsigned char> data;
-        while (pc < scriptSig.end()) {
-            opcodetype opcode;
-            scriptSig.GetOp(pc, opcode, data);
-        }
-        CScript subscript(data.begin(), data.end());
-        if (subscript.IsWitnessProgram(witnessversion, witnessprogram)) {
-            return WitnessSigOps(witnessversion, witnessprogram, witness ? *witness : witnessEmpty, flags);
-        }
-    }
-
+    // Witness v0 is permanently disabled, and Witness v2 P2MR enforces explicit
+    // per-input / per-tx / per-block verification cost budgets instead of sigops.
     return 0;
 }

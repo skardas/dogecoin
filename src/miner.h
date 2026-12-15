@@ -151,6 +151,7 @@ private:
     uint64_t nBlockSize;
     uint64_t nBlockTx;
     uint64_t nBlockSigOpsCost;
+    int64_t nBlockSegWitP2MRCost;
     CAmount nFees;
     CTxMemPool::setEntries inBlock;
 

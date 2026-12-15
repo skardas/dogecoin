@@ -481,6 +481,23 @@ public:
         consensus.vDeployments[d].nStartTime = nStartTime;
         consensus.vDeployments[d].nTimeout = nTimeout;
     }
+
+    void UpdateSegWitP2MRHeight(int height)
+    {
+        consensus.SegWitP2MRHeight = height;
+        digishieldConsensus.SegWitP2MRHeight = height;
+        auxpowConsensus.SegWitP2MRHeight = height;
+    }
+
+    void UpdateSegWitP2MRDeployment(int start, int expiry)
+    {
+        consensus.SegWitP2MRStart = start;
+        consensus.SegWitP2MRExpiry = expiry;
+        digishieldConsensus.SegWitP2MRStart = start;
+        digishieldConsensus.SegWitP2MRExpiry = expiry;
+        auxpowConsensus.SegWitP2MRStart = start;
+        auxpowConsensus.SegWitP2MRExpiry = expiry;
+    }
 };
 static CRegTestParams regTestParams;
 
@@ -526,4 +543,14 @@ void SelectParams(const std::string& network)
 void UpdateRegtestBIP9Parameters(Consensus::DeploymentPos d, int64_t nStartTime, int64_t nTimeout)
 {
     regTestParams.UpdateBIP9Parameters(d, nStartTime, nTimeout);
+}
+
+void UpdateRegtestSegWitP2MRHeight(int height)
+{
+    regTestParams.UpdateSegWitP2MRHeight(height);
+}
+
+void UpdateRegtestSegWitP2MRDeployment(int start, int expiry)
+{
+    regTestParams.UpdateSegWitP2MRDeployment(start, expiry);
 }

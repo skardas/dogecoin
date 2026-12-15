@@ -125,4 +125,10 @@ void SelectParams(const std::string& chain);
  */
 void UpdateRegtestBIP9Parameters(Consensus::DeploymentPos d, int64_t nStartTime, int64_t nTimeout);
 
+/**
+ * Allows modifying SegWit Witness P2MR regtest activation parameters.
+ */
+void UpdateRegtestSegWitP2MRHeight(int height);
+void UpdateRegtestSegWitP2MRDeployment(int start, int expiry);
+
 #endif // BITCOIN_CHAINPARAMS_H

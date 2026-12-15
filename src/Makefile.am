@@ -81,6 +81,7 @@ BITCOIN_CORE_H = \
   attributes.h \
   auxpow.h \
   base58.h \
+  bech32.h \
   bloom.h \
   blockencodings.h \
   chain.h \
@@ -139,6 +140,8 @@ BITCOIN_CORE_H = \
   rpc/register.h \
   scheduler.h \
   script/sigcache.h \
+  script/segwit_p2mr.h \
+  script/shrincs.h \
   script/sign.h \
   script/standard.h \
   script/ismine.h \
@@ -314,6 +317,10 @@ libdogecoin_consensus_a_SOURCES = \
   script/script.h \
   script/script_error.cpp \
   script/script_error.h \
+  script/segwit_p2mr.cpp \
+  script/segwit_p2mr.h \
+  script/shrincs.cpp \
+  script/shrincs.h \
   serialize.h \
   tinyformat.h \
   uint256.cpp \
@@ -330,6 +337,7 @@ libdogecoin_common_a_SOURCES = \
   arith_uint256.cpp \
   auxpow.cpp \
   base58.cpp \
+  bech32.cpp \
   chainparams.cpp \
   coins.cpp \
   compressor.cpp \
@@ -465,7 +473,7 @@ if GLIBC_BACK_COMPAT
 endif
 
 libdogecoinconsensus_la_LDFLAGS = $(AM_LDFLAGS) -no-undefined $(RELDFLAGS)
-libdogecoinconsensus_la_LIBADD = $(LIBSECP256K1)
+libdogecoinconsensus_la_LIBADD = $(LIBSECP256K1) $(CRYPTO_LIBS)
 libdogecoinconsensus_la_CPPFLAGS = $(AM_CPPFLAGS) -I$(builddir)/obj -I$(srcdir)/secp256k1/include -DBUILD_BITCOIN_INTERNAL
 libdogecoinconsensus_la_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
 

@@ -23,6 +23,7 @@
 #include "validation.h"
 #include "validationinterface.h"
 
+#include <limits>
 #include <stdint.h>
 #include <memory>
 #include <vector>
@@ -66,9 +67,6 @@ static UniValue AuxMiningCreateBlock(const CScript& scriptPubKey)
     static uint64_t nStart;
     static unsigned nExtraNonce = 0;
 
-    // Dogecoin: Never mine witness tx
-    const bool fMineWitnessTx = false;
-
     /* Search for cached blocks with given scriptPubKey and assign it to pBlock
      * if we find a match. This allows for creating multiple aux templates with
      * a single dogecoind instance, for example when a pool runs multiple sub-
@@ -92,6 +90,9 @@ static UniValue AuxMiningCreateBlock(const CScript& scriptPubKey)
                 vNewBlockTemplate.clear();
                 pblock.reset();
             }
+
+            const CBlockIndex* tip = chainActive.Tip();
+            const bool fMineWitnessTx = IsWitnessEnabled(tip, Params().GetConsensus(tip->nHeight + 1));
 
             // Create new block with nonce = 0 and extraNonce = 1
             std::unique_ptr<CBlockTemplate> newBlock
@@ -136,6 +137,20 @@ static UniValue AuxMiningCreateBlock(const CScript& scriptPubKey)
     result.pushKV("bits", strprintf("%08x", pblock->nBits));
     result.pushKV("height", static_cast<int64_t> (pindexPrev->nHeight + 1));
     result.pushKV(fUseNamecoinApi ? "_target" : "target", HexStr(BEGIN(target), END(target)));
+    {
+        LOCK(cs_main);
+        const Consensus::Params& cparams = Params().GetConsensus(pindexPrev->nHeight + 1);
+        if (cparams.HasSegWitP2MR()) {
+            const SegWitP2MRState st = GetSegWitP2MRState(pindexPrev, cparams);
+            UniValue sw(UniValue::VOBJ);
+            sw.pushKV("status", st.status);
+            sw.pushKV("voting", (pblock->nVersion & Consensus::SEGWIT_P2MR_SIGNAL_BIT) != 0);
+            if (st.height != std::numeric_limits<int>::max()) {
+                sw.pushKV("activationheight", st.height);
+            }
+            result.pushKV("segwitp2mr", sw);
+        }
+    }
 
     return result;
 }

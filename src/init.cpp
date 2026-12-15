@@ -33,6 +33,7 @@
 #include "script/standard.h"
 #include "script/sigcache.h"
 #include "scheduler.h"
+#include "script/segwit_p2mr.h"
 #include "timedata.h"
 #include "txdb.h"
 #include "txmempool.h"
@@ -439,6 +440,9 @@ std::string HelpMessage(HelpMessageMode mode)
         strUsage += HelpMessageOpt("-limitdescendantcount=<n>", strprintf("Do not accept transactions if any ancestor would have <n> or more in-mempool descendants (default: %u)", DEFAULT_DESCENDANT_LIMIT));
         strUsage += HelpMessageOpt("-limitdescendantsize=<n>", strprintf("Do not accept transactions if any ancestor would have more than <n> kilobytes of in-mempool descendants (default: %u).", DEFAULT_DESCENDANT_SIZE_LIMIT));
         strUsage += HelpMessageOpt("-bip9params=deployment:start:end", "Use given start/end times for specified BIP9 deployment (regtest-only)");
+        strUsage += HelpMessageOpt("-segwitp2mrheight=<n>", "Enable SegWit Witness P2MR at fixed regtest height (exclusive with -segwitp2mrdeployment)");
+        strUsage += HelpMessageOpt("-segwitp2mrdeployment=<start>:<expiry>", "Regtest-only SegWit Witness P2MR voting via block nVersion bit 9 in 20-block windows (exclusive expiry)");
+        strUsage += HelpMessageOpt("-signalsegwitp2mr=<0|1>", "Signal nVersion bit 9 in regtest templates during SegWit P2MR voting (default 0)");
     }
     std::string debugCategories = "addrman, alert, bench, cmpctblock, coindb, db, http, libevent, lock, mempool, mempoolrej, net, proxy, prune, rand, reindex, rpc, selectcoins, tor, zmq"; // Don't translate these and qt below
     if (mode == HMM_BITCOIN_QT)
@@ -1157,6 +1161,42 @@ bool AppInitParameterInteraction()
             }
         }
     }
+
+    if (IsArgSet("-signalsegwitp2mr") && (!IsArgSet("-segwitp2mrdeployment") ||
+            (GetArg("-signalsegwitp2mr", "") != "0" && GetArg("-signalsegwitp2mr", "") != "1"))) {
+        return InitError("-signalsegwitp2mr requires -segwitp2mrdeployment and explicit 0 or 1.");
+    }
+    if (IsArgSet("-segwitp2mrheight") && IsArgSet("-segwitp2mrdeployment")) {
+        return InitError("-segwitp2mrheight and -segwitp2mrdeployment are mutually exclusive.");
+    }
+    if (IsArgSet("-segwitp2mrheight")) {
+        if (!chainparams.MineBlocksOnDemand()) {
+            return InitError("-segwitp2mrheight is regtest-only.");
+        }
+        int32_t h = 0;
+        const int32_t maxH = std::numeric_limits<int32_t>::max() - 1;
+        if (!ParseInt32(GetArg("-segwitp2mrheight", ""), &h) || h < 1 || h > maxH) {
+            return InitError("-segwitp2mrheight must be between 1 and 2,147,483,646.");
+        }
+        UpdateRegtestSegWitP2MRHeight(h);
+    }
+    if (IsArgSet("-segwitp2mrdeployment")) {
+        if (!chainparams.MineBlocksOnDemand()) {
+            return InitError("-segwitp2mrdeployment is regtest-only.");
+        }
+        std::vector<std::string> fields;
+        const std::string dep = GetArg("-segwitp2mrdeployment", "");
+        boost::split(fields, dep, boost::is_any_of(":"));
+        int32_t start = 0, expiry = 0;
+        const int32_t never = std::numeric_limits<int32_t>::max();
+        if (fields.size() != 2 || !ParseInt32(fields[0], &start) || !ParseInt32(fields[1], &expiry) ||
+            start < 1 || expiry <= start || expiry >= never - Consensus::SEGWIT_P2MR_DELAY ||
+            (expiry - start) % Consensus::SEGWIT_P2MR_WINDOW != 0 ||
+            (expiry - start) / Consensus::SEGWIT_P2MR_WINDOW > Consensus::SEGWIT_P2MR_MAX_WINDOWS) {
+            return InitError("Invalid -segwitp2mrdeployment=start:expiry.");
+        }
+        UpdateRegtestSegWitP2MRDeployment(start, expiry);
+    }
     return true;
 }
 
@@ -1195,6 +1235,10 @@ bool AppInitSanityChecks()
     // Sanity check
     if (!InitSanityCheck())
         return InitError(strprintf(_("Initialization sanity check failed. %s is shutting down."), _(PACKAGE_NAME)));
+
+    if (Params().GetConsensus(0).HasSegWitP2MR() && !CheckSegWitP2MRBackends()) {
+        return InitError("SegWit Witness P2MR cryptographic backend self-test failed (liboqs ML-DSA-44 / SLH-DSA-SHA2-128s required).");
+    }
 
     // Probe the data directory lock to give an early error message, if possible
     return LockDataDirectory(true);
@@ -1630,7 +1674,8 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
         }
     }
 
-    if (chainparams.GetConsensus(0).vDeployments[Consensus::DEPLOYMENT_SEGWIT].nTimeout != 0) {
+    if (chainparams.GetConsensus(0).vDeployments[Consensus::DEPLOYMENT_SEGWIT].nTimeout != 0 ||
+        chainparams.GetConsensus(0).HasSegWitP2MR()) {
         // Only advertise witness capabilities if they have a reasonable start time.
         // This allows us to have the code merged without a defined softfork, by setting its
         // end time to 0.

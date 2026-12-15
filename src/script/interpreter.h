@@ -113,8 +113,14 @@ bool CheckSignatureEncoding(const std::vector<unsigned char> &vchSig, unsigned i
 struct PrecomputedTransactionData
 {
     uint256 hashPrevouts, hashSequence, hashOutputs;
+    uint256 shaPrevouts, shaAmounts, shaScriptPubKeys, shaSequences, shaOutputsSingle;
+    std::vector<CTxOut> spentOutputs;
+    uint256 genesisHash;
+    bool hasSpentOutputs = false;
 
     PrecomputedTransactionData(const CTransaction& tx);
+    PrecomputedTransactionData(const CTransaction& tx, std::vector<CTxOut> spentOutputsIn, const uint256& genesisHashIn);
+    void SetSpentOutputs(const CTransaction& tx, std::vector<CTxOut> spentOutputsIn, const uint256& genesisHashIn);
 };
 
 enum SigVersion
@@ -143,6 +149,20 @@ public:
          return false;
     }
 
+    virtual bool CheckSegWitP2MRSignature(unsigned char suite, const std::vector<unsigned char>& pubkey,
+                                           const std::vector<unsigned char>& sig, const uint256& msg) const
+    {
+        return false;
+    }
+
+    virtual bool GetSegWitP2MRContext(const CTransaction*& txOut, unsigned int& nInOut,
+                                      const std::vector<CTxOut>*& spentOutputsOut,
+                                      uint256& genesisHashOut,
+                                      const PrecomputedTransactionData*& cacheOut) const
+    {
+        return false;
+    }
+
     virtual ~BaseSignatureChecker() {}
 };
 
@@ -163,6 +183,12 @@ public:
     bool CheckSig(const std::vector<unsigned char>& scriptSig, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode, SigVersion sigversion) const;
     bool CheckLockTime(const CScriptNum& nLockTime) const;
     bool CheckSequence(const CScriptNum& nSequence) const;
+    bool CheckSegWitP2MRSignature(unsigned char suite, const std::vector<unsigned char>& pubkey,
+                                   const std::vector<unsigned char>& sig, const uint256& msg) const;
+    bool GetSegWitP2MRContext(const CTransaction*& txOut, unsigned int& nInOut,
+                              const std::vector<CTxOut>*& spentOutputsOut,
+                              uint256& genesisHashOut,
+                              const PrecomputedTransactionData*& cacheOut) const;
 };
 
 class MutableTransactionSignatureChecker : public TransactionSignatureChecker

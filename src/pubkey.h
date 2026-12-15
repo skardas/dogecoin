@@ -165,6 +165,11 @@ public:
      */
     static bool CheckLowS(const std::vector<unsigned char>& vchSig);
 
+    /**
+     * Verify a BIP 340 Schnorr signature over a 32-byte message with a 32-byte x-only pubkey.
+     */
+    static bool VerifySchnorr(const std::vector<unsigned char>& vchPubKey32, const uint256& msg, const std::vector<unsigned char>& vchSig64);
+
     //! Recover a public key from a compact signature.
     bool RecoverCompact(const uint256& hash, const std::vector<unsigned char>& vchSig);
 

@@ -26,6 +26,7 @@
 #include "primitives/transaction.h"
 #include "random.h"
 #include "script/script.h"
+#include "script/segwit_p2mr.h"
 #include "script/sigcache.h"
 #include "script/standard.h"
 #include "timedata.h"
@@ -42,6 +43,7 @@
 #include "warnings.h"
 
 #include <atomic>
+#include <limits>
 #include <sstream>
 
 #include <boost/algorithm/string/replace.hpp>
@@ -622,7 +624,8 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
         return state.DoS(100, false, REJECT_INVALID, "coinbase");
 
     // Reject transactions with witness before segregated witness activates (override with -prematurewitness)
-    bool witnessEnabled = IsWitnessEnabled(chainActive.Tip(), Params().GetConsensus(chainActive.Height()));
+    const int nextHeight = chainActive.Height() + 1;
+    bool witnessEnabled = IsWitnessEnabled(chainActive.Tip(), Params().GetConsensus(nextHeight));
     if (!GetBoolArg("-prematurewitness",false) && tx.HasWitness() && !witnessEnabled) {
         return state.DoS(0, false, REJECT_NONSTANDARD, "no-witness-yet", true);
     }
@@ -749,6 +752,24 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
             return state.DoS(0, false, REJECT_NONSTANDARD, "bad-witness-nonstandard", true);
 
         int64_t nSigOpsCost = GetTransactionSigOpCost(tx, view, STANDARD_SCRIPT_VERIFY_FLAGS);
+        int64_t segwitP2MRCost = 0;
+        if (witnessEnabled) {
+            for (size_t i = 0; i < tx.vin.size(); ++i) {
+                const CScript& prevScript = view.GetOutputFor(tx.vin[i]).scriptPubKey;
+                int witver = -1;
+                std::vector<unsigned char> witprog;
+                if (prevScript.IsWitnessProgram(witver, witprog) && witver == 2) {
+                    int64_t inputCost = 0;
+                    ScriptError p2mrErr = SCRIPT_ERR_OK;
+                    if (!ComputeSegWitP2MRInputCost(tx.vin[i].scriptWitness, witprog, inputCost, &p2mrErr)) {
+                        return state.Invalid(false, REJECT_INVALID, ScriptErrorString(p2mrErr));
+                    }
+                    if (!AddSegWitP2MRCost(segwitP2MRCost, inputCost, MAX_SEGWIT_P2MR_TX_COST)) {
+                        return state.Invalid(false, REJECT_INVALID, "bad-txns-segwit-p2mr-cost");
+                    }
+                }
+            }
+        }
 
         CAmount nValueOut = tx.GetValueOut();
         CAmount nFees = nValueIn-nValueOut;
@@ -772,7 +793,7 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
         }
 
         CTxMemPoolEntry entry(ptx, nFees, nAcceptTime, dPriority, chainActive.Height(),
-                              inChainInputValue, fSpendsCoinbase, nSigOpsCost, lp);
+                              inChainInputValue, fSpendsCoinbase, nSigOpsCost, lp, segwitP2MRCost);
         unsigned int nSize = entry.GetTxSize();
 
         // Check that the transaction doesn't have an excessive number of
@@ -1005,7 +1026,12 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
         // There is a similar check in CreateNewBlock() to prevent creating
         // invalid blocks, however allowing such transactions into the mempool
         // can be exploited as a DoS attack.
-        if (!CheckInputs(tx, state, view, true, MANDATORY_SCRIPT_VERIFY_FLAGS, true, txdata))
+        unsigned int mandatoryFlags = MANDATORY_SCRIPT_VERIFY_FLAGS;
+        if (witnessEnabled) {
+            mandatoryFlags |= SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_NULLDUMMY |
+                              SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY;
+        }
+        if (!CheckInputs(tx, state, view, true, mandatoryFlags, true, txdata))
         {
             return error("%s: BUG! PLEASE REPORT THIS! ConnectInputs failed against MANDATORY but not STANDARD flags %s, %s",
                 __func__, hash.ToString(), FormatStateMessage(state));
@@ -1478,6 +1504,17 @@ bool CheckInputs(const CTransaction& tx, CValidationState &state, const CCoinsVi
         // Of course, if an assumed valid block is invalid due to false scriptSigs
         // this optimization would allow an invalid chain to be accepted.
         if (fScriptChecks) {
+            if ((flags & SCRIPT_VERIFY_WITNESS) && !txdata.hasSpentOutputs) {
+                std::vector<CTxOut> spentOutputs;
+                spentOutputs.reserve(tx.vin.size());
+                for (unsigned int i = 0; i < tx.vin.size(); i++) {
+                    const COutPoint &prevout = tx.vin[i].prevout;
+                    const CCoins* coins = inputs.AccessCoins(prevout.hash);
+                    assert(coins);
+                    spentOutputs.push_back(coins->vout[prevout.n]);
+                }
+                txdata.SetSpentOutputs(tx, std::move(spentOutputs), Params().GetConsensus(0).hashGenesisBlock);
+            }
             for (unsigned int i = 0; i < tx.vin.size(); i++) {
                 const COutPoint &prevout = tx.vin[i].prevout;
                 const CCoins* coins = inputs.AccessCoins(prevout.hash);
@@ -1904,15 +1941,20 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
 
     // Start enforcing BIP68 (sequence locks) and BIP112 (CHECKSEQUENCEVERIFY) using versionbits logic.
     int nLockTimeFlags = 0;
-    if (VersionBitsState(pindex->pprev, consensus, Consensus::DEPLOYMENT_CSV, versionbitscache) == THRESHOLD_ACTIVE) {
+    if (VersionBitsState(pindex->pprev, consensus, Consensus::DEPLOYMENT_CSV, versionbitscache) == THRESHOLD_ACTIVE ||
+        IsSegWitP2MREnabled(pindex->pprev, consensus)) {
         flags |= SCRIPT_VERIFY_CHECKSEQUENCEVERIFY;
         nLockTimeFlags |= LOCKTIME_VERIFY_SEQUENCE;
     }
 
-    // Start enforcing WITNESS rules using versionbits logic.
+    // Start enforcing WITNESS rules using versionbits or SegWit P2MR activation.
     if (IsWitnessEnabled(pindex->pprev, consensus)) {
         flags |= SCRIPT_VERIFY_WITNESS;
         flags |= SCRIPT_VERIFY_NULLDUMMY;
+        flags |= SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY;
+        flags |= SCRIPT_VERIFY_CHECKSEQUENCEVERIFY;
+        nLockTimeFlags |= LOCKTIME_VERIFY_SEQUENCE;
+        nLockTimeFlags |= LOCKTIME_MEDIAN_TIME_PAST;
     }
 
     int64_t nTime2 = GetTimeMicros(); nTimeForks += nTime2 - nTime1;
@@ -1926,6 +1968,7 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
     CAmount nFees = 0;
     int nInputs = 0;
     int64_t nSigOpsCost = 0;
+    int64_t nBlockSegWitP2MRCost = 0;
     CDiskTxPos pos(pindex->GetBlockPos(), GetSizeOfCompactSize(block.vtx.size()));
     std::vector<std::pair<uint256, CDiskTxPos> > vPos;
     vPos.reserve(block.vtx.size());
@@ -1970,6 +2013,33 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
         txdata.emplace_back(tx);
         if (!tx.IsCoinBase())
         {
+            if (flags & SCRIPT_VERIFY_WITNESS) {
+                int64_t txP2MRCost = 0;
+                for (size_t j = 0; j < tx.vin.size(); ++j) {
+                    const CCoins* coins = view.AccessCoins(tx.vin[j].prevout.hash);
+                    assert(coins);
+                    const CScript& prevScript = coins->vout[tx.vin[j].prevout.n].scriptPubKey;
+                    int witver = -1;
+                    std::vector<unsigned char> witprog;
+                    if (prevScript.IsWitnessProgram(witver, witprog) && witver == 2) {
+                        int64_t inputCost = 0;
+                        ScriptError p2mrErr = SCRIPT_ERR_OK;
+                        if (!ComputeSegWitP2MRInputCost(tx.vin[j].scriptWitness, witprog, inputCost, &p2mrErr)) {
+                            return state.DoS(100, error("ConnectBlock(): SegWit P2MR input check failed (%s)", ScriptErrorString(p2mrErr)),
+                                             REJECT_INVALID, ScriptErrorString(p2mrErr));
+                        }
+                        if (!AddSegWitP2MRCost(txP2MRCost, inputCost, MAX_SEGWIT_P2MR_TX_COST)) {
+                            return state.DoS(100, error("ConnectBlock(): tx SegWit P2MR cost exceeded"),
+                                             REJECT_INVALID, "bad-txns-segwit-p2mr-cost");
+                        }
+                    }
+                }
+                if (!AddSegWitP2MRCost(nBlockSegWitP2MRCost, txP2MRCost, MAX_SEGWIT_P2MR_BLOCK_COST)) {
+                    return state.DoS(100, error("ConnectBlock(): block SegWit P2MR cost exceeded"),
+                                     REJECT_INVALID, "bad-blk-segwit-p2mr-cost");
+                }
+            }
+
             nFees += view.GetValueIn(tx)-tx.GetValueOut();
 
             std::vector<CScriptCheck> vChecks;
@@ -2998,12 +3068,54 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
     return true;
 }
 
+SegWitP2MRState GetSegWitP2MRState(const CBlockIndex* parent, const Consensus::Params& params)
+{
+    SegWitP2MRState state;
+    if (!parent || !params.HasSegWitP2MR()) return state;
+    const int next = parent->nHeight + 1;
+    if (params.SegWitP2MRStart == 0) {
+        state.height = params.SegWitP2MRHeight;
+        state.status = next >= state.height ? "active" : "defined";
+        return state;
+    }
+    state.status = "defined";
+    for (int first = params.SegWitP2MRStart; first < params.SegWitP2MRExpiry; first += Consensus::SEGWIT_P2MR_WINDOW) {
+        if (next < first) return state;
+        const int end = first + Consensus::SEGWIT_P2MR_WINDOW;
+        state.windowStart = first;
+        state.votes = 0;
+        for (const CBlockIndex* p = parent->GetAncestor(std::min(next, end) - 1);
+             p && p->nHeight >= first; p = p->pprev) {
+            if ((p->nVersion & Consensus::SEGWIT_P2MR_SIGNAL_BIT) != 0) ++state.votes;
+        }
+        if (next < end) {
+            state.status = "started";
+            return state;
+        }
+        if (state.votes >= Consensus::SEGWIT_P2MR_THRESHOLD) {
+            state.height = end + Consensus::SEGWIT_P2MR_DELAY;
+            state.status = next >= state.height ? "active" : "locked_in";
+            return state;
+        }
+    }
+    state.status = "failed";
+    return state;
+}
+
+bool IsSegWitP2MREnabled(const CBlockIndex* parent, const Consensus::Params& params)
+{
+    const SegWitP2MRState state = GetSegWitP2MRState(parent, params);
+    return parent && state.height != std::numeric_limits<int>::max() && parent->nHeight + 1 >= state.height;
+}
+
+bool SegWitP2MRVotingActive(const CBlockIndex* parent, const Consensus::Params& params)
+{
+    return GetSegWitP2MRState(parent, params).status == "started";
+}
+
 bool IsWitnessEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& params)
 {
-    // Dogecoin: Disable SegWit
-    return false;
-    // LOCK(cs_main);
-    // return (VersionBitsState(pindexPrev, params, Consensus::DEPLOYMENT_SEGWIT, versionbitscache) == THRESHOLD_ACTIVE);
+    return IsSegWitP2MREnabled(pindexPrev, params);
 }
 
 // Compute at which vout of the block's coinbase transaction the witness
@@ -3038,7 +3150,7 @@ std::vector<unsigned char> GenerateCoinbaseCommitment(CBlock& block, const CBloc
     std::vector<unsigned char> commitment;
     int commitpos = GetWitnessCommitmentIndex(block);
     std::vector<unsigned char> ret(32, 0x00);
-    if (consensusParams.vDeployments[Consensus::DEPLOYMENT_SEGWIT].nTimeout != 0) {
+    if (IsWitnessEnabled(pindexPrev, consensusParams) || consensusParams.vDeployments[Consensus::DEPLOYMENT_SEGWIT].nTimeout != 0) {
         if (commitpos == -1) {
             uint256 witnessroot = BlockWitnessMerkleRoot(block, NULL);
             CHash256().Write(witnessroot.begin(), 32).Write(&ret[0], 32).Finalize(witnessroot.begin());
@@ -3126,7 +3238,8 @@ bool ContextualCheckBlock(const CBlock& block, CValidationState& state, const CB
     // Start enforcing BIP113 (Median Time Past) using versionbits logic.
     // Dogecoin: We probably want to disable this
     int nLockTimeFlags = 0;
-    if (VersionBitsState(pindexPrev, consensusParams, Consensus::DEPLOYMENT_CSV, versionbitscache) == THRESHOLD_ACTIVE) {
+    if (VersionBitsState(pindexPrev, consensusParams, Consensus::DEPLOYMENT_CSV, versionbitscache) == THRESHOLD_ACTIVE ||
+        IsSegWitP2MREnabled(pindexPrev, consensusParams)) {
         nLockTimeFlags |= LOCKTIME_MEDIAN_TIME_PAST;
     }
 
@@ -3160,7 +3273,7 @@ bool ContextualCheckBlock(const CBlock& block, CValidationState& state, const CB
     //   {0xaa, 0x21, 0xa9, 0xed}, and the following 32 bytes are SHA256^2(witness root, witness nonce). In case there are
     //   multiple, the last one is used.
     bool fHaveWitness = false;
-    if (VersionBitsState(pindexPrev, consensusParams, Consensus::DEPLOYMENT_SEGWIT, versionbitscache) == THRESHOLD_ACTIVE) {
+    if (IsWitnessEnabled(pindexPrev, consensusParams)) {
         int commitpos = GetWitnessCommitmentIndex(block);
         if (commitpos != -1) {
             bool malleated = false;
@@ -3858,12 +3971,7 @@ bool RewindBlockIndex(const CChainParams& params)
 {
     LOCK(cs_main);
 
-    // Dogecoin: SegWit is permanently disabled (see IsWitnessEnabled above),
-    // so every branch below - which exists only to re-validate blocks whose
-    // witness deployment status changed - is unreachable, and the closing
-    // mapBlockIndex scan just rebuilds setBlockIndexCandidates redundantly
-    // (LoadBlockIndexDB already built it). Skip the whole O(chain height)
-    // pass on every startup because it can never do anything.
+    // Skip re-validation when witness rules are not enabled at tip.
     if (!IsWitnessEnabled(chainActive.Tip(), params.GetConsensus(chainActive.Height()))) {
         return true;
     }

@@ -520,6 +520,17 @@ bool TestBlockValidity(CValidationState& state, const CChainParams& chainparams,
 /** Check whether witness commitments are required for block. */
 bool IsWitnessEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& params);
 
+struct SegWitP2MRState {
+    std::string status = "defined";
+    int height = std::numeric_limits<int>::max();
+    int windowStart = 0;
+    int votes = 0;
+};
+
+SegWitP2MRState GetSegWitP2MRState(const CBlockIndex* parent, const Consensus::Params& params);
+bool IsSegWitP2MREnabled(const CBlockIndex* parent, const Consensus::Params& params);
+bool SegWitP2MRVotingActive(const CBlockIndex* parent, const Consensus::Params& params);
+
 /** When there are blocks in the active chain with missing data, rewind the chainstate and remove them from the block index */
 bool RewindBlockIndex(const CChainParams& params);
 
