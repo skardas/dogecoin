@@ -1142,7 +1142,8 @@ bool AppInitParameterInteraction()
             IsArgSet("-p2mrheight") || IsArgSet("-legacyp2mrheight"))
             return InitError("-legacyp2mrdeployment requires exclusive regtest mode.");
         std::vector<std::string> fields;
-        boost::split(fields, GetArg("-legacyp2mrdeployment", ""), boost::is_any_of(":"));
+        const std::string deployment = GetArg("-legacyp2mrdeployment", "");
+        boost::split(fields, deployment, boost::is_any_of(":"));
         int32_t start, expiry;
         const int never = std::numeric_limits<int>::max();
         if (fields.size() != 2 || !ParseInt32(fields[0], &start) || !ParseInt32(fields[1], &expiry) ||
