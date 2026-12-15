@@ -26,6 +26,7 @@
 #include "utilstrencodings.h"
 #include "hash.h"
 
+#include <limits>
 #include <stdint.h>
 
 #include <univalue.h>
@@ -1266,6 +1267,23 @@ UniValue getblockchaininfo(const JSONRPCRequest& request)
     BIP9SoftForkDescPushBack(bip9_softforks, "segwit", consensusParams, Consensus::DEPLOYMENT_SEGWIT);
     obj.pushKV("softforks",             softforks);
     obj.pushKV("bip9_softforks", bip9_softforks);
+    if (consensusParams.HasSegWitP2MR()) {
+        const SegWitP2MRState st = GetSegWitP2MRState(tip, consensusParams);
+        UniValue sw(UniValue::VOBJ);
+        sw.pushKV("status", st.status);
+        sw.pushKV("signalbit", 9);
+        sw.pushKV("window", Consensus::SEGWIT_P2MR_WINDOW);
+        sw.pushKV("threshold", Consensus::SEGWIT_P2MR_THRESHOLD);
+        sw.pushKV("delay", Consensus::SEGWIT_P2MR_DELAY);
+        if (st.windowStart > 0) {
+            sw.pushKV("windowstart", st.windowStart);
+            sw.pushKV("votes", st.votes);
+        }
+        if (st.height != std::numeric_limits<int>::max()) {
+            sw.pushKV("activationheight", st.height);
+        }
+        obj.pushKV("segwitp2mr", sw);
+    }
     obj.pushKV("warnings", GetWarnings("statusbar"));
     return obj;
 }

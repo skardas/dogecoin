@@ -6,7 +6,9 @@
 #include "pubkey.h"
 
 #include <secp256k1.h>
+#include <secp256k1_extrakeys.h>
 #include <secp256k1_recovery.h>
+#include <secp256k1_schnorrsig.h>
 
 namespace
 {
@@ -292,6 +294,17 @@ bool CExtPubKey::Derive(CExtPubKey &out, unsigned int _nChild) const {
         return false;
     }
     return (!secp256k1_ecdsa_signature_normalize(secp256k1_context_verify, NULL, &sig));
+}
+
+/* static */ bool CPubKey::VerifySchnorr(const std::vector<unsigned char>& vchPubKey32, const uint256& msg, const std::vector<unsigned char>& vchSig64) {
+    if (vchPubKey32.size() != 32 || vchSig64.size() != 64 || !secp256k1_context_verify) {
+        return false;
+    }
+    secp256k1_xonly_pubkey xonly;
+    if (!secp256k1_xonly_pubkey_parse(secp256k1_context_verify, &xonly, vchPubKey32.data())) {
+        return false;
+    }
+    return secp256k1_schnorrsig_verify(secp256k1_context_verify, vchSig64.data(), msg.begin(), 32, &xonly) == 1;
 }
 
 /* static */ int ECCVerifyHandle::refcount = 0;

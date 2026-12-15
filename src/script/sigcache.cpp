@@ -4,7 +4,9 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "sigcache.h"
+#include "script/segwit_p2mr.h"
 
+#include "hash.h"
 #include "memusage.h"
 #include "pubkey.h"
 #include "random.h"
@@ -63,6 +65,15 @@ public:
         CSHA256().Write(nonce.begin(), 32).Write(hash.begin(), 32).Write(&pubkey[0], pubkey.size()).Write(&vchSig[0], vchSig.size()).Finalize(entry.begin());
     }
 
+    uint256 SegWitPQEntry(unsigned char suite, const std::vector<unsigned char>& pubkey,
+                          const std::vector<unsigned char>& sig, const uint256& msg) const
+    {
+        CHashWriter hash(SER_GETHASH, 0);
+        hash << nonce << msg << (unsigned char)0xfe << std::string("DogePQ/SegWitCache/v1")
+             << suite << pubkey << sig;
+        return hash.GetHash();
+    }
+
     bool
     Get(const uint256& entry, const bool erase)
     {
@@ -108,6 +119,19 @@ bool CachingTransactionSignatureChecker::VerifySignature(const std::vector<unsig
     if (signatureCache.Get(entry, !store))
         return true;
     if (!TransactionSignatureChecker::VerifySignature(vchSig, pubkey, sighash))
+        return false;
+    if (store)
+        signatureCache.Set(entry);
+    return true;
+}
+
+bool CachingTransactionSignatureChecker::CheckSegWitP2MRSignature(unsigned char suite, const std::vector<unsigned char>& pubkey,
+                                                                  const std::vector<unsigned char>& sig, const uint256& msg) const
+{
+    uint256 entry = signatureCache.SegWitPQEntry(suite, pubkey, sig, msg);
+    if (signatureCache.Get(entry, !store))
+        return true;
+    if (!TransactionSignatureChecker::CheckSegWitP2MRSignature(suite, pubkey, sig, msg))
         return false;
     if (store)
         signatureCache.Set(entry);

@@ -9,10 +9,12 @@
 #include "policy/policy.h"
 
 #include "validation.h"
+#include "script/segwit_p2mr.h"
 #include "tinyformat.h"
 #include "util.h"
 #include "utilstrencodings.h"
 
+#include <algorithm>
 #include <boost/foreach.hpp>
 
     /**
@@ -51,7 +53,9 @@ bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, const bool w
                (!fAcceptDatacarrier || scriptPubKey.size() > nMaxDatacarrierBytes))
           return false;
 
-    else if (!witnessEnabled && (whichType == TX_WITNESS_V0_KEYHASH || whichType == TX_WITNESS_V0_SCRIPTHASH))
+    else if (whichType == TX_WITNESS_V0_KEYHASH || whichType == TX_WITNESS_V0_SCRIPTHASH)
+        return false;
+    else if (!witnessEnabled && whichType == TX_WITNESS_V2_P2MR)
         return false;
 
     return whichType != TX_NONSTANDARD;
@@ -98,6 +102,13 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnes
     BOOST_FOREACH(const CTxOut& txout, tx.vout) {
         if (!::IsStandard(txout.scriptPubKey, whichType, witnessEnabled)) {
             reason = "scriptpubkey";
+            return false;
+        }
+
+        if (whichType == TX_WITNESS_V2_P2MR &&
+            std::all_of(txout.scriptPubKey.begin() + 2, txout.scriptPubKey.begin() + 34,
+                        [](unsigned char b) { return b == 0; })) {
+            reason = "segwit-p2mr-zero-root";
             return false;
         }
 
@@ -172,36 +183,17 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
         // get the scriptPubKey corresponding to this input:
         CScript prevScript = prev.scriptPubKey;
 
-        if (prevScript.IsPayToScriptHash()) {
-            std::vector <std::vector<unsigned char> > stack;
-            // If the scriptPubKey is P2SH, we try to extract the redeemScript casually by converting the scriptSig
-            // into a stack. We do not check IsPushOnly nor compare the hash as these will be done later anyway.
-            // If the check fails at this stage, we know that this txid must be a bad one.
-            if (!EvalScript(stack, tx.vin[i].scriptSig, SCRIPT_VERIFY_NONE, BaseSignatureChecker(), SIGVERSION_BASE))
-                return false;
-            if (stack.empty())
-                return false;
-            prevScript = CScript(stack.back().begin(), stack.back().end());
-        }
-
+        // Non-witness program must not be associated with any witness (no P2SH-nested SegWit).
         int witnessversion = 0;
         std::vector<unsigned char> witnessprogram;
-
-        // Non-witness program must not be associated with any witness
         if (!prevScript.IsWitnessProgram(witnessversion, witnessprogram))
             return false;
 
-        // Check P2WSH standard limits
-        if (witnessversion == 0 && witnessprogram.size() == 32) {
-            if (tx.vin[i].scriptWitness.stack.back().size() > MAX_STANDARD_P2WSH_SCRIPT_SIZE)
+        if (witnessversion == 2 && witnessprogram.size() == 32) {
+            if (!IsSegWitP2MRWitnessStandard(tx.vin[i].scriptWitness, witnessprogram))
                 return false;
-            size_t sizeWitnessStack = tx.vin[i].scriptWitness.stack.size() - 1;
-            if (sizeWitnessStack > MAX_STANDARD_P2WSH_STACK_ITEMS)
-                return false;
-            for (unsigned int j = 0; j < sizeWitnessStack; j++) {
-                if (tx.vin[i].scriptWitness.stack[j].size() > MAX_STANDARD_P2WSH_STACK_ITEM_SIZE)
-                    return false;
-            }
+        } else {
+            return false;
         }
     }
     return true;

@@ -8,10 +8,18 @@
 #define BITCOIN_CONSENSUS_PARAMS_H
 
 #include "uint256.h"
+#include <limits>
 #include <map>
 #include <string>
 
 namespace Consensus {
+
+// Regtest SegWit Witness P2MR activation with AuxPoW-safe nVersion bit 9 signaling.
+static constexpr int SEGWIT_P2MR_WINDOW = 20;
+static constexpr int SEGWIT_P2MR_THRESHOLD = 15;
+static constexpr int SEGWIT_P2MR_DELAY = 10;
+static constexpr int SEGWIT_P2MR_MAX_WINDOWS = 100;
+static constexpr int32_t SEGWIT_P2MR_SIGNAL_BIT = (1 << 9);
 
 enum DeploymentPos
 {
@@ -47,6 +55,13 @@ struct Params {
     /** Block height and hash at which BIP34 becomes active */
     int BIP34Height;
     uint256 BIP34Hash;
+    // Regtest-only SegWit Witness P2MR activation parameters.
+    int SegWitP2MRHeight = std::numeric_limits<int>::max();
+    int SegWitP2MRStart = 0;
+    int SegWitP2MRExpiry = 0;
+    bool HasSegWitP2MR() const {
+        return SegWitP2MRStart != 0 || SegWitP2MRHeight != std::numeric_limits<int>::max();
+    }
     /** Block height at which BIP65 becomes active */
     int BIP65Height;
     /** Block height at which BIP66 becomes active */

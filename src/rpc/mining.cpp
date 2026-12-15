@@ -7,6 +7,7 @@
 #include "rpc/mining.h"
 
 #include "base58.h"
+#include "bech32.h"
 #include "amount.h"
 #include "chain.h"
 #include "chainparams.h"
@@ -100,8 +101,6 @@ UniValue getnetworkhashps(const JSONRPCRequest& request)
 
 UniValue generateBlocks(std::shared_ptr<CReserveScript> coinbaseScript, int nGenerate, uint64_t nMaxTries, bool keepScript, int nMineAuxPow)
 {
-    // Dogecoin: Never mine witness tx
-    const bool fMineWitnessTx = false;
     static const int nInnerLoopCount = 0x10000;
     int nHeightStart = 0;
     int nHeightEnd = 0;
@@ -117,6 +116,11 @@ UniValue generateBlocks(std::shared_ptr<CReserveScript> coinbaseScript, int nGen
     UniValue blockHashes(UniValue::VARR);
     while (nHeight < nHeightEnd)
     {
+        bool fMineWitnessTx = false;
+        {
+            LOCK(cs_main);
+            fMineWitnessTx = IsWitnessEnabled(chainActive.Tip(), Params().GetConsensus(chainActive.Height() + 1));
+        }
         std::unique_ptr<CBlockTemplate> pblocktemplate(BlockAssembler(Params()).CreateNewBlock(coinbaseScript->reserveScript, fMineWitnessTx));
         if (!pblocktemplate.get())
             throw JSONRPCError(RPC_INTERNAL_ERROR, "Couldn't create new block");
@@ -354,8 +358,6 @@ std::string gbt_vb_name(const Consensus::DeploymentPos pos) {
 
 UniValue getblocktemplate(const JSONRPCRequest& request)
 {
-    // Dogecoin: Never mine witness tx
-    const bool fMineWitnessTx = false;
     if (request.fHelp || request.params.size() > 1)
         throw runtime_error(
             "getblocktemplate ( TemplateRequest )\n"
@@ -562,7 +564,8 @@ UniValue getblocktemplate(const JSONRPCRequest& request)
     // If the caller is indicating segwit support, then allow CreateNewBlock()
     // to select witness transactions, after segwit activates (otherwise
     // don't).
-    bool fSupportsSegwit = setClientRules.find(segwit_info.name) != setClientRules.end();
+    bool fSupportsSegwit = setClientRules.find(segwit_info.name) != setClientRules.end() ||
+                           setClientRules.find("segwit_p2mr") != setClientRules.end();
 
     // Update block
     static CBlockIndex* pindexPrev;
@@ -584,6 +587,8 @@ UniValue getblocktemplate(const JSONRPCRequest& request)
         nStart = GetTime();
         fLastTemplateSupportsSegwit = fSupportsSegwit;
 
+        const bool fMineWitnessTx = IsWitnessEnabled(pindexPrevNew, Params().GetConsensus(pindexPrevNew->nHeight + 1)) && fSupportsSegwit;
+
         // Create new block
         CScript scriptDummy = CScript() << OP_TRUE;
         pblocktemplate = BlockAssembler(Params()).CreateNewBlock(scriptDummy, fMineWitnessTx);
@@ -601,7 +606,7 @@ UniValue getblocktemplate(const JSONRPCRequest& request)
     pblock->nNonce = 0;
 
     // NOTE: If at some point we support pre-segwit miners post-segwit-activation, this needs to take segwit support into consideration
-    const bool fPreSegWit = (THRESHOLD_ACTIVE != VersionBitsState(pindexPrev, consensusParams, Consensus::DEPLOYMENT_SEGWIT, versionbitscache));
+    const bool fPreSegWit = !IsWitnessEnabled(pindexPrev, consensusParams);
 
     UniValue aCaps(UniValue::VARR); aCaps.push_back("proposal");
 
@@ -699,6 +704,9 @@ UniValue getblocktemplate(const JSONRPCRequest& request)
                 break;
             }
         }
+    }
+    if (!fPreSegWit) {
+        aRules.push_back("segwit_p2mr");
     }
     result.pushKV("version", pblock->nVersion);
     result.pushKV("rules", aRules);
@@ -957,6 +965,64 @@ UniValue estimatesmartpriority(const JSONRPCRequest& request)
     return result;
 }
 
+UniValue segwitp2mraddress(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() != 1)
+        throw runtime_error(
+            "segwitp2mraddress \"root_or_address\"\n"
+            "\nEncode a 32-byte Merkle root (hex) as a Witness v2 Bech32m address, or decode an existing address.\n"
+            "\nArguments:\n"
+            "1. \"root_or_address\"   (string, required) 64-char hex root (wire order) or Bech32m address\n"
+            "\nResult:\n"
+            "{\n"
+            "  \"valid\": true|false,\n"
+            "  \"address\": \"...\",\n"
+            "  \"hrp\": \"...\",\n"
+            "  \"witness_version\": 2,\n"
+            "  \"root\": \"...\",\n"
+            "  \"scriptPubKey\": \"...\"\n"
+            "}\n"
+            + HelpExampleCli("segwitp2mraddress", "\"0000...\"")
+        );
+
+    RPCTypeCheck(request.params, boost::assign::list_of(UniValue::VSTR));
+    const std::string arg = request.params[0].get_str();
+    const std::string net = Params().NetworkIDString();
+    const std::string hrp = (net == CBaseChainParams::MAIN) ? "doge"
+                          : (net == CBaseChainParams::TESTNET) ? "tdoge"
+                                                               : "rdoge";
+
+    UniValue result(UniValue::VOBJ);
+    if (arg.size() == 64 && IsHex(arg)) {
+        std::vector<unsigned char> raw = ParseHex(arg);
+        uint256 root;
+        std::copy(raw.begin(), raw.end(), root.begin());
+        const std::string addr = bech32::EncodeSegWitP2MRAddress(hrp, root);
+        CScript spk = CScript() << OP_2 << raw;
+        result.pushKV("valid", !addr.empty());
+        result.pushKV("address", addr);
+        result.pushKV("hrp", hrp);
+        result.pushKV("witness_version", 2);
+        result.pushKV("root", arg);
+        result.pushKV("scriptPubKey", HexStr(spk.begin(), spk.end()));
+        return result;
+    }
+
+    uint256 root;
+    const bool ok = bech32::DecodeSegWitP2MRAddress(arg, hrp, root);
+    result.pushKV("valid", ok);
+    if (ok) {
+        std::vector<unsigned char> raw(root.begin(), root.end());
+        CScript spk = CScript() << OP_2 << raw;
+        result.pushKV("address", arg);
+        result.pushKV("hrp", hrp);
+        result.pushKV("witness_version", 2);
+        result.pushKV("root", HexStr(raw.begin(), raw.end()));
+        result.pushKV("scriptPubKey", HexStr(spk.begin(), spk.end()));
+    }
+    return result;
+}
+
 /* ************************************************************************** */
 
 static const CRPCCommand commands[] =
@@ -967,6 +1033,7 @@ static const CRPCCommand commands[] =
     { "mining",             "prioritisetransaction",  &prioritisetransaction,  true,  {"txid","priority_delta","fee_delta"} },
     { "mining",             "getblocktemplate",       &getblocktemplate,       true,  {"template_request"} },
     { "mining",             "submitblock",            &submitblock,            true,  {"hexdata","parameters"} },
+    { "util",               "segwitp2mraddress",      &segwitp2mraddress,      true,  {"root_or_address"} },
 
     { "generating",         "generate",               &generate,               true,  {"nblocks","maxtries","auxpow"} },
     { "generating",         "generatetoaddress",      &generatetoaddress,      true,  {"nblocks","address","maxtries","auxpow"} },

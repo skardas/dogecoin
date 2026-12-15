@@ -18,6 +18,19 @@ static const unsigned int MAX_BLOCK_BASE_SIZE = 1000000;
 /** The maximum allowed number of signature check operations in a block (network rule) */
 static const int64_t MAX_BLOCK_SIGOPS_COST = 80000;
 
+/** SegWit Witness P2MR v1 budget and item limits */
+static const unsigned int MAX_SEGWIT_P2MR_WITNESS_ITEM = 8192;
+static const int64_t MAX_SEGWIT_P2MR_INPUT_COST = 16000;
+static const int64_t MAX_SEGWIT_P2MR_TX_COST = 40000;
+static const int64_t MAX_SEGWIT_P2MR_BLOCK_COST = 400000;
+
+inline bool AddSegWitP2MRCost(int64_t& total, int64_t cost, int64_t limit)
+{
+    if (cost < 0 || total < 0 || total > limit || cost > limit - total) return false;
+    total += cost;
+    return true;
+}
+
 /** Flags for nSequence and nLockTime locks */
 enum {
     /* Interpret sequence numbers as relative lock-time constraints. */

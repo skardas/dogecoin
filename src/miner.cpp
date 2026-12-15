@@ -119,6 +119,7 @@ void BlockAssembler::resetBlock()
     nBlockSize = 1000;
     nBlockWeight = 4000;
     nBlockSigOpsCost = 400;
+    nBlockSegWitP2MRCost = 0;
     fIncludeWitness = false;
 
     // These counters do not include coinbase tx
@@ -160,6 +161,9 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
     // -blockversion=N to test forking scenarios
     if (chainparams.MineBlocksOnDemand())
         pblock->SetBaseVersion(GetArg("-blockversion", pblock->GetBaseVersion()), nChainId);
+    if (SegWitP2MRVotingActive(pindexPrev, consensus) && GetBoolArg("-signalsegwitp2mr", false)) {
+        pblock->nVersion |= Consensus::SEGWIT_P2MR_SIGNAL_BIT;
+    }
 
     pblock->nTime = GetAdjustedTime();
     const int64_t nMedianTimePast = pindexPrev->GetMedianTimePast();
@@ -263,10 +267,13 @@ bool BlockAssembler::TestPackage(uint64_t packageSize, int64_t packageSigOpsCost
 bool BlockAssembler::TestPackageTransactions(const CTxMemPool::setEntries& package)
 {
     uint64_t nPotentialBlockSize = nBlockSize; // only used with fNeedSizeAccounting
+    int64_t nPotentialP2MRCost = nBlockSegWitP2MRCost;
     BOOST_FOREACH (const CTxMemPool::txiter it, package) {
         if (!IsFinalTx(it->GetTx(), nHeight, nLockTimeCutoff))
             return false;
         if (!fIncludeWitness && it->GetTx().HasWitness())
+            return false;
+        if (!AddSegWitP2MRCost(nPotentialP2MRCost, it->GetSegWitP2MRCost(), MAX_SEGWIT_P2MR_BLOCK_COST))
             return false;
         if (fNeedSizeAccounting) {
             uint64_t nTxSize = ::GetSerializeSize(it->GetTx(), SER_NETWORK, PROTOCOL_VERSION);
@@ -322,6 +329,10 @@ bool BlockAssembler::TestForBlock(CTxMemPool::txiter iter)
         return false;
     }
 
+    if (nBlockSegWitP2MRCost + iter->GetSegWitP2MRCost() > MAX_SEGWIT_P2MR_BLOCK_COST) {
+        return false;
+    }
+
     // Must check that lock times are still valid
     // This can be removed once MTP is always enforced
     // as long as reorgs keep the mempool consistent.
@@ -342,6 +353,7 @@ void BlockAssembler::AddToBlock(CTxMemPool::txiter iter)
     nBlockWeight += iter->GetTxWeight();
     ++nBlockTx;
     nBlockSigOpsCost += iter->GetSigOpCost();
+    nBlockSegWitP2MRCost += iter->GetSegWitP2MRCost();
     nFees += iter->GetFee();
     inBlock.insert(iter);
 
