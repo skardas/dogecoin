@@ -57,7 +57,7 @@ bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, const bool w
     return whichType != TX_NONSTANDARD;
 }
 
-bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnessEnabled)
+bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnessEnabled, bool legacyP2MR)
 {
     if (tx.nVersion > CTransaction::MAX_STANDARD_VERSION || tx.nVersion < 1) {
         reason = "version";
@@ -83,7 +83,8 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnes
         // future-proofing. That's also enough to spend a 20-of-20
         // CHECKMULTISIG scriptPubKey, though such a scriptPubKey is not
         // considered standard.
-        if (txin.scriptSig.size() > 1650) {
+        // AreInputsStandard limits the exception to the actual prevout.
+        if (txin.scriptSig.size() > (legacyP2MR ? MAX_SCRIPT_SIZE : 1650)) {
             reason = "scriptsig-size";
             return false;
         }
@@ -101,6 +102,16 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnes
             return false;
         }
 
+        if (whichType == TX_LEGACY_P2MR && !legacyP2MR) {
+            reason = "legacy-p2mr-inactive";
+            return false;
+        }
+        if (whichType == TX_LEGACY_P2MR &&
+            std::all_of(txout.scriptPubKey.begin() + 1, txout.scriptPubKey.begin() + 33,
+                        [](unsigned char b) { return b == 0; })) {
+            reason = "legacy-p2mr-zero-root";
+            return false;
+        }
         if (whichType == TX_NULL_DATA)
             nDataOut++;
         else if ((whichType == TX_MULTISIG) && (!fIsBareMultisigStd)) {
@@ -121,7 +132,7 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnes
     return true;
 }
 
-bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
+bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs, int legacyHeight)
 {
     if (tx.IsCoinBase())
         return true; // Coinbases don't use vin normally
@@ -134,6 +145,12 @@ bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
         txnouttype whichType;
         // get the scriptPubKey corresponding to this input:
         const CScript& prevScript = prev.scriptPubKey;
+        if (tx.vin[i].scriptSig.size() > 1650) {
+            // A byte-identical output created before activation is still an ordinary coin.
+            const CCoins* coins = mapInputs.AccessCoins(tx.vin[i].prevout.hash);
+            if (!prevScript.IsLegacyP2MR() || !coins || legacyHeight == std::numeric_limits<int>::max() ||
+                int(coins->nHeight) < legacyHeight) return false;
+        }
         if (!Solver(prevScript, whichType, vSolutions))
             return false;
 

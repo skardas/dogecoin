@@ -80,6 +80,7 @@ static bool SignStep(const BaseSignatureCreator& creator, const CScript& scriptP
     CKeyID keyID;
     switch (whichTypeRet)
     {
+    case TX_LEGACY_P2MR:
     case TX_NONSTANDARD:
     case TX_NULL_DATA:
         return false;
@@ -311,6 +312,7 @@ static Stacks CombineSignatures(const CScript& scriptPubKey, const BaseSignature
 {
     switch (txType)
     {
+    case TX_LEGACY_P2MR:
     case TX_NONSTANDARD:
     case TX_NULL_DATA:
         // Don't know anything about this, assume bigger one is correct:

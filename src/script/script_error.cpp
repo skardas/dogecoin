@@ -87,6 +87,16 @@ const char* ScriptErrorString(const ScriptError serror)
             return "Witness provided for non-witness script";
         case SCRIPT_ERR_WITNESS_PUBKEYTYPE:
             return "Using non-compressed keys in segwit";
+        case SCRIPT_ERR_P2MR_WITNESS:
+            return "P2MR witness malformed (arity, leaf body or control block)";
+        case SCRIPT_ERR_P2MR_SUITE:
+            return "P2MR suite unknown/disabled or key/signature length wrong";
+        case SCRIPT_ERR_P2MR_COMMITMENT:
+            return "P2MR key does not match leaf key commitment";
+        case SCRIPT_ERR_P2MR_ROOT:
+            return "P2MR Merkle path does not reconstruct the output root";
+        case SCRIPT_ERR_P2MR_SIG:
+            return "P2MR signature verification failed";
         case SCRIPT_ERR_UNKNOWN_ERROR:
         case SCRIPT_ERR_ERROR_COUNT:
         default: break;

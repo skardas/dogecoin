@@ -8,10 +8,17 @@
 #define BITCOIN_CONSENSUS_PARAMS_H
 
 #include "uint256.h"
+#include <limits>
 #include <map>
 #include <string>
 
 namespace Consensus {
+
+// Private, height-based regtest experiment with coinbase signaling.
+static constexpr int LEGACY_PQ_WINDOW = 20;
+static constexpr int LEGACY_PQ_THRESHOLD = 15;
+static constexpr int LEGACY_PQ_DELAY = 10;
+static constexpr int LEGACY_PQ_MAX_WINDOWS = 100;
 
 enum DeploymentPos
 {
@@ -47,6 +54,13 @@ struct Params {
     /** Block height and hash at which BIP34 becomes active */
     int BIP34Height;
     uint256 BIP34Hash;
+    // Regtest only. No witness deployment.
+    int LegacyP2MRHeight = std::numeric_limits<int>::max();
+    int LegacyP2MRStart = 0;
+    int LegacyP2MRExpiry = 0;
+    bool HasLegacyP2MR() const {
+        return LegacyP2MRStart || LegacyP2MRHeight != std::numeric_limits<int>::max();
+    }
     /** Block height at which BIP65 becomes active */
     int BIP65Height;
     /** Block height at which BIP66 becomes active */

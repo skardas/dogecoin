@@ -3274,11 +3274,14 @@ static const CRPCCommand commands[] =
     { "wallet",             "removeprunedfunds",        &removeprunedfunds,        true,   {"txid"} },
 };
 
+void RegisterLegacyWalletRPCCommands(CRPCTable& table);
+
 void RegisterWalletRPCCommands(CRPCTable &t)
 {
     if (GetBoolArg("-disablewallet", false))
         return;
 
+    RegisterLegacyWalletRPCCommands(t);
     for (unsigned int vcidx = 0; vcidx < ARRAYLEN(commands); vcidx++)
         t.appendCommand(commands[vcidx].name, &commands[vcidx]);
 }

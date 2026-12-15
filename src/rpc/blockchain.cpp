@@ -158,6 +158,12 @@ UniValue blockToJSON(const CBlock& block, const CBlockIndex* blockindex, bool tx
     result.pushKV("size", (int)::GetSerializeSize(block, SER_NETWORK, PROTOCOL_VERSION));
     result.pushKV("weight", (int)::GetBlockWeight(block));
     result.pushKV("height", blockindex->nHeight);
+    const auto& params = Params().GetConsensus(blockindex->nHeight);
+    if (blockindex->pprev && params.HasLegacyP2MR()) {
+        const auto state = GetLegacyP2MRState(blockindex->pprev, params);
+        result.pushKV("legacyp2mrstate", state.status);
+        if (state.status == "active") result.pushKV("legacyp2mrheight", state.height);
+    }
     result.pushKV("version", block.nVersion);
     result.pushKV("versionHex", strprintf("%08x", block.nVersion));
     result.pushKV("merkleroot", block.hashMerkleRoot.GetHex());
@@ -1019,6 +1025,8 @@ UniValue gettxout(const JSONRPCRequest& request)
             "{\n"
             "  \"bestblock\" : \"hash\",    (string) the block hash\n"
             "  \"confirmations\" : n,       (numeric) The number of confirmations\n"
+            "  \"creationheight\" : n,     (numeric) confirmed P2MR outputs only\n"
+            "  \"p2mrenforced\" : bool,    (boolean) P2MR rules cover this confirmed output, not a guarantee about every leaf\n"
             "  \"value\" : x.xxx,           (numeric) The transaction value in " + CURRENCY_UNIT + "\n"
             "  \"scriptPubKey\" : {         (json object)\n"
             "     \"asm\" : \"code\",       (string) \n"
@@ -1077,7 +1085,16 @@ UniValue gettxout(const JSONRPCRequest& request)
         ret.pushKV("confirmations", pindex->nHeight - coins.nHeight + 1);
     ret.pushKV("value", ValueFromAmount(coins.vout[n].nValue));
     UniValue o(UniValue::VOBJ);
-    ScriptPubKeyToJSON(coins.vout[n].scriptPubKey, o, true);
+    const CScript& script = coins.vout[n].scriptPubKey;
+    ScriptPubKeyToJSON(script, o, true);
+    if (script.IsLegacyP2MR() && Params().GetConsensus(pindex->nHeight + 1).HasLegacyP2MR()) {
+        const auto& params = Params().GetConsensus(pindex->nHeight + 1);
+        const bool confirmed = (unsigned int)coins.nHeight != MEMPOOL_HEIGHT;
+        if (confirmed) ret.pushKV("creationheight", (int)coins.nHeight);
+        const int activation = GetLegacyP2MRState(pindex, params).height;
+        ret.pushKV("p2mrenforced", confirmed && activation != std::numeric_limits<int>::max() &&
+                   (int)coins.nHeight >= activation);
+    }
     ret.pushKV("scriptPubKey", o);
     ret.pushKV("version", coins.nVersion);
     ret.pushKV("coinbase", coins.fCoinBase);
@@ -1209,6 +1226,7 @@ UniValue getblockchaininfo(const JSONRPCRequest& request)
             "        },\n"
             "     }, ...\n"
             "  ],\n"
+            "  \"nextblockrules\": {...},  (object) next-block segwit, p2mr and optional legacy_p2mr flags on configured regtest\n"
             "  \"bip9_softforks\": {          (object) status of BIP9 softforks in progress\n"
             "     \"xxxx\" : {                (string) name of the softfork\n"
             "        \"status\": \"xxxx\",    (string) one of \"defined\", \"started\", \"locked_in\", \"active\", \"failed\"\n"
@@ -1263,7 +1281,34 @@ UniValue getblockchaininfo(const JSONRPCRequest& request)
     softforks.push_back(SoftForkDesc("bip66", 3, tip, consensusParams));
     softforks.push_back(SoftForkDesc("bip65", 4, tip, consensusParams));
     BIP9SoftForkDescPushBack(bip9_softforks, "csv", consensusParams, Consensus::DEPLOYMENT_CSV);
-    BIP9SoftForkDescPushBack(bip9_softforks, "segwit", consensusParams, Consensus::DEPLOYMENT_SEGWIT);
+    const Consensus::Params& next = Params().GetConsensus(tip->nHeight + 1);
+    if (next.LegacyP2MRStart) {
+        const auto state = GetLegacyP2MRState(tip, next);
+        UniValue info(UniValue::VOBJ);
+        info.pushKV("status", state.status);
+        info.pushKV("candidateheight", tip->nHeight + 1);
+        info.pushKV("start", next.LegacyP2MRStart);
+        info.pushKV("expiry", next.LegacyP2MRExpiry);
+        info.pushKV("votescript", HexStr(LegacyP2MRVoteScript()));
+        info.pushKV("window", Consensus::LEGACY_PQ_WINDOW);
+        info.pushKV("threshold", Consensus::LEGACY_PQ_THRESHOLD);
+        info.pushKV("lockin", Consensus::LEGACY_PQ_DELAY);
+        if (state.windowStart) {
+            info.pushKV("windowstart", state.windowStart);
+            info.pushKV("votes", state.votes);
+        }
+        if (state.height != std::numeric_limits<int>::max()) info.pushKV("activationheight", state.height);
+        obj.pushKV("legacyp2mrdeployment", info);
+    }
+    if (next.HasLegacyP2MR()) {
+        UniValue rules(UniValue::VOBJ);
+        rules.pushKV("segwit", IsWitnessEnabled(tip, next));
+        rules.pushKV("p2mr", false);
+        rules.pushKV("legacy_p2mr", IsLegacyP2MREnabled(tip, next));
+        obj.pushKV("nextblockrules", rules);
+    } else {
+        BIP9SoftForkDescPushBack(bip9_softforks, "segwit", consensusParams, Consensus::DEPLOYMENT_SEGWIT);
+    }
     obj.pushKV("softforks",             softforks);
     obj.pushKV("bip9_softforks", bip9_softforks);
     obj.pushKV("warnings", GetWarnings("statusbar"));

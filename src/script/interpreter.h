@@ -8,6 +8,7 @@
 
 #include "script_error.h"
 #include "primitives/transaction.h"
+#include "crypto/sha256.h"
 
 #include <vector>
 #include <stdint.h>
@@ -106,6 +107,9 @@ enum
     // Public keys in segregated witness scripts must be compressed
     //
     SCRIPT_VERIFY_WITNESS_PUBKEYTYPE = (1U << 15),
+
+    // Regtest-only legacy P2MR. No witness activation required.
+    SCRIPT_VERIFY_LEGACY_P2MR = (1U << 18),
 };
 
 bool CheckSignatureEncoding(const std::vector<unsigned char> &vchSig, unsigned int flags, ScriptError* serror);
@@ -114,14 +118,43 @@ struct PrecomputedTransactionData
 {
     uint256 hashPrevouts, hashSequence, hashOutputs;
 
+    // PQ prototype: SHA256 midstate of T("DogePQ/Spend/v1", base || ...) after
+    // absorbing the tagged prefix and the full transaction base (DIP 3.4), so
+    // per-input digests cost O(1) instead of O(tx size).
+    bool fP2MRReady;
+    CSHA256 p2mrBaseHasher;
+
     PrecomputedTransactionData(const CTransaction& tx);
+    void InitP2MR(const CTransaction& tx, const std::vector<CTxOut>& vSpentOutputs, const uint256& hashGenesis);
 };
+
+/** PQ prototype constants (private test fixtures, DIP section 3.3). */
+static const unsigned char P2MR_SUITE_SECP256K1 = 0x50; //!< K: ECDSA secp256k1, 64-byte compact r||s, low-S, signs SpendMsg directly
+static const unsigned char P2MR_SUITE_P521 = 0x52; //!< P: legacy v1 only, SHA512(M_i), 66-byte r and s
+static const int64_t P2MR_P521_UNITS = 2650; //!< 53 x K. Bound into the legacy datadir marker.
+static const unsigned char P2MR_SUITE_FALCON = 0x53;  //!< F: Falcon-padded-1024
+static const unsigned char P2MR_SUITE_SHRINCS = 0x54; //!< S: SHRINCS v0.2.0, pinned regtest profile
+static const unsigned char P2MR_LEAF_VERSION = 0xd0;
+static const unsigned char P2MR_CONTROL_BYTE = 0xd1;
+static const unsigned int P2MR_MAX_DEPTH = 8;
+// Validates all structural fields without hashing or invoking a backend.
+// The normalized stack is an internal container only, never a wire witness.
+bool DecodeLegacyP2MR(const CScript& scriptSig, CScriptWitness& decoded, ScriptError* serror);
+bool GetP2MRInputCost(const CScriptWitness& witness, int64_t& cost, ScriptError* serror);
 
 enum SigVersion
 {
     SIGVERSION_BASE = 0,
     SIGVERSION_WITNESS_V0 = 1,
 };
+
+/** PQ prototype P2MR helpers (exposed for tests and wallets). */
+uint256 P2MRKeyCommitment(unsigned char suite, const std::vector<unsigned char>& pubkey);
+uint256 P2MRLeafHash(const std::vector<unsigned char>& body);
+uint256 LegacyP2MRLeafHash(const uint256& inner);
+uint256 LegacyP2MRSpendHash(const uint256& digest);
+uint256 P2MRBranchHash(const uint256& a, const uint256& b);
+uint256 P2MRSignMessage(unsigned char suite, const uint256& keyCommitment, const uint256& spendDigest);
 
 uint256 SignatureHash(const CScript &scriptCode, const CTransaction& txTo, unsigned int nIn, int nHashType, const CAmount& amount, SigVersion sigversion, const PrecomputedTransactionData* cache = NULL);
 
@@ -141,6 +174,18 @@ public:
     virtual bool CheckSequence(const CScriptNum& nSequence) const
     {
          return false;
+    }
+
+    /** PQ prototype: compute D = T("DogePQ/Spend/v1", base || index || root || L || 0x01). */
+    virtual bool ComputeP2MRSpendDigest(const uint256& root, const uint256& leaf, uint256& digestOut) const
+    {
+        return false;
+    }
+
+    /** PQ prototype: verify one suite signature over the 32-byte SpendMsg. */
+    virtual bool CheckP2MRSignature(unsigned char suite, const std::vector<unsigned char>& pubkey, const std::vector<unsigned char>& sig, const uint256& msg) const
+    {
+        return false;
     }
 
     virtual ~BaseSignatureChecker() {}
@@ -163,6 +208,7 @@ public:
     bool CheckSig(const std::vector<unsigned char>& scriptSig, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode, SigVersion sigversion) const;
     bool CheckLockTime(const CScriptNum& nLockTime) const;
     bool CheckSequence(const CScriptNum& nSequence) const;
+    bool ComputeP2MRSpendDigest(const uint256& root, const uint256& leaf, uint256& digestOut) const;
 };
 
 class MutableTransactionSignatureChecker : public TransactionSignatureChecker

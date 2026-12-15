@@ -60,6 +60,7 @@ isminetype IsMine(const CKeyStore &keystore, const CScript& scriptPubKey, bool& 
     CKeyID keyID;
     switch (whichType)
     {
+    case TX_LEGACY_P2MR:
     case TX_NONSTANDARD:
     case TX_NULL_DATA:
         break;

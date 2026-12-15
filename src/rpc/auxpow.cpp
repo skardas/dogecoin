@@ -24,6 +24,9 @@
 #include "validationinterface.h"
 
 #include <stdint.h>
+#include <deque>
+#include <limits>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -53,6 +56,166 @@ void AuxMiningCheck()
         LOCK(cs_main);
         if (Params().GetConsensus(chainActive.Height() + 1).fAllowLegacyBlocks)
             throw std::runtime_error("getauxblock method is not yet available");
+    }
+}
+
+// The regtest job registry keeps the cost breakdown with each issued template.
+struct AuxJob {
+    std::unique_ptr<CBlockTemplate> tmpl;
+    unsigned int updates;
+    int64_t created;
+};
+
+// One registry for both RPCs. Empty payout is the wallet job. Never retain
+// pointers across tip changes, failed template creation or eviction.
+static std::map<uint256, AuxJob> auxJobs;
+static std::map<CScript, uint256> latestAuxJob;
+static std::deque<uint256> auxOrder;
+static const size_t MAX_LEGACY_AUX_JOBS = 64;
+
+static UniValue LegacyAuxCreate(const CScript& payout)
+{
+    AuxMiningCheck();
+    LOCK(cs_auxpowrpc);
+    LOCK(cs_main);
+    static const CBlockIndex* cachedParent = nullptr;
+    static unsigned int extraNonce = 0;
+    const CBlockIndex* pindexPrev = chainActive.Tip();
+    const auto& params = Params().GetConsensus(pindexPrev->nHeight + 1);
+    if (cachedParent != pindexPrev) {
+        latestAuxJob.clear();
+        auxJobs.clear();
+        auxOrder.clear();
+        cachedParent = pindexPrev;
+    }
+    const auto current = latestAuxJob.find(payout);
+    auto job = current == latestAuxJob.end() ? auxJobs.end() : auxJobs.find(current->second);
+    const int64_t now = GetTime();
+    const unsigned int updates = mempool.GetTransactionsUpdated();
+    if (job == auxJobs.end() || (updates != job->second.updates && now - job->second.created > 60)) {
+        std::shared_ptr<CReserveScript> reserved;
+        if (payout.empty()) {
+            GetMainSignals().ScriptForMining(reserved);
+            if (!reserved || reserved->reserveScript.empty())
+                throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT, "No mining key available");
+        }
+        auto tmpl = BlockAssembler(Params()).CreateNewBlock(
+            reserved ? reserved->reserveScript : payout, false);
+        if (!tmpl) throw JSONRPCError(RPC_OUT_OF_MEMORY, "out of memory");
+        IncrementExtraNonce(&tmpl->block, pindexPrev, extraNonce);
+        tmpl->block.SetAuxpowFlag(true);
+        const uint256 hash = tmpl->block.GetHash();
+        // Once a job is released a pool may mine it even after a restart.
+        if (reserved) reserved->KeepScript();
+        job = auxJobs.emplace(hash, AuxJob{std::move(tmpl), updates, now}).first;
+        latestAuxJob[payout] = hash;
+        auxOrder.push_back(hash);
+        if (auxOrder.size() > MAX_LEGACY_AUX_JOBS) {
+            const uint256 oldest = auxOrder.front();
+            auxOrder.pop_front();
+            for (auto it = latestAuxJob.begin(); it != latestAuxJob.end(); ) {
+                if (it->second == oldest) it = latestAuxJob.erase(it);
+                else ++it;
+            }
+            auxJobs.erase(oldest);
+        }
+    }
+    const auto& tmpl = *job->second.tmpl;
+    const CBlock* pblock = &tmpl.block;
+
+    arith_uint256 target;
+    bool fNegative, fOverflow;
+    target.SetCompact(pblock->nBits, &fNegative, &fOverflow);
+    if (fNegative || fOverflow || target == 0)
+        throw std::runtime_error("invalid difficulty bits in block");
+
+    UniValue result(UniValue::VOBJ);
+    result.pushKV("hash", pblock->GetHash().GetHex());
+    result.pushKV("chainid", pblock->GetChainId());
+    result.pushKV("previousblockhash", pblock->hashPrevBlock.GetHex());
+    result.pushKV("coinbasevalue", (int64_t)pblock->vtx[0]->vout[0].nValue);
+    result.pushKV("bits", strprintf("%08x", pblock->nBits));
+    result.pushKV("height", static_cast<int64_t> (pindexPrev->nHeight + 1));
+    result.pushKV(fUseNamecoinApi ? "_target" : "target", HexStr(BEGIN(target), END(target)));
+
+    const auto deployment = GetLegacyP2MRState(pindexPrev, params);
+    UniValue info(UniValue::VOBJ);
+    info.pushKV("status", deployment.status);
+    info.pushKV("voting", HasLegacyP2MRVote(*pblock->vtx[0]));
+    if (deployment.height != std::numeric_limits<int>::max())
+        info.pushKV("activationheight", deployment.height);
+    if (deployment.status == "active") {
+        int64_t cost = 0;
+        UniValue spends(UniValue::VARR);
+        if (tmpl.vTxP2MRCost.size() != pblock->vtx.size())
+            throw JSONRPCError(RPC_INTERNAL_ERROR, "Incomplete template costs");
+        for (size_t i = 1; i < pblock->vtx.size(); ++i) {
+            const int64_t units = tmpl.vTxP2MRCost[i];
+            if (!units) continue;
+            if (units > MAX_P2MR_TX_COST || !AddP2MRCost(cost, units, MAX_P2MR_BLOCK_COST))
+                throw JSONRPCError(RPC_INTERNAL_ERROR, "Invalid template cost");
+            UniValue spend(UniValue::VOBJ);
+            spend.pushKV("txid", pblock->vtx[i]->GetHash().GetHex());
+            spend.pushKV("cost", units);
+            spends.push_back(spend);
+        }
+        info.pushKV("spends", spends);
+        info.pushKV("cost", cost);
+        info.pushKV("txcostlimit", MAX_P2MR_TX_COST);
+        info.pushKV("blockcostlimit", MAX_P2MR_BLOCK_COST);
+    }
+    result.pushKV("legacyp2mr", info);
+    return result;
+}
+
+static bool LegacyAuxSubmit(const std::string& hashHex, const std::string& auxpowHex)
+{
+    AuxMiningCheck();
+    LOCK(cs_auxpowrpc);
+
+    if (hashHex.size() != 64 || !IsHex(hashHex))
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Expected a 32-byte job hash");
+    uint256 hash;
+    hash.SetHex(hashHex);
+    const auto mit = auxJobs.find(hash);
+    if (mit == auxJobs.end())
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "block hash unknown");
+    // Parse into a copy. A rejected proof must not change the cached job.
+    CBlock block = mit->second.tmpl->block;
+    {
+        LOCK(cs_main);
+        // A new tip can arrive before the pool asks for a replacement job.
+        if (block.hashPrevBlock != chainActive.Tip()->GetBlockHash())
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "stale legacy P2MR job");
+    }
+    if (auxpowHex.size() > 2 * MAX_BLOCK_SERIALIZED_SIZE || !IsHex(auxpowHex))
+        throw JSONRPCError(RPC_MISC_ERROR, "Invalid AuxPoW encoding");
+    CDataStream ss(ParseHex(auxpowHex), SER_NETWORK, PROTOCOL_VERSION);
+    CAuxPow pow;
+    try {
+        ss >> pow;
+    } catch (const std::ios_base::failure&) {
+        throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "Cannot decode legacy AuxPoW proof");
+    }
+    if (!ss.empty()) throw JSONRPCError(RPC_MISC_ERROR, "Trailing AuxPoW bytes");
+    block.SetAuxpow(new CAuxPow(pow));
+    if (block.GetHash() != hash)
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "AuxPoW job hash mismatch");
+
+    submitblock_StateCatcher sc(block.GetHash());
+    RegisterValidationInterface(&sc);
+    std::shared_ptr<const CBlock> shared_block
+      = std::make_shared<const CBlock>(block);
+    bool fAccepted = ProcessNewBlock(Params(), shared_block, true, nullptr);
+    UnregisterValidationInterface(&sc);
+
+    {
+        // ProcessNewBlock can accept an unconnected side branch. A successful
+        // regtest job must have connected under this branch's actual rules.
+        LOCK(cs_main);
+        const auto it = mapBlockIndex.find(hash);
+        return fAccepted && sc.found && sc.state.IsValid() &&
+               it != mapBlockIndex.end() && chainActive.Contains(it->second);
     }
 }
 
@@ -178,6 +341,7 @@ UniValue createauxblock(const JSONRPCRequest& request)
             "  \"coinbasevalue\"      (numeric) value of the block's coinbase\n"
             "  \"bits\"               (string) compressed target of the block\n"
             "  \"height\"             (numeric) height of the block\n"
+            "  \"legacyp2mr\"        (object) configured regtest only, vote and validation costs\n"
             + (std::string) (
               fUseNamecoinApi
               ? "  \"_target\"            (string) target in reversed byte order\n"
@@ -196,6 +360,7 @@ UniValue createauxblock(const JSONRPCRequest& request)
         throw JSONRPCError(RPC_INVALID_PARAMETER,"Invalid coinbase payout address");
 
     const CScript scriptPubKey = GetScriptForDestination(coinbaseAddress.Get());
+    if (Params().GetConsensus(0).HasLegacyP2MR()) return LegacyAuxCreate(scriptPubKey);
     return AuxMiningCreateBlock(scriptPubKey);
 }
 
@@ -215,6 +380,8 @@ UniValue submitauxblock(const JSONRPCRequest& request)
             + HelpExampleRpc("submitauxblock", "\"hash\" \"serialised auxpow\"")
             );
 
+    if (Params().GetConsensus(0).HasLegacyP2MR())
+        return LegacyAuxSubmit(request.params[0].get_str(), request.params[1].get_str());
     const uint256 hash = ParseHashV(request.params[0], "hash");
     CAuxPow auxpow;
     if (!DecodeAuxPow(auxpow, request.params[1].get_str())) {
@@ -247,6 +414,7 @@ UniValue getauxblock(const JSONRPCRequest& request)
           "  \"coinbasevalue\"      (numeric) value of the block's coinbase\n"
           "  \"bits\"               (string) compressed target of the block\n"
           "  \"height\"             (numeric) height of the block\n"
+          "  \"legacyp2mr\"        (object) configured regtest only, vote and validation costs\n"
           + (std::string) (
             fUseNamecoinApi
             ? "  \"_target\"            (string) target in reversed byte order\n"
@@ -261,6 +429,10 @@ UniValue getauxblock(const JSONRPCRequest& request)
           + HelpExampleRpc("getauxblock", "")
           );
 
+  if (Params().GetConsensus(0).HasLegacyP2MR()) {
+      if (request.params.size() == 0) return LegacyAuxCreate(CScript());
+      return LegacyAuxSubmit(request.params[0].get_str(), request.params[1].get_str());
+  }
   AuxMiningCheck();
 
   std::shared_ptr<CReserveScript> coinbaseScript;
