@@ -155,6 +155,13 @@ try {
     return false;
 #else
     if (std::string(OQS_version()) != "0.12.0") return false;
+    // Reject a misconfigured backend before opening a legacy chain. Never
+    // silently substitute a variable-length Falcon or another parameter set.
+    if (legacy) {
+        const auto* f = Backend(P2MR_SUITE_FALCON);
+        if (!f || !f->method_name || std::string(f->method_name) != OQS_SIG_alg_falcon_padded_1024 ||
+            f->length_public_key != 1793 || f->length_signature != 1280) return false;
+    }
     auto check = [](unsigned char suite, const char* key, const char* signature) {
         const auto pk = ParseHex(key);
         const auto sig = ParseHex(signature);
@@ -176,6 +183,10 @@ try {
             return false;
         auto padded = ParseHex(KAT_F_SIG);
         if (padded.size() != 1280 || padded.back() != 0) return false;
+        auto wrongHeader = padded;
+        wrongHeader.front() ^= 1;
+        if (PQVerifySignature(P2MR_SUITE_FALCON, ParseHex(KAT_F_PK), wrongHeader, uint256()))
+            return false;
         padded.back() = 1;
         if (PQVerifySignature(P2MR_SUITE_FALCON, ParseHex(KAT_F_PK), padded, uint256()))
             return false;

@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from legacy_hash_audit import verify as reconstruct
 from test_framework.shrincs_reference import shrincs_keygen, shrincs_sign, shrincs_verify
 
 DRIVER = r"""
@@ -68,6 +69,8 @@ def main():
         for key, msg, sig, valid in cases():
             if shrincs_verify(msg, sig, b"dogecoin/p2mr/v1", key) != valid:
                 raise ValueError("unexpected oracle result at case %d" % len(expected))
+            if reconstruct(key, msg, sig) != valid:
+                raise ValueError("hash reconstruction differs at case %d" % len(expected))
             row = dict(context="dogecoin/p2mr/v1", key=key.hex(), message=msg.hex(), signature=sig.hex(), valid=valid)
             vectors.extend((json.dumps(row, sort_keys=True) + "\n").encode())
             data.extend(len(sig).to_bytes(2, "big") + key + msg + sig)

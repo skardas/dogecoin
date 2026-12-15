@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import time
+import sys
 from pathlib import Path
 
 from test_framework import legacy_oracle, scrypt_auxpow
@@ -19,6 +20,10 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (assert_equal, assert_raises, assert_raises_jsonrpc, connect_nodes, start_node,
                                  stop_node, sync_blocks, rpc_port, initialize_datadir, bitcoind_processes)
 from pq_pool_evidence import observe_legacy, confirm_litecoin
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "contrib" / "pq-docker"))
+from legacy_backup import address as regtest_address, fingerprint
 
 
 def solve(job):
@@ -60,6 +65,7 @@ class ColdPolicy:
         self.check_policy(preview)
         assert_equal(preview["scriptPubKey"], self.script.hex())
         assert not preview["registered"]
+        assert "regtest_address" not in preview
         ordered = hashlib.sha256(b"".join(leaf.hash for leaf in self.leaves)).digest()
         assert_equal(preview["registration_version"], 1)
         assert_equal(preview["version"], 1)
@@ -102,9 +108,10 @@ class ColdPolicy:
         if len(self.leaves) == 3:
             assert_raises_jsonrpc(-8, "different leaf order", n.legacyp2mrpolicy, self.version, swapped)
         assert saved["registered"]
+        assert_equal(saved.get("regtest_address"), regtest_address(self.root) if saved["active"] else None)
         return saved
 
-    def sweep(self, n, outpoint, chosen, destination, cost, mode, strict=None, destination_pq=False, guard=None):
+    def sweep(self, n, outpoint, chosen, destination, cost, mode, strict=None, destination_pq=False, guard=None, stateless_only=False):
         args = outpoint + [chosen, destination, 1]
         request = n.spendlegacyp2mr(*args)
         assert not request["complete"]
@@ -127,8 +134,9 @@ class ColdPolicy:
         assert_equal(request["messages"], expected)
         path = self.paths[chosen]
         has_s = any(k.suite == 0x54 for k in leaf.signers)
-        assert_equal(request["shrincs_policy"], "prefer_stateful_if_safe" if has_s else "none")
-        assert_equal(request["shrincs_stateful_allowed"], has_s)
+        preference = "stateless" if stateless_only else "prefer_stateful_if_safe"
+        assert_equal(request["shrincs_policy"], preference if has_s else "none")
+        assert_equal(request["shrincs_stateful_allowed"], has_s and not stateless_only)
         stack = []
         for key, message in zip(leaf.signers, expected):
             msg = bytes.fromhex(message)
@@ -181,6 +189,103 @@ class ColdPolicy:
         return txid
 
 
+class Settlement(BitcoinTestFramework):
+    """One controlled deposit and withdrawal, followed by a bounded AuxPoW soak."""
+
+    def __init__(self):
+        super().__init__()
+        self.num_nodes = 4
+        self.setup_clean_chain = True
+        self.settlement_args = ["-acceptnonstdtxn=0", "-legacyp2mrheight=90", "-legacyp2mrstateful=0"]
+
+    def setup_network(self):
+        self.nodes = [start_node(i, self.options.tmpdir, self.settlement_args) for i in range(3)]
+        self.nodes.append(start_node(3, self.options.tmpdir, [], binary=os.environ["DOGECOIND_LEGACY"]))
+        for peer in self.nodes[1:]:
+            connect_nodes(peer, 0)
+        self.is_network_split = False
+
+    def run_test(self):
+        n, peer, observer, old = self.nodes
+        n.generate(89)
+        sync_blocks(self.nodes)
+        policy = ColdPolicy(bytes.fromhex(n.getblockhash(0))[::-1], 1, [[K1Key(), ShrincsKey()]])
+        addr = policy.register(n)["regtest_address"]
+        funding = n.fundlegacyp2mr(addr, 10)
+        point = [n.sendrawtransaction(funding["hex"]), funding["vout"]]
+        eligible = {}
+
+        def reconcile(expected_script):
+            # Test an unspent inventory, not a customer balance ledger.
+            coin = observer.gettxout(*point)
+            if (coin and coin.get("p2mrenforced") and coin["confirmations"] >= 2 and
+                    coin["scriptPubKey"]["hex"] == expected_script):
+                eligible[tuple(point)] = coin["value"]
+            else:
+                eligible.pop(tuple(point), None)
+            return sum(eligible.values())
+
+        script = policy.script.hex()
+        assert_equal(reconcile(script), 0)
+        funding_block = n.generate(1)[0]
+        sync_blocks(self.nodes)
+        assert_equal(reconcile(script), 0)
+        n.generate(1)
+        sync_blocks(self.nodes)
+        assert_equal(reconcile("51"), 0)
+        for _ in range(2):
+            assert_equal(reconcile(script), 10)
+        observer.invalidateblock(funding_block)
+        assert_equal(reconcile(script), 0)
+        observer.reconsiderblock(funding_block)
+        sync_blocks(self.nodes)
+        assert_equal(reconcile(script), 10)
+        out = n.getnewaddress()
+        withdrawal = policy.sweep(n, point, 0, out, 800, "stateless", stateless_only=True)
+        n.generate(1)
+        sync_blocks(self.nodes)
+        assert_equal(reconcile(script), 0)
+        assert_equal(observer.gettxout(withdrawal, 0)["value"], 9)
+        assert_equal(observer.gettxout(withdrawal, 0)["scriptPubKey"]["hex"], n.validateaddress(out)["scriptPubKey"])
+
+        rounds = int(os.getenv("P2MR_SOAK_BLOCKS", "32"))
+        assert 4 <= rounds <= 10000
+        timings = []
+        # Linux-only optional observations, never a consensus or timing assertion.
+        proc = Path("/proc") / str(bitcoind_processes[0].pid)
+        def sample():
+            if not (proc / "stat").exists():
+                return {}
+            fields = (proc / "stat").read_text().rsplit(")", 1)[1].split()
+            return dict(cpu_ticks=int(fields[11]) + int(fields[12]), ticks_per_second=os.sysconf("SC_CLK_TCK"),
+                        rss_bytes=int(fields[21]) * os.sysconf("SC_PAGE_SIZE"),
+                        file_bytes=sum(p.stat().st_size for p in Path(self.options.tmpdir, "node0").rglob("*")
+                                       if p.is_file() and not p.name.endswith(".log")))
+        before = sample()
+        started = time.monotonic()
+        for index in range(rounds):
+            if index == rounds // 2:
+                stop_node(peer, 1)
+                peer = self.nodes[1] = start_node(1, self.options.tmpdir, self.settlement_args)
+                connect_nodes(peer, 0)
+                sync_blocks(self.nodes)
+            start = time.monotonic()
+            miner = peer if index % 2 else n
+            job = miner.getauxblock() if index % 2 else miner.createauxblock(out)
+            submit = miner.getauxblock if index % 2 else miner.submitauxblock
+            assert submit(job["hash"], solve(job))
+            timings.append((time.monotonic() - start) * 1000)
+            sync_blocks(self.nodes)
+            assert all(node.getbestblockhash() == job["hash"] for node in self.nodes)
+        assert_equal(n.getblockcount(), 92 + rounds)
+        assert_equal(old.getblock(old.getbestblockhash(), 0), n.getblock(n.getbestblockhash(), 0))
+        assert all(node.verifychain(3, rounds + 3) for node in self.nodes)
+        timings.sort()
+        print("SETTLEMENT", json.dumps(dict(nodes=len(self.nodes), aux_blocks=rounds,
+              elapsed_s=round(time.monotonic() - started, 2), tip=n.getblockcount(), before=before, after=sample(),
+              local_job_solve_submit_ms=[round(timings[int((rounds-1)*q)], 3) for q in (.5, .95, .99)])))
+
+
 class WalletPresets(BitcoinTestFramework):
     """Compare real KS and PS spends and exercise both sides of a rollover."""
 
@@ -208,7 +313,13 @@ class WalletPresets(BitcoinTestFramework):
         points = []
         for tree in (ks, ps, mixed):
             tree.register(n)
-            fund = n.fundlegacyp2mr(tree.script.hex(), 10)
+            address = regtest_address(tree.root)
+            for invalid in (regtest_address(tree.root, 0), regtest_address(tree.root, 1),
+                            regtest_address(tree.root, version=2), address[:-1] + "0",
+                            address[:-1] + ("1" if address[-1] != "1" else "2"),
+                            address + " ", address + chr(0), address + "A" * 100):
+                assert_raises_jsonrpc(-8, "P2MR", n.fundlegacyp2mr, invalid, 10)
+            fund = n.fundlegacyp2mr(address, 10)
             tree.check_policy(fund)
             points.append([n.sendrawtransaction(fund["hex"]), fund["vout"]])
         saved = {item["scriptPubKey"]: item for item in n.listlegacyp2mr()}
@@ -216,6 +327,11 @@ class WalletPresets(BitcoinTestFramework):
             tree.check_policy(saved[tree.script.hex()])
         n.generate(1)
         assert n.gettxout(*points[2])["p2mrenforced"]
+        assert_raises_jsonrpc(-8, "registered", n.fundlegacyp2mr, regtest_address(bytes([42]) * 32), 1)
+        assert_raises_jsonrpc(-8, "regtest address", n.spendlegacyp2mr, *points[2], 0,
+                              regtest_address(ps.root, 1), 1)
+        assert_equal(n.spendlegacyp2mr(*points[2], 0, regtest_address(ps.root), 1),
+                     n.spendlegacyp2mr(*points[2], 0, "p2mr:" + ps.script.hex(), 1))
         # The same input can select PS while the destination also permits P alone.
         preview = n.spendlegacyp2mr(*points[2], 0, "p2mr:" + mixed.script.hex(), 1)
         mixed.check_policy(preview, "input_warning")
@@ -386,6 +502,13 @@ class WalletPool(BitcoinTestFramework):
         print("All policy registrations and negative checks passed")
         saved = n.listlegacyp2mr()
         assert_equal(len(saved), 3)
+        witness = fingerprint(saved)
+        assert_equal(fingerprint(saved[::-1]), witness)
+        assert_raises(ValueError, fingerprint, saved + saved[:1])
+        damaged = json.loads(json.dumps(saved))
+        next(item for item in damaged if len(item["leaves"]) > 1)["leaves"].reverse()
+        assert_raises(ValueError, fingerprint, damaged)
+        assert_raises_jsonrpc(-8, "Inactive", n.fundlegacyp2mr, regtest_address(policy.root), 10)
         backup = Path(self.options.tmpdir) / "node3" / "regtest" / "recovered.dat"
         backup.parent.mkdir(exist_ok=True, parents=True)
         n.backupwallet(backup.name)
@@ -559,6 +682,15 @@ class WalletPool(BitcoinTestFramework):
         sync_blocks(self.nodes, timeout=120)
         recovered = self.nodes[3]
         assert_equal(recovered.listlegacyp2mr(), n.listlegacyp2mr())
+        assert_equal(fingerprint(recovered.listlegacyp2mr()), witness)
+        assert_raises(ValueError, fingerprint, [dict(saved[0], requires_pq=not saved[0]["requires_pq"])])
+        # The trusted fingerprint must survive rescan even though addresses are now enabled.
+        restored = Path(self.options.tmpdir) / "policies.json"
+        restored.write_text(json.dumps(recovered.listlegacyp2mr()), encoding="utf-8")
+        command = [sys.executable, str(Path(__file__).resolve().parents[2] / "contrib" / "pq-docker" /
+                                       "legacy_backup.py"), str(restored), "--expect"]
+        assert_equal(subprocess.check_output(command + [witness]).decode().strip(), witness)
+        assert subprocess.run(command + ["00" * 32], capture_output=True).returncode != 0
         assert recovered.gettxout(rollover, 0)["p2mrenforced"]
         assert any(u["txid"] == rollover and not u["spendable"] for u in recovered.listunspent())
         assert recovered.spendlegacyp2mr(rollover, 0, 0, targets[0], 1)["requires_pq"]
@@ -620,6 +752,8 @@ class WalletPool(BitcoinTestFramework):
         recovered.invalidateblock(fork)
         assert_equal(recovered.getblockcount(), 88)
         assert not any(item["active"] for item in recovered.listlegacyp2mr())
+        assert_equal(fingerprint(recovered.listlegacyp2mr()), witness)
+        assert_raises_jsonrpc(-8, "Inactive", recovered.fundlegacyp2mr, regtest_address(original.root), 10)
         assert_raises_jsonrpc(-8, "Inactive", recovered.fundlegacyp2mr, original.script.hex(), 10)
         assert_raises_jsonrpc(-8, "unconfirmed", recovered.spendlegacyp2mr, rollover, 0, 0, targets[0], 1)
         recovered.reconsiderblock(fork)
@@ -634,7 +768,9 @@ class WalletPool(BitcoinTestFramework):
 
 
 if __name__ == "__main__":
-    if os.getenv("P2MR_WALLET_PRESETS") == "1":
+    if os.getenv("P2MR_SETTLEMENT") == "1":
+        Settlement().main()
+    elif os.getenv("P2MR_WALLET_PRESETS") == "1":
         WalletPresets().main()
     else:
         (WalletUpgrade if os.getenv("P2MR_WALLET_UPGRADE") == "1" else WalletPool)().main()

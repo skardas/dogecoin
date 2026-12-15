@@ -15,6 +15,39 @@ The four wallet RPCs require the legacy regtest profile. Use either `-legacyp2mr
 
 The executable example in [p2mr-wallet-aux.py](../qa/rpc-tests/p2mr-wallet-aux.py) builds and signs with independent Python encoders. Its disposable keys and test signer are unsuitable for custody.
 
+### Regtest address and restoration check
+
+The wallet displays `regtest_address` only for a registered, watched policy when
+the next block can protect new outputs. Pass it in place of the hex script to
+`fundlegacyp2mr` or as the destination in `spendlegacyp2mr`. It is a local
+identifier for a policy already checked on this wallet. General send RPCs do
+not support it. The payload is `p2mr1:` followed by Base58Check of
+`44 4d 52 01 02 || R` with the raw 32-byte root. Only network byte 02 is
+accepted. A checksum does not establish registration, branch safety or
+coverage. Never publish a list of the hidden leaves.
+
+Use [the stateless profile](../contrib/pq-docker/stateless-regtest.conf)
+with a fresh offline regtest directory and disposable keys. It disables
+stateful wallet signing and peer connections. A separately configured
+signer must enforce stateless signing too. Consensus still checks both modes.
+Do not restore a previous counter or initialize a fresh one for an old key.
+
+For a rehearsal, keep the original output of `listlegacyp2mr` in a private
+file. After inspecting the complete wallet policy on a trusted device,
+calculate and save its fingerprint separately. Restore the file created by
+`backupwallet` in a fresh directory, run `-rescan`, then check a fresh listing.
+
+```sh
+python3 contrib/pq-docker/legacy_backup.py original.json
+python3 contrib/pq-docker/legacy_backup.py restored.json --expect "$TRUSTED_FINGERPRINT"
+```
+
+The checker reconstructs commitments, ordered leaf hashes, classical bypasses,
+script and active address from the public descriptors. It tolerates differences
+in listing order and current activation status. A lost or replaced fingerprint
+cannot authenticate the listing. This does not test control of the signing
+keys. Reconcile the new outpoints after rescan and test signing separately.
+
 ### Choosing a hybrid policy
 
 Provide the full tree explicitly. The wallet reports `wallet_preset` from that tree. It never adds a branch or changes an existing script. In the examples below, replace each placeholder with the corresponding public key in hex and keep the suite byte.
@@ -185,3 +218,15 @@ PQBENCH rows and record CPU, architecture, compiler, build flags and
 library versions. KPFS times four sequential checks. Zero S depth means
 the stateless vector for rows containing S. These measurements cannot
 establish public fee or validation limits.
+
+### Settlement drill
+
+From the test image in `qa/rpc-tests`, with both daemon paths configured,
+run `P2MR_SETTLEMENT=1 P2MR_SOAK_BLOCKS=2048 python3 -Bu p2mr-wallet-aux.py --srcdir=/src/src`.
+Three upgraded nodes and an unmodified observer check one KS deposit,
+duplicate inventory updates, disconnect and reconsideration, then a stateless
+withdrawal. Two confirmations are a test parameter. The following blocks
+alternate between two AuxPoW RPCs and two miners with one peer restart.
+They measure low-load job handling, not payment throughput. The Linux
+snapshot reports node zero CPU ticks, resident bytes and non-log file sizes
+at each endpoint. It is not a peak-memory or disk I/O measurement.

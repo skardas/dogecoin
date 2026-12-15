@@ -45,6 +45,43 @@ Bytes ReadHex(const UniValue& value, size_t limit)
     return ParseHex(value.get_str());
 }
 
+// Only called by gated legacy regtest RPCs. No public address assignment.
+// The network byte and format version are inside the Base58Check payload.
+const Bytes REGTEST_PREFIX{'D', 'M', 'R', 1, 2};
+
+std::string RegtestAddress(const CScript& script)
+{
+    Require(script.IsLegacyP2MR(), "Invalid legacy template");
+    Bytes payload = REGTEST_PREFIX;
+    payload.insert(payload.end(), script.begin() + 1, script.begin() + 33);
+    return "p2mr1:" + EncodeBase58Check(payload);
+}
+
+CScript LegacyScript(const Bytes& root)
+{
+    CScript script;
+    script << root << OP_NOP10 << OP_DROP;
+    for (int i = 0; i < 9; ++i) script << OP_2DROP;
+    script << OP_DROP << OP_1;
+    return script;
+}
+
+CScript ParseLegacyTarget(const std::string& text)
+{
+    if (text.compare(0, 6, "p2mr1:") != 0) {
+        const auto raw = ReadHex(UniValue(text), 46);
+        return CScript(raw.begin(), raw.end());
+    }
+    Bytes data;
+    Require(text.size() <= 64 && DecodeBase58Check(text.substr(6), data) &&
+            data.size() == REGTEST_PREFIX.size() + 32 &&
+            std::equal(REGTEST_PREFIX.begin(), REGTEST_PREFIX.end(), data.begin()),
+            "Invalid P2MR regtest address or network");
+    const auto script = LegacyScript(Bytes(data.begin() + REGTEST_PREFIX.size(), data.end()));
+    Require(RegtestAddress(script) == text, "Noncanonical P2MR address");
+    return script;
+}
+
 struct Signer {
     unsigned char suite;
     Bytes key;
@@ -139,10 +176,7 @@ struct Policy {
         ordered.Finalize(orderedLeaves.begin());
         root = Build(0, leaves.size());
         Require(!root.IsNull(), "Invalid root");
-        script << Bytes(root.begin(), root.end()) << OP_NOP10 << OP_DROP;
-        for (int i = 0; i < 9; ++i) script << OP_2DROP;
-        script << OP_DROP;
-        script << OP_1;
+        script = LegacyScript(Bytes(root.begin(), root.end()));
     }
 
     // Proof of possession for THIS registration only. Never request a spend
@@ -186,6 +220,7 @@ struct Policy {
         result.pushKV("scriptPubKey", HexStr(script));
         result.pushKV("version", 1);
         result.pushKV("leaves", descriptors);
+        result.pushKV("ordered_leaves_hash", HexStr(orderedLeaves));
         DescribePolicy(result, "warning");
         return result;
     }
@@ -253,9 +288,11 @@ UniValue LegacyPolicy(const JSONRPCRequest& request)
     auto result = policy.Describe();
     result.pushKV("challenges", challenges);
     result.pushKV("registration_version", 1);
-    result.pushKV("ordered_leaves_hash", HexStr(policy.orderedLeaves));
     result.pushKV("registered", pwalletMain->legacyP2MRPolicies.count(script) && pwalletMain->HaveWatchOnly(script));
-    result.pushKV("active", AllowP2MRFunding(policy.script));
+    const bool active = AllowP2MRFunding(policy.script);
+    result.pushKV("active", active);
+    if (active && pwalletMain->legacyP2MRPolicies.count(script) && pwalletMain->HaveWatchOnly(script))
+        result.pushKV("regtest_address", RegtestAddress(script));
     return result;
 }
 
@@ -268,7 +305,9 @@ UniValue ListLegacy(const JSONRPCRequest& request)
     UniValue result(UniValue::VARR);
     for (const auto& item : pwalletMain->legacyP2MRPolicies) {
         auto policy = LoadPolicy(item.first).Describe();
-        policy.pushKV("active", AllowP2MRFunding(item.first));
+        const bool active = AllowP2MRFunding(item.first);
+        policy.pushKV("active", active);
+        if (active) policy.pushKV("regtest_address", RegtestAddress(item.first));
         result.push_back(policy);
     }
     return result;
@@ -278,11 +317,11 @@ UniValue FundLegacy(const JSONRPCRequest& request)
 {
     if (request.fHelp || request.params.size() != 2)
         throw std::runtime_error("fundlegacyp2mr scriptPubKey amount\nCreate signed wallet funding for a registered active policy. Does not broadcast.\n"
-            "Only the requested output goes to the registered policy. change_vout and change_amount, if present, remain ordinary wallet funds.");
+            "Use script hex or the registered p2mr1: regtest address. Only the requested output goes to the registered policy. change_vout and change_amount, if present, remain ordinary wallet funds.");
     RequireProfile();
     LOCK2(cs_main, pwalletMain->cs_wallet);
-    const auto raw = ReadHex(request.params[0], 46);
-    const CScript script(raw.begin(), raw.end());
+    Require(request.params[0].isStr(), "Expected a script or regtest address");
+    const CScript script = ParseLegacyTarget(request.params[0].get_str());
     const auto policy = LoadPolicy(script);
     Require(AllowP2MRFunding(script), "Inactive legacy P2MR funding");
     EnsureWalletIsUnlocked();
@@ -334,7 +373,7 @@ UniValue SpendLegacy(const JSONRPCRequest& request)
 {
     if (request.fHelp || request.params.size() < 5 || request.params.size() > 6)
         throw std::runtime_error("spendlegacyp2mr txid vout leaf address fee ( signatures )\n"
-            "Sweep one confirmed input to an address or p2mr:<registered script hex>. Leaf index is zero-based.\n"
+            "Sweep one confirmed input to an address, p2mr1: regtest address or p2mr:<registered script hex>. Leaf index is zero-based.\n"
             "Supply a flat array of detached signatures in suite order to verify and finalize. Does not broadcast.\n"
             "shrincs_policy: none, stateless, or prefer_stateful_if_safe (default for S).\n"
             "Only the external signer can validate counter freshness. Use stateless on recovery or uncertainty.\n"
@@ -363,9 +402,13 @@ UniValue SpendLegacy(const JSONRPCRequest& request)
     const std::string destination = request.params[3].get_str();
     CScript output;
     bool destinationPQ = false;
-    if (destination.compare(0, 5, "p2mr:") == 0) {
-        const auto raw = ReadHex(UniValue(destination.substr(5)), 46);
-        output = CScript(raw.begin(), raw.end());
+    if (destination.compare(0, 5, "p2mr:") == 0 || destination.compare(0, 6, "p2mr1:") == 0) {
+        if (destination.compare(0, 5, "p2mr:") == 0) {
+            const auto raw = ReadHex(UniValue(destination.substr(5)), 46);
+            output.assign(raw.begin(), raw.end());
+        } else {
+            output = ParseLegacyTarget(destination);
+        }
         destinationPQ = LoadPolicy(output).RequiresPQ();
         Require(AllowP2MRFunding(output), "Inactive legacy P2MR funding");
     } else {
