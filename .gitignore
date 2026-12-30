@@ -130,3 +130,7 @@ stage/
 *.iws
 *.iml
 *.ipr
+
+# Optional DIP regtest verifier
+/src/libdip.a
+/src/libdip.h

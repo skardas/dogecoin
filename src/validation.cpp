@@ -40,6 +40,8 @@
 #include "validationinterface.h"
 #include "versionbits.h"
 #include "warnings.h"
+#include "dip.h"
+#include "dipflags.h"
 
 #include <atomic>
 #include <sstream>
@@ -740,6 +742,12 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
             return state.DoS(0, false, REJECT_NONSTANDARD, "non-BIP68-final");
         }
 
+        if (witnessEnabled) {
+            int budget = 0, checked = 0;
+            if (!dip::Check(tx, view, chainActive.Height()+1, budget, false, true) ||
+                !dip::Check(tx, view, chainActive.Height()+1, checked, true, true))
+                return state.Invalid(false, REJECT_INVALID, "bad-dip-spend");
+        }
         // Check for non-standard pay-to-script-hash in inputs
         if (fRequireStandard && !AreInputsStandard(tx, view))
             return state.Invalid(false, REJECT_NONSTANDARD, "bad-txns-nonstandard-inputs");
@@ -983,6 +991,7 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
         // Check against previous transactions
         // This is done last to help prevent CPU exhaustion denial-of-service attacks.
         PrecomputedTransactionData txdata(tx);
+        if (witnessEnabled) scriptVerifyFlags |= SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_P2SH;
         if (!CheckInputs(tx, state, view, true, scriptVerifyFlags, true, txdata)) {
             // SCRIPT_VERIFY_CLEANSTACK requires SCRIPT_VERIFY_WITNESS, so we
             // need to turn both off, and compare against just turning off CLEANSTACK
@@ -1397,6 +1406,9 @@ void UpdateCoins(const CTransaction& tx, CCoinsViewCache& inputs, int nHeight)
 bool CScriptCheck::operator()() {
     const CScript &scriptSig = ptxTo->vin[nIn].scriptSig;
     const CScriptWitness *witness = &ptxTo->vin[nIn].scriptWitness;
+    // The transaction-level reservation checked every previous script.
+    if ((nFlags & SCRIPT_VERIFY_P2MR) && nIn == 0 && dip::Legacy(scriptPubKey))
+        witness = nullptr;
     if (!VerifyScript(scriptSig, scriptPubKey, witness, nFlags, CachingTransactionSignatureChecker(ptxTo, nIn, amount, cacheStore, *txdata), &error)) {
         return false;
     }
@@ -1911,7 +1923,18 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
 
     // Start enforcing WITNESS rules using versionbits logic.
     if (IsWitnessEnabled(pindex->pprev, consensus)) {
-        flags |= SCRIPT_VERIFY_WITNESS;
+        flags |= SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_P2SH;
+        // Price the entire candidate before queueing any script checks.
+        CCoinsViewCache scratch(&view);
+        int budget = 0;
+        for (const auto& ref : block.vtx) {
+            const auto& candidate = *ref;
+            if (!candidate.IsCoinBase() && !Consensus::CheckTxInputs(chainparams, candidate, state, scratch, pindex->nHeight))
+                return false;
+            if (!dip::Check(candidate, scratch, pindex->nHeight, budget, false, false))
+                return state.DoS(100, false, REJECT_INVALID, "bad-dip-frame-or-budget");
+            UpdateCoins(candidate, scratch, pindex->nHeight);
+        }
         flags |= SCRIPT_VERIFY_NULLDUMMY;
     }
 
@@ -1936,6 +1959,11 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
     {
         const CTransaction &tx = *(block.vtx[i]);
 
+        if (flags & SCRIPT_VERIFY_P2MR) {
+            int cost = 0;
+            if (!dip::Check(tx, view, pindex->nHeight, cost, true, false))
+                return state.DoS(100, false, REJECT_INVALID, "bad-dip-spend");
+        }
         nInputs += tx.vin.size();
 
         if (!tx.IsCoinBase())
@@ -2170,9 +2198,42 @@ void PruneAndFlush() {
     FlushStateToDisk(state, FLUSH_STATE_NONE);
 }
 
+// Templates are topologically ordered. Keep a prefix so dropping a parent
+// can never leave an unspendable child in the block.
+int DipTemplatePrefix(const CBlock& block, int height)
+{
+    CCoinsViewCache view(pcoinsTip);
+    int budget = 0;
+    unsigned i = 1;
+    for (; i < block.vtx.size(); ++i) {
+        const CTransaction& tx = *block.vtx[i];
+        if (!view.HaveInputs(tx) || !dip::Check(tx, view, height, budget, false, true)) break;
+        UpdateCoins(tx, view, height);
+    }
+    return i;
+}
+
 /** Update chainActive and related internal data structures. */
 void static UpdateTip(CBlockIndex *pindexNew, const CChainParams& chainParams) {
+    const int oldHeight = chainActive.Height();
     chainActive.SetTip(pindexNew);
+    if (P2MRScheduled() && (oldHeight > pindexNew->nHeight ||
+                           pindexNew->nHeight + 1 == GetArg("-p2mrheight", 0))) {
+        LOCK(mempool.cs);
+        CCoinsViewMemPool overlay(pcoinsTip, mempool);
+        CCoinsViewCache view(&overlay);
+        std::vector<uint256> ids;
+        mempool.queryHashes(ids);
+        const int next = pindexNew->nHeight + 1;
+        for (const auto& id : ids) {
+            CTransactionRef tx = mempool.get(id);
+            if (!tx) continue;
+            int budget = 0;
+            if (next < GetArg("-p2mrheight", 0) ? tx->HasWitness() :
+                (!view.HaveInputs(*tx) || !dip::Check(*tx, view, next, budget, true, true)))
+                mempool.removeRecursive(*tx, MemPoolRemovalReason::REORG);
+        }
+    }
 
     // New best block
     mempool.AddTransactionsUpdated(1);
@@ -3000,10 +3061,16 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
 
 bool IsWitnessEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& params)
 {
-    // Dogecoin: Disable SegWit
+    return pindexPrev && P2MRScheduled() && pindexPrev->nHeight + 1 >= GetArg("-p2mrheight", 0);
+}
+
+bool P2MRScheduled()
+{
+#ifdef ENABLE_DIP_REGTEST
+    return Params().NetworkIDString() == "regtest" && GetArg("-p2mrheight", 0) > 0;
+#else
     return false;
-    // LOCK(cs_main);
-    // return (VersionBitsState(pindexPrev, params, Consensus::DEPLOYMENT_SEGWIT, versionbitscache) == THRESHOLD_ACTIVE);
+#endif
 }
 
 // Compute at which vout of the block's coinbase transaction the witness
@@ -3038,7 +3105,7 @@ std::vector<unsigned char> GenerateCoinbaseCommitment(CBlock& block, const CBloc
     std::vector<unsigned char> commitment;
     int commitpos = GetWitnessCommitmentIndex(block);
     std::vector<unsigned char> ret(32, 0x00);
-    if (consensusParams.vDeployments[Consensus::DEPLOYMENT_SEGWIT].nTimeout != 0) {
+    if (IsWitnessEnabled(pindexPrev, consensusParams)) {
         if (commitpos == -1) {
             uint256 witnessroot = BlockWitnessMerkleRoot(block, NULL);
             CHash256().Write(witnessroot.begin(), 32).Write(&ret[0], 32).Finalize(witnessroot.begin());
@@ -3160,7 +3227,7 @@ bool ContextualCheckBlock(const CBlock& block, CValidationState& state, const CB
     //   {0xaa, 0x21, 0xa9, 0xed}, and the following 32 bytes are SHA256^2(witness root, witness nonce). In case there are
     //   multiple, the last one is used.
     bool fHaveWitness = false;
-    if (VersionBitsState(pindexPrev, consensusParams, Consensus::DEPLOYMENT_SEGWIT, versionbitscache) == THRESHOLD_ACTIVE) {
+    if (IsWitnessEnabled(pindexPrev, consensusParams)) {
         int commitpos = GetWitnessCommitmentIndex(block);
         if (commitpos != -1) {
             bool malleated = false;
@@ -3858,7 +3925,7 @@ bool RewindBlockIndex(const CChainParams& params)
 {
     LOCK(cs_main);
 
-    // Dogecoin: SegWit is permanently disabled (see IsWitnessEnabled above),
+    // Outside the experimental regtest deployment SegWit is disabled,
     // so every branch below - which exists only to re-validate blocks whose
     // witness deployment status changed - is unreachable, and the closing
     // mapBlockIndex scan just rebuilds setBlockIndexCandidates redundantly

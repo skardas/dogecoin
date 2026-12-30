@@ -35,6 +35,10 @@
 bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, const bool witnessEnabled)
 {
     std::vector<std::vector<unsigned char> > vSolutions;
+    if (witnessEnabled && scriptPubKey.size() == 34 && scriptPubKey[0] == OP_2 && scriptPubKey[1] == 32) {
+        whichType = TX_NONSTANDARD; // no legacy destination encoding
+        return true;
+    }
     if (!Solver(scriptPubKey, whichType, vSolutions))
         return false;
 
@@ -134,6 +138,8 @@ bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
         txnouttype whichType;
         // get the scriptPubKey corresponding to this input:
         const CScript& prevScript = prev.scriptPubKey;
+        if (prevScript.size() == 34 && prevScript[0] == OP_2 && prevScript[1] == 32 &&
+            !tx.vin[i].scriptWitness.stack.empty()) continue;
         if (!Solver(prevScript, whichType, vSolutions))
             return false;
 

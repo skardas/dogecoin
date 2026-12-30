@@ -4,6 +4,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include "dipflags.h"
 #include "miner.h"
 
 #include "amount.h"
@@ -180,6 +181,19 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
     int nPackagesSelected = 0;
     int nDescendantsUpdated = 0;
     addPackageTxs(nPackagesSelected, nDescendantsUpdated);
+    if (fIncludeWitness) {
+        const size_t end = DipTemplatePrefix(*pblock, nHeight);
+        while (pblock->vtx.size() > end) {
+            const CTransaction& tx = *pblock->vtx.back();
+            nFees -= pblocktemplate->vTxFees.back();
+            nBlockWeight -= GetTransactionWeight(tx);
+            if (fNeedSizeAccounting) nBlockSize -= ::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION);
+            --nBlockTx;
+            pblocktemplate->vTxFees.pop_back();
+            pblocktemplate->vTxSigOpsCost.pop_back();
+            pblock->vtx.pop_back();
+        }
+    }
 
     int64_t nTime1 = GetTimeMicros();
 

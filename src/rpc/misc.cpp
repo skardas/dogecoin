@@ -4,6 +4,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include "dipaddress.h"
 #include "base58.h"
 #include "clientversion.h"
 #include "init.h"
@@ -187,6 +188,15 @@ UniValue validateaddress(const JSONRPCRequest& request)
     bool isValid = address.IsValid();
 
     UniValue ret(UniValue::VOBJ);
+    CScript native;
+    if (DecodeP2MR(request.params[0].get_str(), native)) {
+        ret.pushKV("isvalid", true);
+        ret.pushKV("iswitness", true);
+        ret.pushKV("witness_version", 2);
+        ret.pushKV("address", request.params[0].get_str());
+        ret.pushKV("scriptPubKey", HexStr(native.begin(), native.end()));
+        return ret;
+    }
     ret.pushKV("isvalid", isValid);
     if (isValid)
     {

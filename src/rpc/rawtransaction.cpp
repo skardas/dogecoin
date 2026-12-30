@@ -4,6 +4,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include "dipaddress.h"
 #include "base58.h"
 #include "chain.h"
 #include "coins.h"
@@ -435,7 +436,7 @@ UniValue createrawtransaction(const JSONRPCRequest& request)
         rawTx.vin.push_back(in);
     }
 
-    set<CBitcoinAddress> setAddress;
+    set<CScript> setAddress;
     vector<string> addrList = sendTo.getKeys();
     BOOST_FOREACH(const string& name_, addrList) {
 
@@ -446,14 +447,16 @@ UniValue createrawtransaction(const JSONRPCRequest& request)
             rawTx.vout.push_back(out);
         } else {
             CBitcoinAddress address(name_);
-            if (!address.IsValid())
+            CScript scriptPubKey;
+            if (!address.IsValid() && !DecodeP2MR(name_, scriptPubKey))
                 throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, string("Invalid Dogecoin address: ")+name_);
 
-            if (setAddress.count(address))
+            if (scriptPubKey.empty()) scriptPubKey = GetScriptForDestination(address.Get());
+            if (setAddress.count(scriptPubKey))
                 throw JSONRPCError(RPC_INVALID_PARAMETER, string("Invalid parameter, duplicated address: ")+name_);
-            setAddress.insert(address);
+            setAddress.insert(scriptPubKey);
 
-            CScript scriptPubKey = GetScriptForDestination(address.Get());
+
             CAmount nAmount = AmountFromValue(sendTo[name_]);
 
             CTxOut out(nAmount, scriptPubKey);
