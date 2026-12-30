@@ -10,6 +10,9 @@
 
 #include "init.h"
 #include "dipflags.h"
+#ifdef ENABLE_DIP_REGTEST
+#include "script/dipverify.h"
+#endif
 #include "utilstrencodings.h"
 
 #include "addrman.h"
@@ -1177,6 +1180,10 @@ static bool CheckDipSchedule()
         return InitError("P2MR requires a DIP regtest build and positive -p2mrheight");
     if (Params().NetworkIDString() != "regtest") return true;
 
+#ifdef ENABLE_DIP_REGTEST
+    if (hp && !dip::VerifyBackendSelfTest())
+        return InitError("Native P2MR verifier self-test failed");
+#endif
     const fs::path path = GetDataDir() / "dip-heights";
     const std::string schedule = strprintf("p2mr=%d", hp);
     if (fs::exists(path)) {

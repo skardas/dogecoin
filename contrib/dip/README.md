@@ -4,22 +4,38 @@ Use fresh disposable data directories. This is a Linux development build for
 DIP-P2MR (skardas/dips 7ea26be). Mainnet and testnet activation is unavailable.
 The regtest switch is -p2mrheight=120 (example). Changing the height requires
 a fresh chain. Core computes the transaction digests and validates UTXOs.
-DogeGo supplies the signature primitives through a c-archive and signs the
-test transactions. This is not independent verification of those libraries.
 The Core wallet does not generate or manage PQ keys. The harness uses
 full witness blocks. Compact block negotiation is suppressed for this profile.
 
-With the standard Core build dependencies, Python 3 and Go as required by
-skardas/dogego at a531af71b6d935e1b54634c5415bb13d6b313b09, run from the Core root
+## Build and test
+
+Core verifies signatures without Go or DogeGo. The optional regtest build uses
+OpenSSL (tested with 1.1.1) for P-521, the C++ SHRINCS verifier in
+`src/script/shrincs.cpp` and liboqs 0.12.0 with Falcon-padded-1024 enabled.
+Expose liboqs via pkg-config and the runtime library path. A scheduled node
+checks the library version and runs known-answer tests before opening the
+chain. A default build cannot enable the experimental schedule.
+
+From the Core root, with the normal build dependencies installed, run
 
 ```sh
-go_root=$(cd ../dogego/core && pwd)
-contrib/dip/build-verifier.sh "$go_root"
 ./autogen.sh
-./configure --without-gui --disable-wallet --without-miniupnpc --disable-bench CXXFLAGS="-O0 -g0 -DENABLE_DIP_REGTEST"
-make -j4 LIBS="$PWD/src/libdip.a -ldl -lpthread"
-contrib/dip/test.sh "$go_root"
+./configure --enable-dip-regtest --without-gui --disable-wallet --without-miniupnpc --disable-bench
+make -j4
+src/test/test_dogecoin
 ```
+
+Only the interoperability suite needs Python 3, Go (tested with 1.26.3)
+and [DogeGo dip-p2mr at 275262b](https://github.com/skardas/dogego/commit/275262b2e59404948d5e9e7dab7afc02dbb8183b)
+in the adjacent dogego directory. DogeGo creates and signs test transactions.
+
+```sh
+contrib/dip/test.sh ../dogego/core
+```
+
+Payment RPCs wait for a confirmed P2MR activation block. Relay and mining
+check the candidate block height. Early v2 outputs remain possible in
+manually constructed blocks and have no P2MR protection before activation.
 
 Run in an isolated network with loopback enabled. The overlay adds tests
 without modifying the Go checkout. The launcher uses disposable RPC credentials.

@@ -625,6 +625,12 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
 
     // Reject transactions with witness before segregated witness activates (override with -prematurewitness)
     bool witnessEnabled = IsWitnessEnabled(chainActive.Tip(), Params().GetConsensus(chainActive.Height()));
+    // Relay policy only. Historical blocks may contain unprotected v2 outputs.
+    if (!witnessEnabled && P2MRScheduled()) {
+        for (const auto& out : tx.vout)
+            if (dip::IsRoot(out.scriptPubKey))
+                return state.DoS(0, false, REJECT_NONSTANDARD, "premature-p2mr-output");
+    }
     if (!GetBoolArg("-prematurewitness",false) && tx.HasWitness() && !witnessEnabled) {
         return state.DoS(0, false, REJECT_NONSTANDARD, "no-witness-yet", true);
     }
@@ -2235,7 +2241,9 @@ void static UpdateTip(CBlockIndex *pindexNew, const CChainParams& chainParams) {
             CTransactionRef tx = mempool.get(id);
             if (!tx) continue;
             int64_t budget = 0;
-            if (next < GetArg("-p2mrheight", 0) ? tx->HasWitness() :
+            if (next < GetArg("-p2mrheight", 0) ?
+                (tx->HasWitness() || std::any_of(tx->vout.begin(), tx->vout.end(),
+                    [](const CTxOut& out) { return dip::IsRoot(out.scriptPubKey); })) :
                 (!view.HaveInputs(*tx) || !dip::Check(*tx, view, next, budget, true, true)))
                 mempool.removeRecursive(*tx, MemPoolRemovalReason::REORG);
         }
@@ -3068,6 +3076,19 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
 bool IsWitnessEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& params)
 {
     return pindexPrev && P2MRScheduled() && pindexPrev->nHeight + 1 >= GetArg("-p2mrheight", 0);
+}
+
+bool IsP2MROutput(const CScript& script)
+{
+    return dip::IsRoot(script);
+}
+
+bool HasPrematureP2MRPayment(const CMutableTransaction& tx)
+{
+    LOCK(cs_main);
+    if (!P2MRScheduled() || chainActive.Height() >= GetArg("-p2mrheight", 0)) return false;
+    return std::any_of(tx.vout.begin(), tx.vout.end(),
+        [](const CTxOut& out) { return dip::IsRoot(out.scriptPubKey); });
 }
 
 bool P2MRScheduled()

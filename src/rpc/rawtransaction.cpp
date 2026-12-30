@@ -451,7 +451,13 @@ UniValue createrawtransaction(const JSONRPCRequest& request)
             if (!address.IsValid() && !DecodeP2MR(name_, scriptPubKey))
                 throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, string("Invalid Dogecoin address: ")+name_);
 
-            if (scriptPubKey.empty()) scriptPubKey = GetScriptForDestination(address.Get());
+            if (scriptPubKey.empty()) {
+                scriptPubKey = GetScriptForDestination(address.Get());
+            } else {
+                LOCK(cs_main);
+                if (chainActive.Height() < GetArg("-p2mrheight", 0))
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, "P2MR is not active yet");
+            }
             if (setAddress.count(scriptPubKey))
                 throw JSONRPCError(RPC_INVALID_PARAMETER, string("Invalid parameter, duplicated address: ")+name_);
             setAddress.insert(scriptPubKey);
@@ -685,6 +691,8 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
     // mergedTx will end up with all the signatures; it
     // starts as a clone of the rawtx:
     CMutableTransaction mergedTx(txVariants[0]);
+    if (HasPrematureP2MRPayment(mergedTx))
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "P2MR is not active yet");
 
     // Fetch previous transactions (inputs):
     CCoinsView viewDummy;

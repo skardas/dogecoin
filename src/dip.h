@@ -4,6 +4,9 @@
 #define DOGECOIN_DIP_H
 
 #include "crypto/sha256.h"
+#ifdef ENABLE_DIP_REGTEST
+#include "script/dipverify.h"
+#endif
 #include "streams.h"
 
 namespace dip {
@@ -66,17 +69,12 @@ inline int Shrincs(const unsigned char* sig, size_t size)
     const size_t depth = 255 - *sig;
     return size == 531 + std::min<size_t>(8, (depth+7)/8) + 16*depth ? 200 : 0;
 }
-#ifdef ENABLE_DIP_REGTEST
-extern "C" int DipVerify(int, const void*, int, const void*, int, const void*);
-#endif
-inline bool Verify(int suite, const unsigned char* pk, int n, const unsigned char* sig, int m, const uint256& hash)
+#ifndef ENABLE_DIP_REGTEST
+inline bool Verify(int, const unsigned char*, size_t, const unsigned char*, size_t, const uint256&)
 {
-#ifdef ENABLE_DIP_REGTEST
-    return DipVerify(suite, pk, n, sig, m, hash.begin()) == 1;
-#else
     return false;
-#endif
 }
+#endif
 
 struct Digests {
     uint256 inputs, amounts, scripts, sequences, outputs;

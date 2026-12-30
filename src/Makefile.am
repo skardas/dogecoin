@@ -234,6 +234,10 @@ libdogecoin_server_a_SOURCES = \
   versionbits.cpp \
   $(BITCOIN_CORE_H)
 
+if ENABLE_DIP_REGTEST
+libdogecoin_server_a_SOURCES += script/dipverify.cpp script/dipverify.h script/dip_kat.h script/shrincs.cpp script/shrincs.h
+endif
+
 if ENABLE_ZMQ
 libdogecoin_zmq_a_CPPFLAGS = $(BITCOIN_INCLUDES) $(ZMQ_CFLAGS)
 libdogecoin_zmq_a_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)

@@ -20,6 +20,7 @@
 #include "util.h"
 #include "utilmoneystr.h"
 #include "wallet.h"
+#include "dipflags.h"
 #include "wallet/rpcutil.h"
 #include "walletdb.h"
 
@@ -2856,6 +2857,9 @@ UniValue fundrawtransaction(const JSONRPCRequest& request)
     CMutableTransaction tx;
     if (!DecodeHexTx(tx, request.params[0].get_str(), true))
         throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "TX decode failed");
+
+    if (HasPrematureP2MRPayment(tx))
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "P2MR is not active yet");
 
     if (tx.vout.size() == 0)
         throw JSONRPCError(RPC_INVALID_PARAMETER, "TX must have at least one output");

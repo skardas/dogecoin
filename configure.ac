@@ -1230,6 +1230,15 @@ AC_SUBST(BOOST_LIBS)
 AC_SUBST(TESTDEFS)
 AC_SUBST(MINIUPNPC_CPPFLAGS)
 AC_SUBST(MINIUPNPC_LIBS)
+AC_ARG_ENABLE([dip-regtest],
+    [AS_HELP_STRING([--enable-dip-regtest], [build experimental native regtest verifiers (default no)])],
+    [], [enable_dip_regtest=no])
+AM_CONDITIONAL([ENABLE_DIP_REGTEST], [test "x$enable_dip_regtest" = xyes])
+AS_IF([test "x$enable_dip_regtest" = xyes], [
+    PKG_CHECK_MODULES([DIP_OQS], [liboqs = 0.12.0])
+    CPPFLAGS="$CPPFLAGS -DENABLE_DIP_REGTEST $DIP_OQS_CFLAGS"
+    CRYPTO_LIBS="$DIP_OQS_LIBS $CRYPTO_LIBS"
+])
 AC_SUBST(CRYPTO_LIBS)
 AC_SUBST(SSL_LIBS)
 AC_SUBST(EVENT_LIBS)

@@ -32,6 +32,31 @@ func TestCoreP2MRAuxActivation(t *testing.T) {
 	miner := DeterministicKey(1)
 	coreFunding(g, miner.Address)
 	toHeight(t, g, 117, miner.Address)
+	key := mustKey(t, "A", 481)
+	addr := key.Address()
+	checkEarly := func() {
+		t.Helper()
+		for method, params := range map[string][]any{
+			"createauxblock":       {addr},
+			"generatetoaddress":    {1, addr},
+			"createrawtransaction": {[]any{}, map[string]int{addr: 1}},
+		} {
+			if err := c.RPC.Call(nil, method, params...); err == nil {
+				t.Fatalf("%s allowed premature payment", method)
+			}
+		}
+	}
+	sameTip(t, g, c)
+	checkEarly()
+	payment := fundOutputs(t, g, 2, miner, []Output{{Value: coin, PkScript: key.PkScript()}})
+	if err := c.RPC.Call(nil, "signrawtransaction", TxHex(payment), nil, []string{miner.WIF}); err == nil {
+		t.Fatal("Core signed premature payment")
+	}
+	for _, n := range []*Node{c, g} {
+		if _, err := n.SendRawTransaction(TxHex(payment)); err == nil {
+			t.Fatal("early payment relayed")
+		}
+	}
 	// Zero-of-zero CHECKMULTISIG isolates the dummy rule from key checks.
 	ms := []byte{0, 0, 0xae}
 	fund := fundOutputs(t, g, 1, miner, []Output{
@@ -56,4 +81,11 @@ func TestCoreP2MRAuxActivation(t *testing.T) {
 	rejectAux(t, g, c, []*wire.Tx{spend(3, 3)}, BlockOptions{}, "BIP68 one block early")
 	rejectAux(t, g, c, []*wire.Tx{spend(3, wire.SequenceLocktimeTypeFlag|65535)}, BlockOptions{}, "BIP68 relative time")
 	acceptAuxBoth(t, g, c, []*wire.Tx{spend(1, 0, 0), spend(3, 2)}, "empty dummy and exact BIP68 age")
+	var raw string
+	c.Call(&raw, "createrawtransaction", []any{}, map[string]int{addr: 1})
+	mineCore(t, c, addr)
+	var rollback string
+	c.Call(&rollback, "getblockhash", 119)
+	c.Call(nil, "invalidateblock", rollback)
+	checkEarly()
 }
