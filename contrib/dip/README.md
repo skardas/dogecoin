@@ -28,7 +28,7 @@ src/test/test_dogecoin
 ```
 
 Only the interoperability suite needs Python 3, Go (tested with 1.26.3)
-and [DogeGo dip-p2mr at 418c228](https://github.com/skardas/dogego/commit/418c228817cf7ab866d9c0ec0d6948b2f3d1df58)
+and [DogeGo dip-p2mr at 2ca9b2d](https://github.com/skardas/dogego/commit/2ca9b2d4f739bfe50383d5e7e38b30f259821623)
 in the adjacent dogego directory. DogeGo creates and signs test transactions.
 
 ```sh
