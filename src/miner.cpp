@@ -175,6 +175,8 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
     // -promiscuousmempoolflags is used.
     // TODO: replace this with a call to main to assess validity of a mempool
     // transaction (which in most cases can be a no-op).
+    if (PSTBPhaseAt(nHeight) == PSTBPhase::MANDATORY && IsPSTBLegacy(scriptPubKeyIn))
+        throw std::runtime_error("PSTB requires a non-P2PKH mining payout");
     fIncludeWitness = IsWitnessEnabled(pindexPrev, consensus) && fMineWitnessTx;
 
     addPriorityTxs();

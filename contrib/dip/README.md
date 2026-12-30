@@ -1,16 +1,23 @@
-# P2MR regtest experiment
+# Dogecoin Core and DogeGo interoperability on regtest
 
-Use fresh disposable data directories. This is a Linux development build for
-DIP-P2MR (skardas/dips 9ac2023). Mainnet and testnet activation is unavailable.
-The regtest switch is -p2mrheight=120 (example). Changing the height requires
-a fresh chain. Core computes the transaction digests and validates UTXOs.
-DogeGo supplies the signature primitives through a c-archive and signs the
-test transactions. This is not independent verification of those libraries.
-The Core wallet does not generate or manage PQ keys. The harness uses
-full witness blocks. Compact block negotiation is suppressed for this profile.
+This Linux experiment implements [P2MR](https://github.com/skardas/dips/blob/9ac2023/DIP-P2MR.md)
+and [PSTB v2](https://github.com/skardas/dips/blob/9ac2023/DIP-PSTB.md).
+Use disposable data directories and test coins only. Public networks have no activation.
 
-With the standard Core build dependencies, Python 3 and Go as required by
-skardas/dogego at 8dea5dda5bb2fab11edf232346871b8bb640af78, run from the Core root
+Core builds the commitment and release digests from its own UTXO view,
+checks legacy scripts, enforces both height boundaries and validates blocks.
+DogeGo creates the plans and signs payments and refunds. Both nodes use the same
+Go implementations of P-521, SHRINCS and Falcon through a C archive on the Core side.
+These tests cannot independently validate those shared primitives.
+Core has no PQ wallet or package submission RPC. For CPFP, DogeGo accepts the
+package and Core verifies both transactions in the resulting block.
+The harness exchanges full witness blocks with compact block negotiation disabled.
+
+## Build and test
+
+Use the standard Core build dependencies, Python 3, a C compiler and Go
+(tested with Go 1.26.3). Check out [DogeGo dip-pstb at 8dea5dd](https://github.com/skardas/dogego/commit/8dea5dda5bb2fab11edf232346871b8bb640af78)
+next to this repository. Run from the Core root.
 
 ```sh
 go_root=$(cd ../dogego/core && pwd)
@@ -21,15 +28,48 @@ make -j4 LIBS="$PWD/src/libdip.a -ldl -lpthread"
 contrib/dip/test.sh "$go_root"
 ```
 
-Run in an isolated network with loopback enabled. The overlay adds tests
-without modifying the Go checkout. The launcher uses disposable RPC credentials.
-Use a clean Linux checkout of the pinned Go branch (`dip-pstb`) so its
-regtest helpers match this overlay. To run just the cross-node tests, select
-`^TestCore` in the last command of the runner.
+Run in an isolated network with loopback enabled. The runner uses disposable
+RPC credentials and adds tests via a Go overlay without editing DogeGo.
+It runs the Core unit suite, the relevant Go package tests and all regtests.
+Pass `'^TestCore'` as a second argument to restrict the regtest portion to
+cross-node cases. Set `CORE_P2MR_BIN` to an absolute path to a separately
+built `p2mr` daemon to use that binary for first-DIP peers. By default the
+runner uses the same binary with PSTB disabled on those peers.
 
-Core records the schedule in `regtest/dip-heights` on first startup and
-reports current enforcement in `getblockchaininfo.softforks`. An omitted or
-changed height fails startup. The interoperability tests exercise all four
-policies, both relay directions, AuxPoW on both nodes, invalid signature and
-witness commitment rejection, transaction and block budget boundaries,
-disconnect/reconsider, chain verification and restart.
+## Regtest schedules
+
+Use identical flags on Core and DogeGo. Start Core with `-regtest` and
+DogeGo with `-network=regtest`.
+
+- For P2MR alone use `-p2mrheight=120`.
+- For migration use `-p2mrheight=117 -pstbcommitheight=118 -pstbheight=130`.
+
+Core saves the heights in `regtest/dip-heights` before opening the block
+index. An omitted or changed height fails startup. Use a new directory
+for each schedule. Never postpone mandatory enforcement after signing.
+Inspect `getblockchaininfo.softforks` for current enforcement on Core.
+Mempool and mining decisions use the next height.
+
+In the migration example, protected funding starts at 118. Ordinary legacy
+payments continue through 129. From 130 every exact P2PKH spend requires
+a sweep. New exact P2PKH outputs, including change and mining payouts, are
+forbidden. Switch mining to a supported address before that block.
+A commitment confirmed at 119 can fund a sweep at 130. A commitment at
+131 must wait until 141. Coinbase maturity also applies. A refund requires
+a refund key chosen before signing and a 300-block delay from confirmation.
+
+## Coverage
+
+- All four P2MR policies, relay in both directions, AuxPoW from both nodes,
+  invalid signatures, missing witness commitments and shared budget boundaries.
+- Protected and premature funding on competing chains, legacy signature
+  locks, activation, mempool removal, first-block migration, disconnect,
+  reconsideration, compatible P2MR-only peers and restart.
+- Mature and early sweeps, 695 and 696 legacy inputs, a fee-paying child,
+  independent refunds during and after preparation, and conflicting spends.
+
+For the upstream AuxPoW RPC tests, use a separate wallet-enabled Core build
+with Berkeley DB and the Python dependencies in [qa/README.md](../../qa/README.md).
+Run each of `auxpow.py`, `createauxblock.py` and `getauxblock.py` from
+`qa/rpc-tests` with `--srcdir` pointing to that build's `src` directory.
+These upstream tests use ordinary regtest settings.

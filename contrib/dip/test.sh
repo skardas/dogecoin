@@ -13,4 +13,4 @@ src/test/test_dogecoin
 (cd "$go_root" && go build -o "$DOGEGO_REGTEST_BIN" ./cmd/dogego &&
  go test -count=1 -timeout 10m ./consensus/... ./wallet/pstbrecords ./rpc ./node)
 contrib/dip/build-interop.sh "$go_root" "$tmp/interop"
-"$tmp/interop" -test.run '^Test(P2MR|PSTB|Aux|Core)' -test.v -test.timeout 20m
+"$tmp/interop" -test.v -test.timeout 20m -test.run "${2:-.}"

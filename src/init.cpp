@@ -425,6 +425,8 @@ std::string HelpMessage(HelpMessageMode mode)
     strUsage += HelpMessageGroup(_("Debugging/Testing options:"));
 #ifdef ENABLE_DIP_REGTEST
     strUsage += HelpMessageOpt("-p2mrheight=<n>", "Regtest only: first P2MR block. Use a fresh data directory.");
+    strUsage += HelpMessageOpt("-pstbcommitheight=<n>", "Regtest only: first protected commitment block after P2MR");
+    strUsage += HelpMessageOpt("-pstbheight=<n>", "Regtest only: mandatory P2PKH migration at least 10 blocks after preparation starts");
 #endif
     strUsage += HelpMessageOpt("-uacomment=<cmt>", _("Append comment to the user agent string"));
     if (showDebug)
@@ -1169,16 +1171,22 @@ bool AppInitParameterInteraction()
 // chain with a different deployment can change the meaning of spent outputs.
 static bool CheckDipSchedule()
 {
-    if (IsArgSet("-pstbcommitheight") || IsArgSet("-pstbheight"))
-        return InitError("This build does not implement PSTB");
     int32_t hp = 0;
     if (IsArgSet("-p2mrheight") &&
         (!ParseInt32(GetArg("-p2mrheight", ""), &hp) || hp <= 0 || !P2MRScheduled()))
         return InitError("P2MR requires a DIP regtest build and positive -p2mrheight");
+    int32_t hc = 0, hs = 0;
+    if (IsArgSet("-pstbcommitheight") || IsArgSet("-pstbheight")) {
+        if (!hp || !ParseInt32(GetArg("-pstbcommitheight", ""), &hc) ||
+            !ParseInt32(GetArg("-pstbheight", ""), &hs) ||
+            hc <= hp || hs <= hc || hs - hc < PSTB_DELAY || hs > int32_t(LOCKTIME_THRESHOLD))
+            return InitError("PSTB requires regtest P2MR, then -pstbcommitheight, then -pstbheight at least 10 blocks later (maximum 500000000)");
+    }
     if (Params().NetworkIDString() != "regtest") return true;
 
     const fs::path path = GetDataDir() / "dip-heights";
-    const std::string schedule = strprintf("p2mr=%d", hp);
+    std::string schedule = strprintf("p2mr=%d", hp);
+    if (hs) schedule += strprintf(" pstbcommit=%d pstb=%d", hc, hs);
     if (fs::exists(path)) {
         fs::ifstream file(path);
         std::string saved;
@@ -1675,6 +1683,7 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
         // Note that setting NODE_WITNESS is never required: the only downside from not
         // doing so is that after activation, no upgraded nodes will fetch from you.
         nLocalServices = ServiceFlags(nLocalServices | NODE_WITNESS);
+        if (IsArgSet("-pstbheight")) nLocalServices = ServiceFlags(nLocalServices | NODE_PSTB);
         // Only care about others providing witness capabilities if there is a softfork
         // defined.
         nRelevantServices = ServiceFlags(nRelevantServices | NODE_WITNESS);

@@ -101,6 +101,7 @@ BITCOIN_CORE_H = \
   dip.h \
   dipaddress.h \
   dipflags.h \
+  pstb.h \
   core_memusage.h \
   cuckoocache.h \
   dogecoin.cpp \

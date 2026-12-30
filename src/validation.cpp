@@ -2223,7 +2223,8 @@ void static UpdateTip(CBlockIndex *pindexNew, const CChainParams& chainParams) {
     const int oldHeight = chainActive.Height();
     chainActive.SetTip(pindexNew);
     if (P2MRScheduled() && (oldHeight > pindexNew->nHeight ||
-                           pindexNew->nHeight + 1 == GetArg("-p2mrheight", 0))) {
+                           pindexNew->nHeight + 1 == GetArg("-p2mrheight", 0) ||
+                           PSTBPhaseAt(oldHeight + 1) != PSTBPhaseAt(pindexNew->nHeight + 1))) {
         LOCK(mempool.cs);
         CCoinsViewMemPool overlay(pcoinsTip, mempool);
         CCoinsViewCache view(&overlay);
@@ -3067,6 +3068,18 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
 bool IsWitnessEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& params)
 {
     return pindexPrev && P2MRScheduled() && pindexPrev->nHeight + 1 >= GetArg("-p2mrheight", 0);
+}
+
+bool IsPSTBLegacy(const CScript& script)
+{
+    return dip::Legacy(script);
+}
+
+PSTBPhase PSTBPhaseAt(int height)
+{
+    if (!P2MRScheduled() || !IsArgSet("-pstbheight") || height < GetArg("-pstbcommitheight", 0))
+        return PSTBPhase::INACTIVE;
+    return height >= GetArg("-pstbheight", 0) ? PSTBPhase::MANDATORY : PSTBPhase::PREPARING;
 }
 
 bool P2MRScheduled()

@@ -4,6 +4,8 @@
 #define DOGECOIN_DIP_H
 
 #include "crypto/sha256.h"
+#include "crypto/common.h"
+#include "dipflags.h"
 #include "streams.h"
 
 namespace dip {
@@ -77,6 +79,10 @@ inline bool Verify(int suite, const unsigned char* pk, int n, const unsigned cha
     return false;
 #endif
 }
+
+} // namespace dip
+#include "pstb.h"
+namespace dip {
 
 struct Digests {
     uint256 inputs, amounts, scripts, sequences, outputs;
@@ -162,7 +168,20 @@ inline bool Native(const CTransaction& tx, const CCoinsViewCache& view, unsigned
 inline bool Check(const CTransaction& tx, const CCoinsViewCache& view, int height,
                   int64_t& budget, bool verify, bool relay)
 {
+    const PSTBPhase phase = PSTBPhaseAt(height);
+    if (phase == PSTBPhase::MANDATORY) {
+        for (const auto& out : tx.vout)
+            if (Legacy(out.scriptPubKey)) return false;
+    }
     if (tx.IsCoinBase()) return true;
+    if (phase != PSTBPhase::INACTIVE) {
+        for (const auto& in : tx.vin) {
+            const auto& script = view.GetOutputFor(in).scriptPubKey;
+            if ((phase == PSTBPhase::MANDATORY && Legacy(script)) ||
+                (IsRoot(script) && pstb::IsCommitmentSpend(in)))
+                return pstb::Check(tx, view, height, phase, budget, verify);
+        }
+    }
     int64_t cost = 0;
     Digests hashes;
     bool allLegacy = true, reserved = false;
