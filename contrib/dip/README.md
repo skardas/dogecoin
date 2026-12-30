@@ -16,7 +16,9 @@ Expose liboqs via pkg-config and the runtime library path. A scheduled node
 checks the library version and runs known-answer tests before opening the
 chain. A default build cannot enable the experimental schedule.
 
-From the Core root, with the normal build dependencies installed, run
+Use a clean build tree when switching profiles. Run `make clean` before
+reconfiguring a tree built with different compiler flags. From the Core
+root, with the normal build dependencies installed, run
 
 ```sh
 ./autogen.sh
@@ -26,7 +28,7 @@ src/test/test_dogecoin
 ```
 
 Only the interoperability suite needs Python 3, Go (tested with 1.26.3)
-and [DogeGo dip-p2mr at 275262b](https://github.com/skardas/dogego/commit/275262b2e59404948d5e9e7dab7afc02dbb8183b)
+and [DogeGo dip-p2mr at 418c228](https://github.com/skardas/dogego/commit/418c228817cf7ab866d9c0ec0d6948b2f3d1df58)
 in the adjacent dogego directory. DogeGo creates and signs test transactions.
 
 ```sh
@@ -41,7 +43,7 @@ Run in an isolated network with loopback enabled. The overlay adds tests
 without modifying the Go checkout. The launcher uses disposable RPC credentials.
 Use a clean Linux checkout of the pinned Go branch (`dip-p2mr`) so its
 regtest helpers match this overlay. To run just the cross-node tests, select
-`^TestCore` in the last command of the runner.
+`'^TestCore'` as the second argument to `test.sh`.
 
 Core records the schedule in `regtest/dip-heights` on first startup and
 reports current enforcement in `getblockchaininfo.softforks`. An omitted or
