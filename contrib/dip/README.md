@@ -6,27 +6,42 @@ Use disposable data directories and test coins only. Public networks have no act
 
 Core builds the commitment and release digests from its own UTXO view,
 checks legacy scripts, enforces both height boundaries and validates blocks.
-DogeGo creates the plans and signs payments and refunds. Both nodes use the same
-Go implementations of P-521, SHRINCS and Falcon through a C archive on the Core side.
-These tests cannot independently validate those shared primitives.
+DogeGo creates the plans and signs payments and refunds.
 Core has no PQ wallet or package submission RPC. For CPFP, DogeGo accepts the
 package and Core verifies both transactions in the resulting block.
 The harness exchanges full witness blocks with compact block negotiation disabled.
 
 ## Build and test
 
-Use the standard Core build dependencies, Python 3, a C compiler and Go
-(tested with Go 1.26.3). Check out [DogeGo dip-pstb at f94d0e7](https://github.com/skardas/dogego/commit/f94d0e7e606ef19c7fbb46b5f9387658e3b16652)
-next to this repository. Run from the Core root.
+Core verifies signatures without Go or DogeGo. The optional regtest build uses
+OpenSSL (tested with 1.1.1) for P-521, the C++ SHRINCS verifier in
+`src/script/shrincs.cpp` and liboqs 0.12.0 with Falcon-padded-1024 enabled.
+Expose liboqs via pkg-config and the runtime library path. A scheduled node
+checks the library version and runs known-answer tests before opening the
+chain. A default build cannot enable the experimental schedule.
+
+Use a clean build tree when switching profiles. Run `make clean` before
+reconfiguring a tree built with different compiler flags. From the Core
+root, with the normal build dependencies installed, run
 
 ```sh
-go_root=$(cd ../dogego/core && pwd)
-contrib/dip/build-verifier.sh "$go_root"
 ./autogen.sh
-./configure --without-gui --disable-wallet --without-miniupnpc --disable-bench CXXFLAGS="-O0 -g0 -DENABLE_DIP_REGTEST"
-make -j4 LIBS="$PWD/src/libdip.a -ldl -lpthread"
-contrib/dip/test.sh "$go_root"
+./configure --enable-dip-regtest --without-gui --disable-wallet --without-miniupnpc --disable-bench
+make -j4
+src/test/test_dogecoin
 ```
+
+Only the interoperability suite needs Python 3, Go (tested with 1.26.3)
+and [DogeGo dip-pstb at e0fc56d](https://github.com/skardas/dogego/commit/e0fc56d9d32647e52968a61f8d3e2549ae668eea)
+in the adjacent dogego directory. DogeGo creates and signs test transactions.
+
+```sh
+contrib/dip/test.sh ../dogego/core
+```
+
+Payment RPCs wait for a confirmed P2MR activation block. Relay and mining
+check the candidate block height. Early v2 outputs remain possible in
+manually constructed blocks and have no P2MR protection before activation.
 
 Run in an isolated network with loopback enabled. The runner uses disposable
 RPC credentials and adds tests via a Go overlay without editing DogeGo.

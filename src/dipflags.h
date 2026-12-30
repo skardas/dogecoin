@@ -8,6 +8,9 @@ enum class PSTBPhase { INACTIVE, PREPARING, MANDATORY };
 PSTBPhase PSTBPhaseAt(int height);
 class CScript;
 bool IsPSTBLegacy(const CScript& script);
+bool IsP2MROutput(const CScript& script);
+class CMutableTransaction;
+bool HasPrematureP2MRPayment(const CMutableTransaction& tx);
 class CBlock;
 int DipTemplatePrefix(const CBlock& block, int height);
 #endif

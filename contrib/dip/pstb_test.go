@@ -48,6 +48,7 @@ func migrationPeers(t *testing.T) (*Framework, *Node, *Node, *pstbFixture) {
 	fx := legacyFixture(t, g)
 	fundSponsors(t, g, fx.miner)
 	toHeight(t, g, 118, fx.miner.Address)
+	fx.initAddresses(t, g)
 	sameTip(t, g, c)
 	checkDeployment(t, c, "pstbcommit", 118, true)
 	checkDeployment(t, c, "pstb", 130, false)
@@ -66,6 +67,7 @@ func TestCorePSTBPreparationRefund(t *testing.T) {
 	fx := legacyFixture(t, g)
 	fundSponsors(t, g, fx.miner)
 	toHeight(t, g, 118, fx.miner.Address)
+	fx.initAddresses(t, g)
 	addr := newP2MRAddr(t, g, "B", false)
 	rec := signFundedPlan(t, g, fx.sweepInputs, fx.sweepWIFs, fx.migAddr, map[string]any{fx.destAddr: 109.9}, nil, coin/10, addr)
 	pub := publishFundedPlan(t, g, 2, rec["scriptPubKey"].(string), coin/10)
@@ -109,6 +111,7 @@ func TestCorePSTBAuxBudget(t *testing.T) {
 	for i := range inputs {
 		inputs[i] = outRef(TxIDHex(fund), uint32(i))
 	}
+	prepareP2MR(t, g, miner)
 	mig, dest := newP2MRAddr(t, g, "B", false), newP2MRAddr(t, g, "D", false)
 	activateMigration(t, g, miner, dest)
 	payments := map[string]any{dest: 693.9}
@@ -156,6 +159,7 @@ func TestCorePSTBAnchorBranch(t *testing.T) {
 	toHeight(t, g, 116, fx.miner.Address)
 	relayBlocks(t, g, c)
 	toHeight(t, g, 118, fx.miner.Address)
+	fx.initAddresses(t, g)
 	outputs := map[string]any{fx.destAddr: 109.9}
 	rec := createRecord(t, g, fx.sweepInputs, fx.sweepWIFs, fx.migAddr, outputs)
 	pub := publishRecord(t, g, 2, fx.miner, rec["scriptPubKey"].(string))

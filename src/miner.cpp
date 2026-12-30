@@ -177,7 +177,10 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
     // transaction (which in most cases can be a no-op).
     if (PSTBPhaseAt(nHeight) == PSTBPhase::MANDATORY && IsPSTBLegacy(scriptPubKeyIn))
         throw std::runtime_error("PSTB requires a non-P2PKH mining payout");
-    fIncludeWitness = IsWitnessEnabled(pindexPrev, consensus) && fMineWitnessTx;
+    const bool witnessActive = IsWitnessEnabled(pindexPrev, consensus);
+    if (!witnessActive && P2MRScheduled() && IsP2MROutput(scriptPubKeyIn))
+        throw std::runtime_error("P2MR payout before activation");
+    fIncludeWitness = witnessActive && fMineWitnessTx;
 
     addPriorityTxs();
     int nPackagesSelected = 0;
