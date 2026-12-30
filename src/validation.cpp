@@ -1926,9 +1926,11 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
         nLockTimeFlags |= LOCKTIME_VERIFY_SEQUENCE;
     }
 
-    // Start enforcing WITNESS rules using versionbits logic.
+    // The opt-in regtest profile activates BIP68 and BIP147 at H_P.
+    // BIP112 and BIP113 keep their existing deployment conditions.
     if (IsWitnessEnabled(pindex->pprev, consensus)) {
-        flags |= SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_P2SH;
+        nLockTimeFlags |= LOCKTIME_VERIFY_SEQUENCE;
+        flags |= SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_NULLDUMMY;
         // Price the entire candidate before queueing any script checks.
         CCoinsViewCache scratch(&view);
         int64_t budget = 0;
@@ -1940,7 +1942,6 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
                 return state.DoS(100, false, REJECT_INVALID, "bad-dip-frame-or-budget");
             UpdateCoins(candidate, scratch, pindex->nHeight);
         }
-        flags |= SCRIPT_VERIFY_NULLDUMMY;
     }
 
     int64_t nTime2 = GetTimeMicros(); nTimeForks += nTime2 - nTime1;
