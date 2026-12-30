@@ -32,7 +32,7 @@ src/test/test_dogecoin
 ```
 
 Only the interoperability suite needs Python 3, Go (tested with 1.26.3)
-and [DogeGo dip-pstb at e0fc56d](https://github.com/skardas/dogego/commit/e0fc56d9d32647e52968a61f8d3e2549ae668eea)
+and [DogeGo dip-pstb at e3354bf](https://github.com/skardas/dogego/commit/e3354bf342bbd2276c9045f856124f925512f856)
 in the adjacent dogego directory. DogeGo creates and signs test transactions.
 
 ```sh
