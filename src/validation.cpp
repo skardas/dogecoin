@@ -1926,9 +1926,11 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
         nLockTimeFlags |= LOCKTIME_VERIFY_SEQUENCE;
     }
 
-    // Start enforcing WITNESS rules using versionbits logic.
+    // The opt-in regtest profile activates BIP68 and BIP147 at H_P.
+    // BIP112 and BIP113 keep their existing deployment conditions.
     if (IsWitnessEnabled(pindex->pprev, consensus)) {
-        flags |= SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_P2SH;
+        nLockTimeFlags |= LOCKTIME_VERIFY_SEQUENCE;
+        flags |= SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_NULLDUMMY;
         // Price the entire candidate before queueing any script checks.
         CCoinsViewCache scratch(&view);
         int64_t budget = 0;
@@ -1940,7 +1942,6 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
                 return state.DoS(100, false, REJECT_INVALID, "bad-dip-frame-or-budget");
             UpdateCoins(candidate, scratch, pindex->nHeight);
         }
-        flags |= SCRIPT_VERIFY_NULLDUMMY;
     }
 
     int64_t nTime2 = GetTimeMicros(); nTimeForks += nTime2 - nTime1;
@@ -3065,9 +3066,15 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
     return true;
 }
 
+// Both witness validation and BIP68 are mandatory from this height.
+static bool DipRegtestActive(int height)
+{
+    return P2MRScheduled() && height >= GetArg("-p2mrheight", 0);
+}
+
 bool IsWitnessEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& params)
 {
-    return pindexPrev && P2MRScheduled() && pindexPrev->nHeight + 1 >= GetArg("-p2mrheight", 0);
+    return pindexPrev && DipRegtestActive(pindexPrev->nHeight + 1);
 }
 
 bool IsPSTBLegacy(const CScript& script)
@@ -3077,7 +3084,7 @@ bool IsPSTBLegacy(const CScript& script)
 
 PSTBPhase PSTBPhaseAt(int height)
 {
-    if (!P2MRScheduled() || !IsArgSet("-pstbheight") || height < GetArg("-pstbcommitheight", 0))
+    if (!DipRegtestActive(height) || !IsArgSet("-pstbheight") || height < GetArg("-pstbcommitheight", 0))
         return PSTBPhase::INACTIVE;
     return height >= GetArg("-pstbheight", 0) ? PSTBPhase::MANDATORY : PSTBPhase::PREPARING;
 }

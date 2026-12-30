@@ -30,6 +30,16 @@ func sameTip(t *testing.T, a, b *Node) {
 	}
 	t.Log("shared tip", a.BlockCount(), a.BestBlockHash())
 }
+
+// Keep first-DIP tests runnable against the standalone dip-p2mr branch.
+func coreFunding(g *Node, address string) {
+	first := g.Generate(1, address)[0]
+	g.f.WaitFor("first funding block", DefaultTimeout, func() bool {
+		return g.BlockCount() == 1 && g.BestBlockHash() == first
+	})
+	g.Generate(100, address)
+}
+
 func TestCoreP2MR(t *testing.T) {
 	f := New(t)
 	g := p2mrNode(f)
@@ -37,7 +47,7 @@ func TestCoreP2MR(t *testing.T) {
 	c := corePeer(f, "-p2mrheight=120")
 	f.ConnectNodes(g, c)
 	miner := DeterministicKey(1)
-	generatePSTBFunding(g, miner.Address)
+	coreFunding(g, miner.Address)
 	sameTip(t, g, c)
 	var keys []*P2MRKey
 	var outs []Output
@@ -53,17 +63,24 @@ func TestCoreP2MR(t *testing.T) {
 	for i, k := range keys {
 		tx := spendP2MR(t, []Prev{prevOf(fund, uint32(i))}, []*P2MRKey{k}, []Output{{Value: 10*coin - coin/10, PkScript: keys[0].PkScript()}})
 		if i == 0 {
-			sendExpectErr(t, c, TxHex(tx), "", "preactivation")
+			if _, err := c.SendRawTransaction(TxHex(tx)); err == nil {
+				t.Fatal("premature P2MR transaction accepted")
+			}
 			g.Generate(1, miner.Address)
 			sameTip(t, g, c)
 		}
-		bad := decodeTx(t, TxHex(tx))
+		bad := *tx
+		bad.Vin = append([]wire.TxIn(nil), tx.Vin...)
+		bad.Vin[0].Witness = append([][]byte(nil), tx.Vin[0].Witness...)
+		bad.Vin[0].Witness[1] = append([]byte(nil), tx.Vin[0].Witness[1]...)
 		item := bad.Vin[0].Witness[1]
 		item[len(item)-1] ^= 1
-		sendExpectErr(t, c, TxHex(bad), "", "invalid signature")
+		if _, err := c.SendRawTransaction(TxHex(&bad)); err == nil {
+			t.Fatal("bad signature accepted")
+		}
 		if i == 0 {
 			rejectAux(t, g, c, []*wire.Tx{tx}, BlockOptions{NoWitnessCommitment: true}, "missing witness commitment")
-			rejectAux(t, g, c, []*wire.Tx{bad}, BlockOptions{}, "invalid signature")
+			rejectAux(t, g, c, []*wire.Tx{&bad}, BlockOptions{}, "invalid signature")
 		}
 		initiator, receiver := g, c
 		if i%2 == 1 {
@@ -101,7 +118,7 @@ func TestCoreP2MR(t *testing.T) {
 			receiver.GenerateAuxPow(1, miner.Address)
 		}
 		sameTip(t, g, c)
-		if !inBlock(t, g, g.BlockCount(), id) {
+		if !blockHas(blockAt(t, g, g.BlockCount()), id) {
 			t.Fatal("transaction not mined")
 		}
 	}

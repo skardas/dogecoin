@@ -1,7 +1,7 @@
 # Dogecoin Core and DogeGo interoperability on regtest
 
-This Linux experiment implements [P2MR](https://github.com/skardas/dips/blob/9ac2023/DIP-P2MR.md)
-and [PSTB v2](https://github.com/skardas/dips/blob/9ac2023/DIP-PSTB.md).
+This Linux experiment implements [P2MR](https://github.com/skardas/dips/blob/7ea26be/DIP-P2MR.md)
+and [PSTB v2](https://github.com/skardas/dips/blob/7ea26be/DIP-PSTB.md).
 Use disposable data directories and test coins only. Public networks have no activation.
 
 Core builds the commitment and release digests from its own UTXO view,
@@ -16,7 +16,7 @@ The harness exchanges full witness blocks with compact block negotiation disable
 ## Build and test
 
 Use the standard Core build dependencies, Python 3, a C compiler and Go
-(tested with Go 1.26.3). Check out [DogeGo dip-pstb at 8dea5dd](https://github.com/skardas/dogego/commit/8dea5dda5bb2fab11edf232346871b8bb640af78)
+(tested with Go 1.26.3). Check out [DogeGo dip-pstb at f94d0e7](https://github.com/skardas/dogego/commit/f94d0e7e606ef19c7fbb46b5f9387658e3b16652)
 next to this repository. Run from the Core root.
 
 ```sh
@@ -37,6 +37,12 @@ built `p2mr` daemon to use that binary for first-DIP peers. By default the
 runner uses the same binary with PSTB disabled on those peers.
 
 ## Regtest schedules
+
+Start a fresh chain when moving from the earlier profile. From the first
+P2MR block, both implementations enforce BIP68 and BIP147 NULLDUMMY,
+including on transactions without witnesses. Both PSTB phases inherit
+these rules. Every sweep also requires strict DER with hash type 0x81
+even if the ordinary BIP66 height has not been reached.
 
 Use identical flags on Core and DogeGo. Start Core with `-regtest` and
 DogeGo with `-network=regtest`.
@@ -60,6 +66,9 @@ a refund key chosen before signing and a 300-block delay from confirmation.
 
 ## Coverage
 
+- Identical AuxPoW candidates submitted to disconnected nodes at the
+  P2MR and PSTB boundaries. The tests check both tips, relative locks,
+  empty and nonempty multisig dummy items, DER framing and hash type.
 - All four P2MR policies, relay in both directions, AuxPoW from both nodes,
   invalid signatures, missing witness commitments and shared budget boundaries.
 - Protected and premature funding on competing chains, legacy signature

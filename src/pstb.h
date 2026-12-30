@@ -55,6 +55,7 @@ inline bool LegacyKey(const CScript& s, Bytes& pk)
     if (n < 9 || n > 73 || s.size() < n + 2 || s[n] != 0x81) return false;
     const size_t len = s[n+1];
     if ((len != 33 && len != 65) || s.size() != n + 2 + len) return false;
+    // Enforce BIP66 on both template forms even below the ordinary DER height.
     if (!CheckSignatureEncoding(Bytes(s.begin()+1, s.begin()+1+n), SCRIPT_VERIFY_DERSIG, nullptr))
         return false;
     pk.assign(s.begin()+2+n, s.end());

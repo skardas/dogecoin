@@ -18,7 +18,7 @@ func TestCoreP2MRAuxBudget(t *testing.T) {
 	c := corePeer(f, "-p2mrheight=120")
 	f.ConnectNodes(g, c)
 	miner := DeterministicKey(1)
-	generatePSTBFunding(g, miner.Address)
+	coreFunding(g, miner.Address)
 	a, falcon := mustKey(t, "A", 410), mustKey(t, "C", 411)
 	const per = 42
 	var outs []Output

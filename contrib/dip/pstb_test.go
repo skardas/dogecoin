@@ -188,6 +188,44 @@ func TestCorePSTBAnchorBranch(t *testing.T) {
 	}
 }
 
+// At 130 ordinary BIP66 is still inactive. The sweep itself must require
+// strict DER and 0x81 before checking a changed record or release signature.
+func TestCorePSTBAuxDER(t *testing.T) {
+	f, g, c, fx := migrationPeers(t)
+	outputs := map[string]any{fx.destAddr: 109.9}
+	rec := createRecord(t, g, fx.sweepInputs, fx.sweepWIFs, fx.migAddr, outputs)
+	pub := publishRecord(t, g, 2, fx.miner, rec["scriptPubKey"].(string))
+	mineOK(t, g, []*wire.Tx{pub}, BlockOptions{})
+	toHeight(t, g, 129, fx.miner.Address)
+	sameTip(t, g, c)
+	f.DisconnectNodes(g, c)
+	anchor := getAnchor(t, g, TxIDHex(pub), rec)["anchor"]
+	raw := mustSweep(t, g, fx.sweepInputs, outputs, fx.sweepWIFs, anchor, nil)["hex"].(string)
+	for _, change := range []string{"bad DER length", "wrong hash type"} {
+		tx := decodeTx(t, raw)
+		script := tx.Vin[1].Script
+		if change == "bad DER length" {
+			script[2]--
+		} else {
+			script[script[0]] = 1
+		}
+		candidate := auxCandidate(t, g, []*wire.Tx{tx}, BlockOptions{})
+		for _, n := range []*Node{c, g} {
+			want := "bad-dip-frame-or-budget"
+			if n == g {
+				want = "pstb-bad-scriptsig"
+			}
+			before := n.BestBlockHash()
+			why, err := SubmitBlock(n, candidate)
+			if err != nil || !strings.Contains(why, want) || n.BestBlockHash() != before {
+				t.Fatalf("%s: node %d expected %s, got %q %v", change, n.Index, want, why, err)
+			}
+			t.Logf("%s: node %d rejected %s", change, n.Index, why)
+		}
+	}
+	acceptAuxBoth(t, g, c, []*wire.Tx{decodeTx(t, raw)}, "strict DER sweep at 130")
+}
+
 func TestCorePSTBAuxCutover(t *testing.T) {
 	f, g, c, fx := migrationPeers(t)
 	// Follow the same blocks with first-DIP rules only.
