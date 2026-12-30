@@ -13,19 +13,23 @@ With the standard Core build dependencies, Python 3 and Go as required by
 skardas/dogego at 8dea5dda5bb2fab11edf232346871b8bb640af78, run from the Core root
 
 ```sh
-go_root=$(cd ../dogego-pstb/core && pwd)
+go_root=$(cd ../dogego/core && pwd)
 contrib/dip/build-verifier.sh "$go_root"
 ./autogen.sh
 ./configure --without-gui --disable-wallet --without-miniupnpc --disable-bench CXXFLAGS="-O0 -g0 -DENABLE_DIP_REGTEST"
 make -j4 LIBS="$PWD/src/libdip.a -ldl -lpthread"
-src/test/test_dogecoin
-d=$(mktemp -d)
-(cd "$go_root" && go build -o "$d/dogego" ./cmd/dogego)
-contrib/dip/build-interop.sh "$go_root" "$d/test"
-export CORE_LAUNCHER="$PWD/contrib/dip/core-node.sh" CORE_BIN="$PWD/src/dogecoind"
-export DOGEGO_REGTEST_BIN="$d/dogego"
-"$d/test" -test.run '^TestCore' -test.v
+contrib/dip/test.sh "$go_root"
 ```
 
 Run in an isolated network with loopback enabled. The overlay adds tests
 without modifying the Go checkout. The launcher uses disposable RPC credentials.
+Use a clean Linux checkout of the pinned Go branch (`dip-pstb`) so its
+regtest helpers match this overlay. To run just the cross-node tests, select
+`^TestCore` in the last command of the runner.
+
+Core records the schedule in `regtest/dip-heights` on first startup and
+reports current enforcement in `getblockchaininfo.softforks`. An omitted or
+changed height fails startup. The interoperability tests exercise all four
+policies, both relay directions, AuxPoW on both nodes, invalid signature and
+witness commitment rejection, transaction and block budget boundaries,
+disconnect/reconsider, chain verification and restart.

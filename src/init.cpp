@@ -5,11 +5,12 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #if defined(HAVE_CONFIG_H)
-#include "dipflags.h"
 #include "config/bitcoin-config.h"
 #endif
 
 #include "init.h"
+#include "dipflags.h"
+#include "utilstrencodings.h"
 
 #include "addrman.h"
 #include "amount.h"
@@ -422,6 +423,9 @@ std::string HelpMessage(HelpMessageMode mode)
 #endif
 
     strUsage += HelpMessageGroup(_("Debugging/Testing options:"));
+#ifdef ENABLE_DIP_REGTEST
+    strUsage += HelpMessageOpt("-p2mrheight=<n>", "Regtest only: first P2MR block. Use a fresh data directory.");
+#endif
     strUsage += HelpMessageOpt("-uacomment=<cmt>", _("Append comment to the user agent string"));
     if (showDebug)
     {
@@ -1161,6 +1165,37 @@ bool AppInitParameterInteraction()
     return true;
 }
 
+// Called under the process lock before opening the block index. Replaying a
+// chain with a different deployment can change the meaning of spent outputs.
+static bool CheckDipSchedule()
+{
+    if (IsArgSet("-pstbcommitheight") || IsArgSet("-pstbheight"))
+        return InitError("This build does not implement PSTB");
+    int32_t hp = 0;
+    if (IsArgSet("-p2mrheight") &&
+        (!ParseInt32(GetArg("-p2mrheight", ""), &hp) || hp <= 0 || !P2MRScheduled()))
+        return InitError("P2MR requires a DIP regtest build and positive -p2mrheight");
+    if (Params().NetworkIDString() != "regtest") return true;
+
+    const fs::path path = GetDataDir() / "dip-heights";
+    const std::string schedule = strprintf("p2mr=%d", hp);
+    if (fs::exists(path)) {
+        fs::ifstream file(path);
+        std::string saved;
+        if (!std::getline(file, saved) || saved != schedule || file.peek() != EOF || file.bad())
+            return InitError("DIP heights changed or missing. Restore the original flags or use a fresh regtest directory.");
+    } else if (hp) {
+        if (fs::exists(GetDataDir() / "blocks" / "index"))
+            return InitError("Use a fresh regtest directory for DIP activation");
+        const fs::path tmp = GetDataDir() / "dip-heights.tmp";
+        fs::ofstream file(tmp);
+        file << schedule << '\n';
+        file.close();
+        if (!file || !RenameOver(tmp, path)) return InitError("Could not save DIP heights");
+    }
+    return true;
+}
+
 static bool LockDataDirectory(bool probeOnly)
 {
     std::string strDataDir = GetDataDir().string();
@@ -1212,6 +1247,8 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
         // Detailed error printed inside LockDataDirectory
         return false;
     }
+
+    if (!CheckDipSchedule()) return false;
 
 #ifndef WIN32
     CreatePidFile(GetPidFile(), getpid());
@@ -1631,8 +1668,6 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
         }
     }
 
-    if (IsArgSet("-p2mrheight") && !P2MRScheduled())
-        return InitError("P2MR requires a DIP regtest build and positive -p2mrheight");
     if (P2MRScheduled() || chainparams.GetConsensus(0).vDeployments[Consensus::DEPLOYMENT_SEGWIT].nTimeout != 0) {
         // Only advertise witness capabilities if they have a reasonable start time.
         // This allows us to have the code merged without a defined softfork, by setting its

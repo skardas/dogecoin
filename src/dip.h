@@ -8,6 +8,16 @@
 
 namespace dip {
 using Bytes = std::vector<unsigned char>;
+constexpr int64_t MAX_INPUT_COST = 16000;
+constexpr int64_t MAX_TX_COST = 40000;
+constexpr int64_t MAX_BLOCK_COST = 400000;
+
+inline bool Charge(int64_t& total, int64_t cost, int64_t limit)
+{
+    if (cost < 0 || cost > limit || total < 0 || total > limit - cost) return false;
+    total += cost;
+    return true;
+}
 struct Buffer : CDataStream {
     Buffer() : CDataStream(SER_NETWORK, PROTOCOL_VERSION | SERIALIZE_TRANSACTION_NO_WITNESS) {}
     void Raw(const Bytes& v) { if (!v.empty()) write((const char*)v.data(), v.size()); }
@@ -105,7 +115,7 @@ struct Digests {
 };
 
 inline bool Native(const CTransaction& tx, const CCoinsViewCache& view, unsigned i,
-                   Digests& hashes, int& cost, bool verify, bool relay)
+                   Digests& hashes, int64_t& cost, bool verify, bool relay)
 {
     const auto& in = tx.vin[i];
     const auto& w = in.scriptWitness.stack;
@@ -124,6 +134,7 @@ inline bool Native(const CTransaction& tx, const CCoinsViewCache& view, unsigned
     unsigned clauses = body[1];
     if ((clauses != 1 && clauses != 2) || count != 3+clauses || body.size() != 2+35*clauses) return false;
     if (clauses == 2 && (body[2] != 4 || body[37] != 6)) return false;
+    int64_t inputCost = 0;
     for (unsigned j=0; j<clauses; ++j) {
         const auto* clause = &body[2+35*j];
         const auto& item = w[j+1];
@@ -136,7 +147,7 @@ inline bool Native(const CTransaction& tx, const CCoinsViewCache& view, unsigned
         size_t m = item.size()-1-n;
         int charge = suite == 4 ? Shrincs(sig,m) : suite == 5 ? (m == 132 ? 2650 : 0) : (m == 1280 ? 350 : 0);
         if (!charge) return false;
-        cost += charge;
+        if (!Charge(inputCost, charge, MAX_INPUT_COST) || !Charge(cost, charge, MAX_TX_COST)) return false;
         uint256 key = Key(suite, Bytes(pk,pk+n));
         if (!Match(key,clause+3)) return false;
         if (verify) {
@@ -149,10 +160,10 @@ inline bool Native(const CTransaction& tx, const CCoinsViewCache& view, unsigned
 }
 
 inline bool Check(const CTransaction& tx, const CCoinsViewCache& view, int height,
-                  int& budget, bool verify, bool relay)
+                  int64_t& budget, bool verify, bool relay)
 {
     if (tx.IsCoinBase()) return true;
-    int cost = 0;
+    int64_t cost = 0;
     Digests hashes;
     bool allLegacy = true, reserved = false;
     for (unsigned i=0; i<tx.vin.size(); ++i) {
@@ -168,13 +179,11 @@ inline bool Check(const CTransaction& tx, const CCoinsViewCache& view, int heigh
             allLegacy = false;
             if (IsRoot(script)) {
                 if (!Native(tx,view,i,hashes,cost,verify,relay)) return false;
-                if (cost > 40000) return false;
             }
         }
     }
     if (reserved && !allLegacy) return false;
-    budget += cost;
-    return budget <= 400000;
+    return Charge(budget, cost, MAX_BLOCK_COST);
 }
 } // namespace dip
 #endif

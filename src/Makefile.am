@@ -98,6 +98,9 @@ BITCOIN_CORE_H = \
   compressor.h \
   consensus/consensus.h \
   core_io.h \
+  dip.h \
+  dipaddress.h \
+  dipflags.h \
   core_memusage.h \
   cuckoocache.h \
   dogecoin.cpp \

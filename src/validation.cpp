@@ -743,9 +743,8 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
         }
 
         if (witnessEnabled) {
-            int budget = 0, checked = 0;
-            if (!dip::Check(tx, view, chainActive.Height()+1, budget, false, true) ||
-                !dip::Check(tx, view, chainActive.Height()+1, checked, true, true))
+            int64_t budget = 0;
+            if (!dip::Check(tx, view, chainActive.Height()+1, budget, false, true))
                 return state.Invalid(false, REJECT_INVALID, "bad-dip-spend");
         }
         // Check for non-standard pay-to-script-hash in inputs
@@ -991,7 +990,13 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
         // Check against previous transactions
         // This is done last to help prevent CPU exhaustion denial-of-service attacks.
         PrecomputedTransactionData txdata(tx);
-        if (witnessEnabled) scriptVerifyFlags |= SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_P2SH;
+        // Keep expensive signature checks behind the fee and replacement checks.
+        if (witnessEnabled) {
+            int64_t checked = 0;
+            if (!dip::Check(tx, view, chainActive.Height()+1, checked, true, true))
+                return state.Invalid(false, REJECT_INVALID, "bad-dip-spend");
+            scriptVerifyFlags |= SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_P2SH;
+        }
         if (!CheckInputs(tx, state, view, true, scriptVerifyFlags, true, txdata)) {
             // SCRIPT_VERIFY_CLEANSTACK requires SCRIPT_VERIFY_WITNESS, so we
             // need to turn both off, and compare against just turning off CLEANSTACK
@@ -1926,7 +1931,7 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
         flags |= SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_P2SH;
         // Price the entire candidate before queueing any script checks.
         CCoinsViewCache scratch(&view);
-        int budget = 0;
+        int64_t budget = 0;
         for (const auto& ref : block.vtx) {
             const auto& candidate = *ref;
             if (!candidate.IsCoinBase() && !Consensus::CheckTxInputs(chainparams, candidate, state, scratch, pindex->nHeight))
@@ -1960,7 +1965,7 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
         const CTransaction &tx = *(block.vtx[i]);
 
         if (flags & SCRIPT_VERIFY_P2MR) {
-            int cost = 0;
+            int64_t cost = 0;
             if (!dip::Check(tx, view, pindex->nHeight, cost, true, false))
                 return state.DoS(100, false, REJECT_INVALID, "bad-dip-spend");
         }
@@ -2203,7 +2208,7 @@ void PruneAndFlush() {
 int DipTemplatePrefix(const CBlock& block, int height)
 {
     CCoinsViewCache view(pcoinsTip);
-    int budget = 0;
+    int64_t budget = 0;
     unsigned i = 1;
     for (; i < block.vtx.size(); ++i) {
         const CTransaction& tx = *block.vtx[i];
@@ -2228,7 +2233,7 @@ void static UpdateTip(CBlockIndex *pindexNew, const CChainParams& chainParams) {
         for (const auto& id : ids) {
             CTransactionRef tx = mempool.get(id);
             if (!tx) continue;
-            int budget = 0;
+            int64_t budget = 0;
             if (next < GetArg("-p2mrheight", 0) ? tx->HasWitness() :
                 (!view.HaveInputs(*tx) || !dip::Check(*tx, view, next, budget, true, true)))
                 mempool.removeRecursive(*tx, MemPoolRemovalReason::REORG);

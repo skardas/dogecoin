@@ -234,6 +234,10 @@ inline void UnserializeTransaction(TxType& tx, Stream& s) {
         for (size_t i = 0; i < tx.vin.size(); i++) {
             s >> tx.vin[i].scriptWitness.stack;
         }
+#ifdef ENABLE_DIP_REGTEST
+        // BIP144: an entirely empty witness must use legacy serialization.
+        if (!tx.HasWitness()) throw std::ios_base::failure("Superfluous witness record");
+#endif
     }
     if (flags) {
         /* Unknown flag in the serialization */

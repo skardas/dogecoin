@@ -3,10 +3,15 @@
 package regtest
 
 import (
-	"dogego/wire"
+	"context"
+	"encoding/hex"
 	"os"
+	"os/exec"
+	"strings"
 	"testing"
 	"time"
+
+	"dogego/wire"
 )
 
 func corePeer(f *Framework, extra ...string) *Node {
@@ -56,6 +61,10 @@ func TestCoreP2MR(t *testing.T) {
 		item := bad.Vin[0].Witness[1]
 		item[len(item)-1] ^= 1
 		sendExpectErr(t, c, TxHex(bad), "", "invalid signature")
+		if i == 0 {
+			rejectAux(t, g, c, []*wire.Tx{tx}, BlockOptions{NoWitnessCommitment: true}, "missing witness commitment")
+			rejectAux(t, g, c, []*wire.Tx{bad}, BlockOptions{}, "invalid signature")
+		}
 		initiator, receiver := g, c
 		if i%2 == 1 {
 			initiator, receiver = c, g
@@ -96,6 +105,7 @@ func TestCoreP2MR(t *testing.T) {
 			t.Fatal("transaction not mined")
 		}
 	}
+	checkDeployment(t, c, "p2mr", 120, true)
 	tip := c.BestBlockHash()
 	c.Call(nil, "invalidateblock", tip)
 	if c.BlockCount() != 122 {
@@ -108,6 +118,78 @@ func TestCoreP2MR(t *testing.T) {
 	if !ok {
 		t.Fatal("verifychain failed")
 	}
+	restartCore(t, c, tip, "-p2mrheight=121")
+}
+
+// Build one merged-mined candidate and submit identical bytes to both nodes.
+func auxCandidate(t *testing.T, n *Node, txs []*wire.Tx, opts BlockOptions) []byte {
+	t.Helper()
+	raw, _, err := BuildBlock(n, txs, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw[1] |= 1 // AuxPoW version bit
+	proof, err := SolveAuxBlock(BlockHashDisplay(raw), "207fffff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	aux, err := hex.DecodeString(proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append(append(raw[:80:80], aux...), raw[80:]...)
+}
+
+func rejectAux(t *testing.T, g, c *Node, txs []*wire.Tx, opts BlockOptions, name string) {
+	t.Helper()
+	sameTip(t, g, c)
+	raw := auxCandidate(t, g, txs, opts)
+	for _, n := range []*Node{c, g} {
+		tip := n.BestBlockHash()
+		var reason any
+		err := n.RPC.Call(&reason, "submitblock", hex.EncodeToString(raw))
+		if err != nil || reason == nil || reason == "" || n.BestBlockHash() != tip {
+			t.Fatalf("%s: node %d unexpected response %v, %v", name, n.Index, reason, err)
+		}
+		t.Logf("%s: node %d rejected %v", name, n.Index, reason)
+	}
+}
+
+func restartCore(t *testing.T, c *Node, tip string, changed ...string) {
+	t.Helper()
+	c.Stop()
+	args := append([]string{"-regtest", "-datadir=" + c.DataDir}, changed...)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, os.Getenv("CORE_BIN"), args...).CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "DIP heights changed") {
+		t.Fatalf("changed deployment not rejected: %v %s", err, out)
+	}
+	old := c.f.bin
+	defer func() { c.f.bin = old }()
+	c.f.bin = os.Getenv("CORE_LAUNCHER")
+	c.Start()
+	if c.BestBlockHash() != tip {
+		t.Fatal("Core restart lost chain tip")
+	}
+}
+
+func checkDeployment(t *testing.T, c *Node, name string, height int64, active bool) {
+	t.Helper()
+	var info struct {
+		Softforks []struct {
+			ID     string
+			Height int64
+			Reject struct{ Status bool }
+		}
+	}
+	c.Call(&info, "getblockchaininfo")
+	for _, d := range info.Softforks {
+		if d.ID == name && d.Height == height && d.Reject.Status == active {
+			return
+		}
+	}
+	t.Fatalf("wrong deployment %s at tip %d: %+v", name, c.BlockCount(), info)
 }
 
 func mineCore(t *testing.T, c *Node, address string) {

@@ -1,1 +1,2 @@
 src/clientversion.cpp export-subst
+contrib/dip/*.sh text eol=lf
