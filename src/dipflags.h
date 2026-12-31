@@ -10,7 +10,10 @@ bool P2MRScheduled();
 int64_t P2MRHeight();
 int DipDelay();
 const char* DipHrp();
-constexpr int PSTB_DELAY = 10; // Regtest only.
+// PSTB heights (0 when unassigned) and the refund delay 30 N.
+int64_t PSTBCommitHeight();
+int64_t PSTBHeight();
+uint32_t RefundDelay();
 enum class PSTBPhase { INACTIVE, PREPARING, MANDATORY };
 PSTBPhase PSTBPhaseAt(int height);
 class CScript;

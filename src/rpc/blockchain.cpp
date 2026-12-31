@@ -1275,9 +1275,9 @@ UniValue getblockchaininfo(const JSONRPCRequest& request)
             softforks.push_back(entry);
         };
         addDeployment("p2mr", P2MRHeight());
-        if (IsArgSet("-pstbheight")) {
-            addDeployment("pstbcommit", GetArg("-pstbcommitheight", 0));
-            addDeployment("pstb", GetArg("-pstbheight", 0));
+        if (PSTBHeight() > 0) {
+            addDeployment("pstbcommit", PSTBCommitHeight());
+            addDeployment("pstb", PSTBHeight());
         }
     }
     obj.pushKV("softforks",             softforks);

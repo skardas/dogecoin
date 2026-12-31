@@ -3092,9 +3092,9 @@ bool IsPSTBLegacy(const CScript& script)
 
 PSTBPhase PSTBPhaseAt(int height)
 {
-    if (!DipRegtestActive(height) || !IsArgSet("-pstbheight") || height < GetArg("-pstbcommitheight", 0))
+    if (!DipRegtestActive(height) || PSTBHeight() <= 0 || height < PSTBCommitHeight())
         return PSTBPhase::INACTIVE;
-    return height >= GetArg("-pstbheight", 0) ? PSTBPhase::MANDATORY : PSTBPhase::PREPARING;
+    return height >= PSTBHeight() ? PSTBPhase::MANDATORY : PSTBPhase::PREPARING;
 }
 
 bool IsP2MROutput(const CScript& script)
@@ -3120,6 +3120,24 @@ int64_t P2MRHeight()
 #endif
     return DIP_HEIGHT_UNASSIGNED;
 }
+
+int64_t PSTBCommitHeight()
+{
+#ifdef ENABLE_DIP_REGTEST
+    if (Params().NetworkIDString() == "regtest") return GetArg("-pstbcommitheight", 0);
+#endif
+    return DIP_HEIGHT_UNASSIGNED;
+}
+
+int64_t PSTBHeight()
+{
+#ifdef ENABLE_DIP_REGTEST
+    if (Params().NetworkIDString() == "regtest") return GetArg("-pstbheight", 0);
+#endif
+    return DIP_HEIGHT_UNASSIGNED;
+}
+
+uint32_t RefundDelay() { return 30 * DipDelay(); }
 
 int DipDelay()
 {

@@ -7,7 +7,6 @@
 namespace dip {
 namespace pstb {
 constexpr unsigned char CONTROL = 0xd7;
-constexpr uint32_t REFUND_DELAY = 30 * PSTB_DELAY;
 
 inline bool IsCommitmentSpend(const CTxIn& in)
 {
@@ -33,7 +32,7 @@ inline bool Refund(const CTransaction& tx, const CTxOut& funding, const uint256&
 {
     const auto& in = tx.vin.back();
     const auto& w = in.scriptWitness.stack;
-    if (tx.nLockTime || in.nSequence != REFUND_DELAY || w[2].size() != 72 ||
+    if (tx.nLockTime || in.nSequence != RefundDelay() || w[2].size() != 72 ||
         tx.vout.size() != 1 || tx.vout[0].nValue <= 0 || tx.vout[0].nValue > funding.nValue)
         return false;
     const CScript& pay = tx.vout[0].scriptPubKey;
@@ -69,8 +68,8 @@ inline bool Sweep(const CTransaction& tx, const CCoinsViewCache& view, int64_t a
     const auto& anchor = tx.vin.back();
     const auto& w = anchor.scriptWitness.stack;
     const auto& funding = view.GetOutputFor(anchor);
-    const int64_t mandatory = GetArg("-pstbheight", 0);
-    if (anchor.nSequence != PSTB_DELAY || tx.vout.size() < 2 ||
+    const int64_t mandatory = PSTBHeight();
+    if (anchor.nSequence != uint32_t(DipDelay()) || tx.vout.size() < 2 ||
         (tx.nLockTime == 0 ? anchorHeight < mandatory : int64_t(tx.nLockTime) != mandatory - 1))
         return false;
     const auto& auth = tx.vout.back();
@@ -90,7 +89,7 @@ inline bool Sweep(const CTransaction& tx, const CCoinsViewCache& view, int64_t a
         !Charge(cost, int64_t(n) * chunks, MAX_TX_COST)) return false;
 
     Buffer manifest;
-    manifest << genesis << PolicyB(w[0]) << funding.nValue << uint32_t(PSTB_DELAY);
+    manifest << genesis << PolicyB(w[0]) << funding.nValue << uint32_t(DipDelay());
     WriteCompactSize(manifest, n);
     for (size_t i = 0; i < n; ++i) {
         const CTxIn& in = tx.vin[i];
@@ -139,12 +138,12 @@ inline bool Check(const CTransaction& tx, const CCoinsViewCache& view, int heigh
     const auto& w = in.scriptWitness.stack;
     if (!in.scriptSig.empty() || w.size() != 4 || w[0].size() != 48 ||
         (w[2].size() != 40 && w[2].size() != 72) || w[3].size() != 1 || w[3][0] != CONTROL ||
-        memcmp(w[2].data(), "PSTB", 4) || ReadLE32(&w[2][4]) != PSTB_DELAY) return false;
+        memcmp(w[2].data(), "PSTB", 4) || ReadLE32(&w[2][4]) != uint32_t(DipDelay())) return false;
     int64_t cost = Shrincs(w[1].data(), w[1].size());
     if (!cost || cost > MAX_INPUT_COST) return false;
     const auto* coins = view.AccessCoins(in.prevout.hash);
-    if (!coins || coins->nHeight < GetArg("-pstbcommitheight", 0) ||
-        int64_t(height) - coins->nHeight < (refund ? REFUND_DELAY : PSTB_DELAY)) return false;
+    if (!coins || coins->nHeight < PSTBCommitHeight() ||
+        int64_t(height) - coins->nHeight < (refund ? RefundDelay() : uint32_t(DipDelay()))) return false;
     const auto& funding = view.GetOutputFor(in);
     const uint256 root = Leaf(0xd6, w[2]);
     if (funding.nValue <= 0 || !IsRoot(funding.scriptPubKey) || !Match(root, &funding.scriptPubKey[2]))

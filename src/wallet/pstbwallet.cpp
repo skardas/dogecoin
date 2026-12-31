@@ -170,9 +170,9 @@ UniValue pstbprepare(const JSONRPCRequest& request)
             "\nResult: {plan, address, scriptPubKey, amount, locktime, fee, refund_root}\n");
     LOCK2(cs_main, pwalletMain->cs_wallet);
     EnsureWalletIsUnlocked();
-    if (PSTBPhaseAt(chainActive.Height() + 1) == PSTBPhase::INACTIVE || !IsArgSet("-pstbheight"))
+    if (PSTBPhaseAt(chainActive.Height() + 1) == PSTBPhase::INACTIVE || PSTBHeight() <= 0)
         throw JSONRPCError(RPC_MISC_ERROR, "PSTB commitments are not protected yet on this chain");
-    const int64_t hs = GetArg("-pstbheight", 0);
+    const int64_t hs = PSTBHeight();
     bool refund = true, stateful = false;
     if (request.params.size() > 3 && !request.params[3].isNull()) {
         const UniValue& o = request.params[3].get_obj();
@@ -226,7 +226,7 @@ UniValue pstbprepare(const JSONRPCRequest& request)
     plan.amount = amount;
     const uint256 genesis = Params().GetConsensus(0).hashGenesisBlock;
     dip::Buffer manifest;
-    manifest << genesis << plan.migrationRoot << amount << uint32_t(PSTB_DELAY);
+    manifest << genesis << plan.migrationRoot << amount << uint32_t(DipDelay());
     WriteCompactSize(manifest, t0.vin.size());
     for (size_t i = 0; i < t0.vin.size(); ++i)
         manifest << t0.vin[i].prevout << heights[i] << spent[i] << pubs[i];
@@ -251,7 +251,7 @@ UniValue pstbprepare(const JSONRPCRequest& request)
     record << m << CTransaction(t0).GetHash();
     const uint256 c = dip::Hash256(record, "DogePQ/PSTB/v2/Record");
     plan.body = {'P', 'S', 'T', 'B', 0, 0, 0, 0};
-    WriteLE32(&plan.body[4], PSTB_DELAY);
+    WriteLE32(&plan.body[4], DipDelay());
     plan.body.insert(plan.body.end(), c.begin(), c.end());
     if (refund) plan.body.insert(plan.body.end(), plan.refundRoot.begin(), plan.refundRoot.end());
     plan.t0 = t0;
@@ -295,7 +295,7 @@ UniValue pstbrelease(const JSONRPCRequest& request)
     if (!LoadEntry(plan.migrationRoot, migration)) throw JSONRPCError(RPC_WALLET_ERROR, "Migration key missing from wallet.dat");
 
     CMutableTransaction tx = plan.t0;
-    tx.vin.push_back(CTxIn(p, CScript(), PSTB_DELAY));
+    tx.vin.push_back(CTxIn(p, CScript(), DipDelay()));
     CCoinsViewCache view(pcoinsTip);
     for (const CTxIn& txin : tx.vin)
         if (!view.HaveCoins(txin.prevout.hash) || !view.AccessCoins(txin.prevout.hash)->IsAvailable(txin.prevout.n))
@@ -337,7 +337,7 @@ UniValue pstbrefund(const JSONRPCRequest& request)
     CMutableTransaction tx;
     tx.nVersion = 2;
     tx.nLockTime = 0;
-    tx.vin.push_back(CTxIn(p, CScript(), dip::pstb::REFUND_DELAY));
+    tx.vin.push_back(CTxIn(p, CScript(), RefundDelay()));
     tx.vout.push_back(CTxOut(funding.nValue - fee, CScript() << OP_2 << Bytes(plan.refundRoot.begin(), plan.refundRoot.end())));
     dip::Buffer msg;
     msg << Params().GetConsensus(0).hashGenesisBlock << CTransaction(tx).GetHash() << funding;
