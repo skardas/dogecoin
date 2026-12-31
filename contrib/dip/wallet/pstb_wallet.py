@@ -46,6 +46,12 @@ try:
     def commit(p):
         return "%s:%d" % (f, [o["n"] for o in ftx["vout"] if o["scriptPubKey"]["hex"] == p["scriptPubKey"]][0])
 
+    plans = {x["plan"]: x for x in node.listpstbplans()}
+    assert set(plans) == {p1["plan"], p2["plan"], p3["plan"]}, plans
+    assert plans[p1["plan"]]["funding"] == commit(p1) and plans[p1["plan"]]["funding_height"] == 120, plans
+    assert plans[p1["plan"]]["input_total"] == Decimal("12") and len(plans[p1["plan"]]["inputs"]) == 2
+    assert plans[p1["plan"]]["refund"] and not plans[p3["plan"]]["refund"]
+    assert plans[p1["plan"]]["address"] == p1["address"] and plans[p1["plan"]]["locktime"] == 129
     early = node.pstbrelease(p1["plan"], commit(p1))
     assert not early["ready"], early
     expect_error(lambda: node.sendrawtransaction(early["hex"]), "")
