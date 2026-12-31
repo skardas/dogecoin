@@ -308,18 +308,19 @@ void PSTBDialog::newPlan()
     }
     WalletModel::UnlockContext ctx(model->requestUnlock());
     if (!ctx.isValid()) return;
+    QString done; // shown after the locks are released
     try {
         LOCK2(cs_main, pwalletMain->cs_wallet);
         const dipwallet::PSTBPlanInfo info = dipwallet::PreparePSTB(inputs, commitment->value(), stateful->isChecked());
-        QMessageBox::information(this, windowTitle(),
-            tr("Plan made. Fund the commitment with %1 (Fund commitment), then release when it is ready.<br><br>"
-               "<b>Back up wallet.dat now.</b> The plan cannot be recovered from the recovery phrase.")
-                .arg(BitcoinUnits::formatWithUnit(unit, info.amount)));
+        done = tr("Plan made. Fund the commitment with %1 (Fund commitment), then release when it is ready.<br><br>"
+                  "<b>Back up wallet.dat now.</b> The plan cannot be recovered from the recovery phrase.")
+                   .arg(BitcoinUnits::formatWithUnit(unit, info.amount));
     } catch (const UniValue& e) {
         QMessageBox::critical(this, windowTitle(), ErrorText(e));
     } catch (const std::exception& e) {
         QMessageBox::critical(this, windowTitle(), QString::fromStdString(e.what()));
     }
+    if (!done.isEmpty()) QMessageBox::information(this, windowTitle(), done);
     refresh();
 }
 
@@ -368,6 +369,7 @@ void PSTBDialog::release()
             QMessageBox::Yes | QMessageBox::Cancel) != QMessageBox::Yes) return;
     WalletModel::UnlockContext ctx(model->requestUnlock());
     if (!ctx.isValid()) return;
+    QString done; // shown after the locks are released
     try {
         LOCK2(cs_main, pwalletMain->cs_wallet);
         bool ready = false;
@@ -376,10 +378,11 @@ void PSTBDialog::release()
         std::string error;
         if (!ready) throw JSONRPCError(RPC_MISC_ERROR, strprintf("The sweep is not valid yet; ready at block %d", r.releaseAt));
         if (!dipwallet::CommitSend(tx, error)) throw JSONRPCError(RPC_MISC_ERROR, error);
-        QMessageBox::information(this, windowTitle(), tr("Released. Transaction id:<br>%1").arg(QString::fromStdString(tx.GetHash().GetHex())));
+        done = tr("Released. Transaction id:<br>%1").arg(QString::fromStdString(tx.GetHash().GetHex()));
     } catch (const UniValue& e) {
         QMessageBox::critical(this, windowTitle(), ErrorText(e));
     }
+    if (!done.isEmpty()) QMessageBox::information(this, windowTitle(), done);
     refresh();
 }
 
@@ -410,6 +413,7 @@ void PSTBDialog::refund()
     if (dlg.exec() != QDialog::Accepted) return;
     WalletModel::UnlockContext ctx(model->requestUnlock());
     if (!ctx.isValid()) return;
+    QString done; // shown after the locks are released
     try {
         LOCK2(cs_main, pwalletMain->cs_wallet);
         bool ready = false;
@@ -417,9 +421,10 @@ void PSTBDialog::refund()
         std::string error;
         if (!ready) throw JSONRPCError(RPC_MISC_ERROR, strprintf("The refund is not valid yet; ready at block %d", r.refundAt));
         if (!dipwallet::CommitSend(tx, error)) throw JSONRPCError(RPC_MISC_ERROR, error);
-        QMessageBox::information(this, windowTitle(), tr("Refunded. Transaction id:<br>%1").arg(QString::fromStdString(tx.GetHash().GetHex())));
+        done = tr("Refunded. Transaction id:<br>%1").arg(QString::fromStdString(tx.GetHash().GetHex()));
     } catch (const UniValue& e) {
         QMessageBox::critical(this, windowTitle(), ErrorText(e));
     }
+    if (!done.isEmpty()) QMessageBox::information(this, windowTitle(), done);
     refresh();
 }
