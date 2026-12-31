@@ -446,7 +446,7 @@ size_t WitnessSize(const Entry& entry)
 } // namespace
 
 bool CreateSend(const std::vector<std::pair<CScript, CAmount> >& recipients,
-                CMutableTransaction& tx, CAmount& fee, std::string& error)
+                CMutableTransaction& tx, CAmount& fee, std::string& error, bool sign)
 {
     AssertLockHeld(cs_main);
     AssertLockHeld(pwalletMain->cs_wallet);
@@ -491,6 +491,11 @@ bool CreateSend(const std::vector<std::pair<CScript, CAmount> >& recipients,
         return false;
     }
     const CAmount change = selected - target - fee;
+    if (!sign) {
+        // Fee preview: reserve no change key and use no signature position.
+        if (change <= nDustLimit) fee += change;
+        return true;
+    }
     if (change > nDustLimit) {
         Entry e;
         if (!NewEntry("B", "change", false, e, error)) return false;

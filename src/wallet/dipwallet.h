@@ -114,7 +114,7 @@ std::vector<Unspent> ListUnspent(int minconf, bool includeLocked);
 // Build and sign a payment from wallet P2MR coins only. Change goes to a new
 // policy B key. The legacy coin selection is not used.
 bool CreateSend(const std::vector<std::pair<CScript, CAmount> >& recipients,
-                CMutableTransaction& tx, CAmount& fee, std::string& error);
+                CMutableTransaction& tx, CAmount& fee, std::string& error, bool sign = true);
 bool CommitSend(const CMutableTransaction& tx, std::string& error);
 
 // True once P2MR is enforced at the next block. Requires cs_main.
