@@ -12,6 +12,9 @@
 #include "dipflags.h"
 #ifdef ENABLE_DIP_REGTEST
 #include "script/dipverify.h"
+#ifdef ENABLE_WALLET
+#include "wallet/dipwallet.h"
+#endif
 #endif
 #include "utilstrencodings.h"
 
@@ -1658,6 +1661,9 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
 #ifdef ENABLE_WALLET
     if (!CWallet::InitLoadWallet())
         return false;
+#ifdef ENABLE_DIP_REGTEST
+    dipwallet::OnWalletLoaded();
+#endif
 #else
     LogPrintf("No wallet support compiled in!\n");
 #endif

@@ -8,6 +8,8 @@
 #ifndef DOGECOIN_WALLET_DIPWALLET_H
 #define DOGECOIN_WALLET_DIPWALLET_H
 
+#include "amount.h"
+#include "primitives/transaction.h"
 #include "pubkey.h"
 #include "serialize.h"
 #include "uint256.h"
@@ -85,6 +87,33 @@ bool SignP2MRInput(CMutableTransaction& tx, const CCoinsViewCache& view, unsigne
 
 UniValue EntryToJSON(const Entry& entry);
 void RegisterRPCCommands(CRPCTable& t);
+
+// True for a P2MR output paying one of this wallet's keys. Used by
+// CWallet::IsMine so balances and history include P2MR coins.
+bool IsMineScript(const CScript& script);
+
+struct Unspent {
+    COutPoint outpoint;
+    CTxOut txout;
+    int depth;
+    bool coinbase;
+};
+// Wallet P2MR outputs that are unspent, mature and have >= minconf
+// confirmations. Requires cs_main and cs_wallet.
+std::vector<Unspent> ListUnspent(int minconf, bool includeLocked);
+
+// Build and sign a payment from wallet P2MR coins only. Change goes to a new
+// policy B key. The legacy coin selection is not used.
+bool CreateSend(const std::vector<std::pair<CScript, CAmount> >& recipients,
+                CMutableTransaction& tx, CAmount& fee, std::string& error);
+bool CommitSend(const CMutableTransaction& tx, std::string& error);
+
+// True once P2MR is enforced at the next block. Requires cs_main.
+bool P2MRConfirmed();
+
+// Called once the wallet is loaded. Branch modules add their own hooks.
+void AddLoadHook(void (*hook)());
+void OnWalletLoaded();
 }
 
 #endif
