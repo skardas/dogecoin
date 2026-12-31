@@ -110,6 +110,8 @@ public Q_SLOTS:
     void usedSendingAddresses();
     /** Show used receiving addresses */
     void usedReceivingAddresses();
+    /** Show the P2MR (post-quantum) keys dialog. Does nothing without DIP support. */
+    void p2mrKeys();
 
     /** Import a private key */
     void importPrivateKey();
