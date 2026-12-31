@@ -40,7 +40,7 @@ BOOST_AUTO_TEST_CASE(pstb_parameters)
 
 BOOST_AUTO_TEST_CASE(pstb_v3_legacy_hash_type)
 {
-    // v3 accepts only SIGHASH_NONE without ANYONECANPAY (0x02) in a sweep.
+    // v3 accepts only ALL|ANYONECANPAY (0x81) in a sweep.
     CKey key;
     key.MakeNewKey(true);
     const CPubKey pub = key.GetPubKey();
@@ -51,8 +51,8 @@ BOOST_AUTO_TEST_CASE(pstb_v3_legacy_hash_type)
         sig.push_back(type);
         CScript script = CScript() << sig << std::vector<unsigned char>(pub.begin(), pub.end());
         std::vector<unsigned char> pk;
-        BOOST_CHECK_EQUAL(dip::pstb::LegacyKey(script, pk), type == 0x02);
-        if (type == 0x02) BOOST_CHECK(pk == std::vector<unsigned char>(pub.begin(), pub.end()));
+        BOOST_CHECK_EQUAL(dip::pstb::LegacyKey(script, pk), type == 0x81);
+        if (type == 0x81) BOOST_CHECK(pk == std::vector<unsigned char>(pub.begin(), pub.end()));
     }
 }
 

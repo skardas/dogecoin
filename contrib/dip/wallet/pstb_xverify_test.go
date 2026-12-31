@@ -61,13 +61,12 @@ func TestCoreWalletSignedReleasesAndRefunds(t *testing.T) {
 		if err := verify(); err != nil {
 			t.Fatalf("%s %d: %v", rec.Kind, n, err)
 		}
-		// The sweep rules do not check ECDSA. Check the 0x02 signatures
-		// here too: each one covers every outpoint, also the commitment.
+		// The sweep rules do not check ECDSA. Check the 0x81 signatures
+		// here too: each one covers its own input and the one output.
 		if rec.Kind != "refund" && !legacyOK(tx, spent) {
 			t.Fatalf("%s %d: legacy signature", rec.Kind, n)
 		}
-		// Change the payment, the last output. In v3 only the migration
-		// key signs it.
+		// Change the one output. The record and the old signatures fix it.
 		tx.Vout[len(tx.Vout)-1].Value--
 		if verify() == nil {
 			t.Fatalf("%s %d: tampered output accepted", rec.Kind, n)

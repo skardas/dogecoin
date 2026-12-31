@@ -56,34 +56,34 @@ try:
     assert plans[p1["plan"]]["input_total"] == Decimal("12") and len(plans[p1["plan"]]["inputs"]) == 2
     assert plans[p1["plan"]]["refund"] and plans[p3["plan"]]["refund"]
     assert plans[p1["plan"]]["address"] == p1["address"] and plans[p1["plan"]]["locktime"] == 129
-    early = node.pstbrelease(p1["plan"], commit(p1), {dest: Decimal("12.5")})
-    assert not early["ready"] and early["fee"] == Decimal("0.5"), early
+    early = node.pstbrelease(p1["plan"], commit(p1))
+    assert not early["ready"] and early["fee"] == Decimal("1"), early  # the fee is the commitment
     expect_error(lambda: node.sendrawtransaction(early["hex"]), "")
     assert not node.pstbrefund(p3["plan"], commit(p3), Decimal("0.1"))["ready"]  # too early
-    expect_error(lambda: node.pstbrelease(p1["plan"], commit(p2), {dest: 1}), "commitment")
-    expect_error(lambda: node.pstbrelease("00" * 32, commit(p1), {dest: 1}), "Unknown PSTB plan")
-    expect_error(lambda: node.pstbrelease(p1["plan"], commit(p1), {node.getnewaddress(): 1}), "P2PKH")
-    expect_error(lambda: node.pstbrelease(p1["plan"], commit(p1), {dest: 14}), "exceed")
+    expect_error(lambda: node.pstbrelease(p1["plan"], commit(p2)), "commitment")
+    expect_error(lambda: node.pstbrelease("00" * 32, commit(p1)), "Unknown PSTB plan")
+    expect_error(lambda: node.pstbrelease(p1["plan"], commit(p1), {dest: 1}), "")  # no chosen outputs
 
-    # v3 shape: 0x02 legacy signatures, no authorization output, only the payment.
+    # v3 shape: 0x81 legacy signatures made at prepare, and exactly one output
+    # that hands all the coins to the plan's migration key.
     d = node.decoderawtransaction(early["hex"])
     assert d["locktime"] == 129 and len(d["vout"]) == 1, d
-    assert all(v["sequence"] == 0xfffffffe and v["scriptSig"]["asm"].split()[0].endswith("[NONE]")
+    assert d["vout"][0]["scriptPubKey"]["hex"] == "5220" + p1["migration_root"] and d["vout"][0]["value"] == Decimal("12"), d
+    assert all(v["sequence"] == 0xfffffffe and v["scriptSig"]["asm"].split()[0].endswith("[ALL|ANYONECANPAY]")
                for v in d["vin"][:2]), d["vin"]
 
     mine_to(node, 129)  # the last block that may pay a P2PKH coinbase
-    # The owner can choose another recipient or fee at release, with no new wait.
-    other = node.getnewp2mraddress("B")["address"]
-    r1a = node.pstbrelease(p1["plan"], commit(p1), {other: Decimal("12.9")})
-    r1 = node.pstbrelease(p1["plan"], commit(p1), {dest: Decimal("12.4"), other: Decimal("0.5")})
-    r3 = node.pstbrelease(p3["plan"], commit(p3), {dest: Decimal("3.4")})
-    assert r1a["ready"] and r1["ready"] and r3["ready"], (r1a["ready"], r1["ready"], r3["ready"])
-    assert r1a["fee"] == Decimal("0.1") and r1["fee"] == Decimal("0.1") and r3["fee"] == Decimal("0.1")
-    # A changed payment breaks the migration key's signature.
-    out3 = node.decoderawtransaction(r3["hex"])["vout"][0]["scriptPubKey"]["hex"]
-    swap = node.decoderawtransaction(r1a["hex"])["vout"][0]["scriptPubKey"]["hex"]
-    assert out3 != swap and out3 in r3["hex"]
-    expect_error(lambda: node.sendrawtransaction(r3["hex"].replace(out3, swap)), "")
+    r1 = node.pstbrelease(p1["plan"], commit(p1))
+    r3 = node.pstbrelease(p3["plan"], commit(p3))
+    assert r1["ready"] and r3["ready"], (r1["ready"], r3["ready"])
+    assert r1["fee"] == Decimal("1") and r3["fee"] == Decimal("0.5")
+    # The legacy signatures are the same in every release of a plan.
+    assert [v["scriptSig"]["hex"] for v in node.decoderawtransaction(r1["hex"])["vin"][:2]] == \
+        [v["scriptSig"]["hex"] for v in d["vin"][:2]]
+    # The output cannot go to another key.
+    out3 = "5220" + p3["migration_root"]
+    assert out3 in r3["hex"]
+    expect_error(lambda: node.sendrawtransaction(r3["hex"].replace(out3, "5220" + p1["migration_root"])), "")
     exports = []
     def export(kind, hexstr):
         tip = node.getblockcount()
@@ -101,10 +101,11 @@ try:
     assert node.getblockcount() == 130 and node.getrawmempool() == []
     assert node.getrawtransaction(s1, 1)["confirmations"] == 1
     assert node.getrawtransaction(s3, 1)["confirmations"] == 1
-    assert r1a["txid"] not in node.getrawmempool()
-    expect_error(lambda: node.sendrawtransaction(r1a["hex"]), "")  # the commitment is already spent
+    expect_error(lambda: node.sendrawtransaction(early["hex"]), "")  # the commitment is already spent
+    moved = {u["txid"]: u for u in node.listp2mrunspent()}
+    assert moved[s1]["purpose"] == "pstb-migration" and moved[s1]["amount"] == Decimal("12"), moved
     entry = [e for e in node.listp2mraddresses() if e["purpose"] == "pstb-migration" and e["stateful"]][0]
-    assert entry["stateful_remaining"] == 6, entry  # three releases of plan 1 used three positions
+    assert entry["stateful_remaining"] == 7, entry  # two releases of plan 1 used two positions
 
     # Plan 2 is refunded instead: 300 blocks after the commitment confirmed at 120.
     rf = node.pstbrefund(p2["plan"], commit(p2), Decimal("0.01"))
@@ -117,7 +118,7 @@ try:
     node.generatetoaddress(1, dest)
     mine = {u["txid"]: u for u in node.listp2mrunspent()}
     assert mine[refund_txid]["purpose"] == "pstb-migration" and mine[refund_txid]["amount"] == Decimal("1.99"), mine
-    expect_error(lambda: node.sendrawtransaction(node.pstbrelease(p2["plan"], commit(p2), {dest: 2})["hex"]), "")
+    expect_error(lambda: node.sendrawtransaction(node.pstbrelease(p2["plan"], commit(p2))["hex"]), "")
 
     # The refunded output and the sweep payment are ordinary wallet P2MR coins.
     raw = node.createrawtransaction([{"txid": refund_txid, "vout": 0}, {"txid": s1, "vout": 0}],

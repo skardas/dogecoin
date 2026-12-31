@@ -106,9 +106,9 @@ PSTBDialog::PSTBDialog(WalletModel* _model, QWidget* parent) : QDialog(parent), 
     connect(close, SIGNAL(clicked()), this, SLOT(accept()));
     connect(table, SIGNAL(itemSelectionChanged()), this, SLOT(updateButtons()));
 
-    QLabel* help = new QLabel(tr("1. New plan commits to your legacy coins and a new migration key. "
+    QLabel* help = new QLabel(tr("1. New plan signs your legacy coins over to a new migration key. "
                                  "2. Fund the commitment with its amount, best from post-quantum coins. "
-                                 "3. Release once the plan is ready: choose the recipient and fee, then the wallet signs. "
+                                 "3. Release once the plan is ready: the coins move to the migration key in this wallet. "
                                  "Or refund the commitment after the refund delay."), this);
     help->setWordWrap(true);
 
@@ -184,8 +184,8 @@ void PSTBDialog::refresh()
         table->setItem(i, PLAN, id);
         const QString count = r.info.inputs.size() == 1 ? tr("1 coin") : tr("%1 coins").arg(r.info.inputs.size());
         table->setItem(i, INPUTS, new QTableWidgetItem(tr("%1, %2").arg(count, BitcoinUnits::formatWithUnit(unit, r.info.inputTotal))));
-        // v3: the recipient is chosen at release, not in the plan.
-        QTableWidgetItem* paysItem = new QTableWidgetItem(r.inputsSpent ? tr("Released") : tr("Chosen at release"));
+        // v3: the sweep always pays to the plan's migration key.
+        QTableWidgetItem* paysItem = new QTableWidgetItem(r.inputsSpent ? tr("Released") : tr("Migration key"));
         table->setItem(i, PAYS, paysItem);
         table->setItem(i, COMMITMENT, new QTableWidgetItem(BitcoinUnits::formatWithUnit(unit, r.info.amount)));
         QString status;
@@ -284,11 +284,10 @@ void PSTBDialog::newPlan()
     QFormLayout* form = new QFormLayout();
     form->addRow(tr("Legacy coins:"), list);
     form->addRow(tr("Selected coins:"), total);
-    form->addRow(tr("Commitment:"), commitment);
+    form->addRow(tr("Commitment (sweep fee):"), commitment);
     form->addRow(QString(), stateful);
-    QLabel* note = new QLabel(tr("The plan names these coins and a new migration key. Nothing is signed yet. You "
-                                 "choose the recipient and the fee later, when you release. The commitment is paid "
-                                 "separately and is swept together with the coins."), &dlg);
+    QLabel* note = new QLabel(tr("The legacy keys sign now: the sweep moves these coins to a new migration key in "
+                                 "this wallet. The commitment is paid separately and becomes the fee of the sweep."), &dlg);
     note->setWordWrap(true);
     QDialogButtonBox* box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
     box->button(QDialogButtonBox::Ok)->setText(tr("&Make plan"));
@@ -361,77 +360,19 @@ void PSTBDialog::release()
     if (!model || i < 0 || i >= (int)rows.size()) return;
     const Row r = rows[i];
     const int unit = model->getOptionsModel() ? model->getOptionsModel()->getDisplayUnit() : BitcoinUnits::BTC;
-    std::vector<std::string> receive;
-    {
-        LOCK2(cs_main, pwalletMain->cs_wallet);
-        for (const dipwallet::Entry& e : dipwallet::ListEntries())
-            if (e.purpose == "receive") receive.push_back(dipwallet::EncodeAddress(e.Root()));
-    }
-
-    // v3: the recipient and the fee are chosen now.
-    QDialog dlg(this);
-    dlg.setWindowTitle(tr("Release plan %1").arg(ShortId(r.info.id)));
-    QComboBox* dest = new QComboBox(&dlg);
-    dest->setEditable(true);
-    dest->addItem(tr("New policy B address"));
-    for (const std::string& a : receive) dest->addItem(QString::fromStdString(a));
-    dest->setFont(GUIUtil::fixedPitchFont());
-    BitcoinAmountField* fee = new BitcoinAmountField(&dlg);
-    fee->setDisplayUnit(unit);
-    // Legacy inputs, one payment and the commitment input with a stateless witness.
-    const size_t n = r.info.inputs.size();
-    const unsigned int size = 10 + 148 * n + 45 + 41 + 1550;
-    fee->setValue(CWallet::GetMinimumFee(CMutableTransaction(), size, nTxConfirmTarget, mempool));
-    QLabel* receives = new QLabel(&dlg);
-    auto update = [&]() {
-        receives->setText(BitcoinUnits::formatWithUnit(unit, r.info.inputTotal + r.info.amount - fee->value()));
-    };
-    update();
-    QObject::connect(fee, &BitcoinAmountField::valueChanged, update);
-    QFormLayout* form = new QFormLayout();
-    form->addRow(tr("Legacy coins:"), new QLabel(BitcoinUnits::formatWithUnit(unit, r.info.inputTotal), &dlg));
-    form->addRow(tr("Commitment:"), new QLabel(BitcoinUnits::formatWithUnit(unit, r.info.amount), &dlg));
-    form->addRow(tr("Send to:"), dest);
-    form->addRow(tr("Fee:"), fee);
-    form->addRow(tr("Amount received:"), receives);
-    QLabel* note = new QLabel(tr("The legacy keys and the migration key sign now. If it does not confirm, you can release "
-                                 "again with a higher fee. Each release uses one more signature."), &dlg);
-    note->setWordWrap(true);
-    QDialogButtonBox* box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
-    box->button(QDialogButtonBox::Ok)->setText(tr("&Sign and send"));
-    connect(box, SIGNAL(accepted()), &dlg, SLOT(accept()));
-    connect(box, SIGNAL(rejected()), &dlg, SLOT(reject()));
-    QVBoxLayout* layout = new QVBoxLayout(&dlg);
-    layout->addLayout(form);
-    layout->addWidget(note);
-    layout->addWidget(box);
-    dlg.resize(760, 300);
-    if (dlg.exec() != QDialog::Accepted) return;
-    const CAmount received = r.info.inputTotal + r.info.amount - fee->value();
-    if (received <= 0) {
-        QMessageBox::critical(this, windowTitle(), tr("The fee must leave a positive amount."));
-        return;
-    }
+    // The sweep is fixed by the plan: all the coins go to the migration key
+    // and the fee is the commitment.
+    if (QMessageBox::question(this, windowTitle(),
+            tr("Move %1 to the plan's migration key in this wallet?<br>Fee: %2 (the commitment).")
+                .arg(BitcoinUnits::formatWithUnit(unit, r.info.inputTotal), BitcoinUnits::formatWithUnit(unit, r.info.amount)),
+            QMessageBox::Yes | QMessageBox::Cancel) != QMessageBox::Yes) return;
     WalletModel::UnlockContext ctx(model->requestUnlock());
     if (!ctx.isValid()) return;
     try {
         LOCK2(cs_main, pwalletMain->cs_wallet);
-        CScript to;
-        const std::string text = dest->currentText().toStdString();
-        if (dest->currentIndex() == 0 && dest->currentText() == dest->itemText(0)) {
-            dipwallet::Entry e;
-            std::string error;
-            if (!dipwallet::NewEntry("B", "receive", false, e, error)) throw JSONRPCError(RPC_WALLET_ERROR, error);
-            const uint256 root = e.Root();
-            to = CScript() << OP_2 << std::vector<unsigned char>(root.begin(), root.end());
-        } else if (!dipwallet::DecodeAddress(text, to)) {
-            CBitcoinAddress address(text);
-            if (!address.IsValid()) throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid address");
-            to = GetScriptForDestination(address.Get());
-        }
         bool ready = false;
         CAmount planFee = 0;
-        const CMutableTransaction tx = dipwallet::ReleasePSTB(r.info.id, r.funding, {{to, received}}, planFee, ready);
+        const CMutableTransaction tx = dipwallet::ReleasePSTB(r.info.id, r.funding, planFee, ready);
         std::string error;
         if (!ready) throw JSONRPCError(RPC_MISC_ERROR, strprintf("The sweep is not valid yet; ready at block %d", r.releaseAt));
         if (!dipwallet::CommitSend(tx, error)) throw JSONRPCError(RPC_MISC_ERROR, error);

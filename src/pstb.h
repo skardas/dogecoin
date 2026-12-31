@@ -46,14 +46,15 @@ inline bool Refund(const CTransaction& tx, const CTxOut& funding, const uint256&
                   Hash256(msg, "DogePQ/PSTB/v3/Refund"));
 }
 
-// Check the exact two direct pushes and SIGHASH_NONE without ANYONECANPAY
-// (0x02): the signature covers every input outpoint, so also the commitment. Ordinary Core
+// Check the exact two direct pushes and ALL|ANYONECANPAY (0x81): the
+// signature covers its own input and the one output, which pays to the
+// migration key. It is made before the commitment exists. Ordinary Core
 // script validation still verifies the signature and the P2PKH key hash.
 inline bool LegacyKey(const CScript& s, Bytes& pk)
 {
     if (s.empty()) return false;
     const size_t n = s[0];
-    if (n < 9 || n > 73 || s.size() < n + 2 || s[n] != 0x02) return false;
+    if (n < 9 || n > 73 || s.size() < n + 2 || s[n] != 0x81) return false;
     const size_t len = s[n+1];
     if ((len != 33 && len != 65) || s.size() != n + 2 + len) return false;
     // Enforce BIP66 even below the ordinary DER height.
@@ -71,27 +72,20 @@ inline bool Sweep(const CTransaction& tx, const CCoinsViewCache& view, int64_t a
     const auto& anchor = tx.vin.back();
     const auto& w = anchor.scriptWitness.stack;
     const int64_t mandatory = PSTBHeight();
-    // v3: each legacy signature (0x02) covers all input outpoints, so it is
-    // bound to this commitment and its migration key. It covers no output;
-    // the release signature fixes the payments.
-    if (anchor.nSequence != uint32_t(DipDelay()) || tx.vout.empty() ||
+    // v3: the legacy keys hand the coins to the migration key. The sweep
+    // has exactly one output and it pays to that key's own root.
+    if (anchor.nSequence != uint32_t(DipDelay()) || tx.vout.size() != 1 ||
         int64_t(tx.nLockTime) != mandatory - 1)
         return false;
-    for (const auto& out : tx.vout) {
-        const auto& s = out.scriptPubKey;
-        if (!s.empty() && s[0] == OP_RETURN) return false;
-    }
+    const CTxOut& pay = tx.vout[0];
+    if (pay.nValue <= 0 || !IsRoot(pay.scriptPubKey) || !Match(key, &pay.scriptPubKey[2])) return false;
 
-    // Bound the legacy hashing work: one 0x02 preimage holds all inputs
-    // and no outputs.
-    const int64_t bytes = 4 + GetSizeOfCompactSize(n+1) + 41 * int64_t(n+1) + 25 + 1 + 4 + 4;
+    // Bound the legacy hashing work: one 0x81 preimage holds one input and
+    // the one 43-byte output.
+    const int64_t bytes = 4 + 1 + 41 + 25 + 1 + 43 + 4 + 4;
     const int64_t chunks = (bytes + 511) / 512;
-    if (chunks <= 0 || n > size_t(MAX_TX_COST / chunks) ||
-        !Charge(cost, int64_t(n) * chunks, MAX_TX_COST)) return false;
+    if (n > size_t(MAX_TX_COST / chunks) || !Charge(cost, int64_t(n) * chunks, MAX_TX_COST)) return false;
 
-    Buffer manifest;
-    manifest << genesis << key;
-    WriteCompactSize(manifest, n);
     for (size_t i = 0; i < n; ++i) {
         const CTxIn& in = tx.vin[i];
         const auto& coin = view.GetOutputFor(in);
@@ -101,14 +95,16 @@ inline bool Sweep(const CTransaction& tx, const CCoinsViewCache& view, int64_t a
             !Legacy(coin.scriptPubKey) || !in.scriptWitness.IsNull() ||
             in.nSequence != 0xfffffffeU ||
             !LegacyKey(in.scriptSig, pk)) return false;
-        manifest << in.prevout << uint32_t(coins->nHeight) << coin << pk;
     }
     if (!verify) return true;
 
-    // M commits to the coins, their public keys and the migration key. The
-    // body holds M itself. The legacy signatures name this commitment, so
-    // they also bind its value, its delay and its refund key.
-    if (!Match(Hash256(manifest, "DogePQ/PSTB/v3/Plan"), &w[2][8])) return false;
+    // C commits to the signed template: the sweep without its last input.
+    // So the commitment proves that its maker held every legacy key.
+    CMutableTransaction base(tx);
+    base.vin.pop_back();
+    Buffer record;
+    record << genesis << base.GetHash();
+    if (!Match(Hash256(record, "DogePQ/PSTB/v3/Record"), &w[2][8])) return false;
 
     Buffer release;
     release << genesis << tx.GetHash();

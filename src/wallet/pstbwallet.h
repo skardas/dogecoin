@@ -32,8 +32,7 @@ std::vector<PSTBPlanInfo> ListPSTBPlans();
 PSTBPlanInfo PreparePSTB(const std::vector<COutPoint>& inputs, CAmount amount, bool stateful);
 // Sign a release or refund. `ready` says whether this node accepts it in the next block.
 // The release chooses the payments now; fee = inputs + commitment - payments.
-CMutableTransaction ReleasePSTB(const uint256& id, const COutPoint& funding,
-                                const std::vector<std::pair<CScript, CAmount> >& outputs, CAmount& fee, bool& ready);
+CMutableTransaction ReleasePSTB(const uint256& id, const COutPoint& funding, CAmount& fee, bool& ready);
 CMutableTransaction RefundPSTB(const uint256& id, const COutPoint& funding, CAmount fee, bool& ready);
 // An unspent output paying the plan's commitment that this wallet knows
 // about; height is 0 while it is unconfirmed.

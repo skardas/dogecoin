@@ -3,10 +3,11 @@
 This Linux experiment implements [P2MR](https://github.com/skardas/dips/blob/7ea26be/DIP-P2MR.md)
 and PSTB v3 (`DIP-PSTBv3.md`, a draft based on
 [PSTB v2](https://github.com/skardas/dips/blob/7ea26be/DIP-PSTB.md)). In v3
-the legacy keys sign at release with SIGHASH_NONE (0x02, no
-ANYONECANPAY). The signature covers every input outpoint, so it names the
-funded commitment and its migration key. The recipient and fee are chosen
-at release.
+the legacy keys sign before the commitment with ALL|ANYONECANPAY (0x81).
+The sweep has exactly one output: it pays all the coins to the plan's new
+migration key. The commitment holds the hash of the signed template, so it
+proves possession of the legacy keys. The owner pays on from the migration
+key with an ordinary P2MR spend.
 Use disposable data directories and test coins only. Public networks have no activation.
 
 Core builds the commitment and release digests from its own UTXO view,
@@ -143,14 +144,13 @@ python3 -B contrib/dip/wallet/p2mr_wallet.py ./src/dogecoind
 
 ### PSTB wallet
 
-`pstbprepare ["txid:vout",...] commitment` makes a plan: it commits to the
-coins, their public keys and a new migration key, and returns the
-commitment address. Nothing is
-signed yet. Fund it with `commitment` DOGE (any positive value is valid), best from P2MR coins.
-`pstbrelease "plan" "txid:vout" {"address":amount}` chooses the payment and
-signs the sweep: first each legacy key (SIGHASH_NONE, locktime H_S−1,
-sequence 0xfffffffe), then the migration key; call
-it again to change the recipient or fee. `pstbrefund "plan" "txid:vout" fee`
+`pstbprepare ["txid:vout",...] commitment` makes a plan: it creates a
+migration key, signs each legacy input now (ALL|ANYONECANPAY, locktime
+H_S−1, sequence 0xfffffffe) to one output at that key's address, and returns
+the commitment address. Fund it with `commitment` DOGE (any positive value
+is valid; it is the sweep's fee), best from P2MR coins.
+`pstbrelease "plan" "txid:vout"` adds the commitment input and the migration
+key signs the sweep. `pstbrefund "plan" "txid:vout" fee`
 signs the refund with the migration key; it pays to that key's own address.
 Neither broadcasts; `ready` reports whether this node accepts the result in
 the next block. Every call signs again, so with a stateful key each call

@@ -91,12 +91,12 @@ func TestCorePSTBPreparationRefund(t *testing.T) {
 	}
 }
 
-// Block validation must use the shared budget even for transactions above
-// the default relay size. Each 0x02 preimage holds every input, so 697
-// legacy inputs fit a stateless release (cost 39,782) and one more input
-// crosses the transaction limit.
+// Block validation must accept a sweep far above the default relay size.
+// Each 0x81 preimage is one chunk, so the cost is 750 + n. The 40,000
+// budget would allow 39,250 legacy inputs, but the 1 MB block size binds
+// first: 6,700 legacy inputs fit in a block and 6,900 do not.
 func TestCorePSTBAuxBudget(t *testing.T) {
-	const fit = 697
+	const fit = 6700
 	f := New(t)
 	g := pstbNode(f)
 	g.Start()
@@ -104,9 +104,9 @@ func TestCorePSTBAuxBudget(t *testing.T) {
 	f.ConnectNodes(g, c)
 	miner, key := DeterministicKey(1), DeterministicKey(40)
 	generatePSTBFunding(g, miner.Address)
-	outs := make([]Output, fit+1)
+	outs := make([]Output, fit)
 	for i := range outs {
-		outs[i] = Output{Value: coin, PkScript: key.PkScript()}
+		outs[i] = Output{Value: coin / 100, PkScript: key.PkScript()}
 	}
 	fund := fundOutputs(t, g, 1, miner, outs)
 	mineOK(t, g, []*wire.Tx{fund}, BlockOptions{})
@@ -117,25 +117,33 @@ func TestCorePSTBAuxBudget(t *testing.T) {
 	prepareP2MR(t, g, miner)
 	mig, dest := newP2MRAddr(t, g, "B", false), newP2MRAddr(t, g, "D", false)
 	activateMigration(t, g, miner, dest)
-	payments := map[string]any{dest: float64(fit - 3)}
 	keys := []string{key.WIF}
-	rec := createRecord(t, g, inputs, keys, mig, payments)
+	// The one output takes every legacy koinu. The commitment is the fee.
+	rec := createRecord(t, g, inputs, keys, mig, nil)
 	pub := publishRecord(t, g, 2, miner, rec["scriptPubKey"].(string))
 	mineOK(t, g, []*wire.Tx{pub}, BlockOptions{})
 	toHeight(t, g, 140, dest)
 	sameTip(t, g, c)
 	anchor := getAnchor(t, g, TxIDHex(pub), rec)["anchor"]
-	sw := mustSweep(t, g, inputs, payments, keys, anchor, map[string]any{"stateless": true})
+	sw := mustSweep(t, g, inputs, nil, keys, anchor, map[string]any{"stateless": true})
 	raw := sw["hex"].(string)
+	if sw["cost"].(float64) != 750+fit {
+		t.Fatal("incorrect cost", sw["cost"])
+	}
 	over := decodeTx(t, raw)
-	extra := over.Vin[0]
-	extra.PrevIdx = fit
-	over.Vin = append(over.Vin[:fit], extra, over.Vin[fit])
-	rejectAux(t, g, c, []*wire.Tx{over}, BlockOptions{}, "698 legacy inputs")
+	last := len(over.Vin) - 1
+	pad := over.Vin[:last:last]
+	for i := 0; len(pad) < fit+200; i++ {
+		extra := over.Vin[0]
+		extra.PrevIdx = uint32(fit + i)
+		pad = append(pad, extra)
+	}
+	over.Vin = append(pad, over.Vin[last])
+	rejectAux(t, g, c, []*wire.Tx{over}, BlockOptions{}, "6900 legacy inputs")
 	tx := decodeTx(t, raw)
 	block := auxCandidate(t, g, []*wire.Tx{tx}, BlockOptions{})
 	if reason, err := SubmitBlock(c, block); err != nil || reason != "" {
-		t.Fatalf("697 legacy inputs: %v %s", err, reason)
+		t.Fatalf("%d legacy inputs: %v %s", fit, err, reason)
 	}
 	checkAuxPayment(t, g, c, 141, TxIDHex(tx))
 }
@@ -196,7 +204,7 @@ func TestCorePSTBAnchorBranch(t *testing.T) {
 }
 
 // At 130 ordinary BIP66 is still inactive. The sweep itself must require
-// strict DER and 0x02 before checking a changed record or release signature.
+// strict DER and 0x81 before checking a changed record or release signature.
 func TestCorePSTBAuxDER(t *testing.T) {
 	f, g, c, fx := migrationPeers(t)
 	outputs := map[string]any{fx.destAddr: 109.9}
@@ -282,6 +290,14 @@ func TestCorePSTBAuxCutover(t *testing.T) {
 		change func(*wire.Tx)
 	}{
 		{"wrong payment", func(x *wire.Tx) { x.Vout[len(x.Vout)-1].Value-- }},
+		{"other recipient", func(x *wire.Tx) { x.Vout[0].PkScript = fx.kP2MR.PkScript() }},
+		{"second output", func(x *wire.Tx) {
+			x.Vout[0].Value -= coin
+			x.Vout = append(x.Vout, wire.TxOut{Value: coin, PkScript: x.Vout[0].PkScript})
+		}},
+		{"hash type 0x02", func(x *wire.Tx) { x.Vin[0].Script[x.Vin[0].Script[0]] = 0x02 }},
+		{"dropped legacy input", func(x *wire.Tx) { x.Vin = x.Vin[1:] }},
+		{"swapped legacy inputs", func(x *wire.Tx) { x.Vin[0], x.Vin[1] = x.Vin[1], x.Vin[0] }},
 		{"data output", func(x *wire.Tx) { x.Vout = append(x.Vout, wire.TxOut{PkScript: []byte{0x6a, 1, 1}}) }},
 		{"zero outputs", func(x *wire.Tx) { x.Vout = nil }},
 		{"other commitment outpoint", func(x *wire.Tx) { x.Vin[len(x.Vin)-1].PrevIdx++ }},
@@ -323,7 +339,8 @@ func TestCorePSTBAuxCutover(t *testing.T) {
 // in its block, including the spend of a just-created P2MR output.
 func TestCorePSTBAuxCPFP(t *testing.T) {
 	_, g, c, fx := migrationPeers(t)
-	payments := map[string]any{fx.kP2MR.Address(): 109.00999999, fx.destAddr: 1.0}
+	// The one output pays the migration address. Its key signs the child.
+	payments := map[string]any{fx.migAddr: 110.00999999}
 	rec := createRecord(t, g, fx.sweepInputs, fx.sweepWIFs, fx.migAddr, payments)
 	pub := publishRecord(t, g, 2, fx.miner, rec["scriptPubKey"].(string))
 	mineOK(t, g, []*wire.Tx{pub}, BlockOptions{})
@@ -333,15 +350,9 @@ func TestCorePSTBAuxCPFP(t *testing.T) {
 	sw := mustSweep(t, g, fx.sweepInputs, payments, fx.sweepWIFs, anchor, nil)
 	raw := sw["hex"].(string)
 	parent := decodeTx(t, raw)
-	// Find the 1 DOGE payment.
-	idx := -1
-	for i, o := range parent.Vout {
-		if o.Value == coin {
-			idx = i
-		}
-	}
-	if idx < 0 {
-		t.Fatal("missing 1 DOGE payment")
+	const idx = 0
+	if len(parent.Vout) != 1 {
+		t.Fatal("expected the one output")
 	}
 	var res struct{ Package []string }
 	g.Call(&res, "createpstbcpfp", raw, idx, coin/10)
