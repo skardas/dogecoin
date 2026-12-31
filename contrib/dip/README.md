@@ -97,3 +97,27 @@ with Berkeley DB and the Python dependencies in [qa/README.md](../../qa/README.m
 Run each of `auxpow.py`, `createauxblock.py` and `getauxblock.py` from
 `qa/rpc-tests` with `--srcdir` pointing to that build's `src` directory.
 These upstream tests use ordinary regtest settings.
+
+## Wallet signing
+
+A DIP build with the wallet enabled (drop `--disable-wallet`; BDB 5.x needs
+`--with-incompatible-bdb`) signs P2MR inputs in C++ without DogeGo.
+`getnewp2mraddress "A"|"B"|"C"|"D"` creates an address once the activation
+block is confirmed. `listp2mrunspent` scans the UTXO set for the wallet's
+keys. `signrawtransaction` signs P2MR inputs together with legacy inputs and
+needs every previous output. Each signature is checked with the node's
+verifier before it is returned.
+
+Post-quantum secrets are derived from ordinary wallet keys (one per clause),
+so `encryptwallet`, `walletlock` and wallet.dat backups cover them. Only
+public keys and the stateful SHRINCS position are stored separately.
+Signing is stateless by default. `{"stateful":true}` allows nine stateful
+SHRINCS signatures per key; the position is flushed to wallet.dat before
+each use. Restoring an older backup can reuse a position, so keep stateful
+keys out of backups you might restore, or leave stateful signing off.
+Falcon keys depend on the liboqs 0.12.0 key generation and are checked
+against the stored public key on every use.
+
+```sh
+python3 -B contrib/dip/wallet/p2mr_wallet.py ./src/dogecoind
+```

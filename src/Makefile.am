@@ -264,6 +264,10 @@ libdogecoin_wallet_a_SOURCES = \
   policy/rbf.cpp \
   $(BITCOIN_CORE_H)
 
+if ENABLE_DIP_REGTEST
+libdogecoin_wallet_a_SOURCES += wallet/dipsign.cpp wallet/dipsign.h wallet/dipwallet.cpp wallet/dipwallet.h
+endif
+
 # crypto primitives library
 crypto_libdogecoin_crypto_a_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_CONFIG_INCLUDES)
 crypto_libdogecoin_crypto_a_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)

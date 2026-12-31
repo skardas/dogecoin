@@ -21,6 +21,9 @@
 #include "utilmoneystr.h"
 #include "wallet.h"
 #include "dipflags.h"
+#ifdef ENABLE_DIP_REGTEST
+#include "wallet/dipwallet.h"
+#endif
 #include "wallet/rpcutil.h"
 #include "walletdb.h"
 
@@ -3285,4 +3288,7 @@ void RegisterWalletRPCCommands(CRPCTable &t)
 
     for (unsigned int vcidx = 0; vcidx < ARRAYLEN(commands); vcidx++)
         t.appendCommand(commands[vcidx].name, &commands[vcidx]);
+#ifdef ENABLE_DIP_REGTEST
+    dipwallet::RegisterRPCCommands(t);
+#endif
 }
