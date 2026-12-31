@@ -28,6 +28,8 @@ public Q_SLOTS:
 private Q_SLOTS:
     void newAddress();
     void copyAddress();
+    void createSeed();
+    void restoreSeed();
 
 private:
     WalletModel* model;
@@ -36,6 +38,9 @@ private:
     QPushButton* create;
     QLabel* status;
     QLabel* balance;
+    QLabel* seedStatus;
+    QPushButton* createSeedButton;
+    QPushButton* restoreSeedButton;
     QTableWidget* table;
 };
 

@@ -309,6 +309,84 @@ std::map<std::string, int64_t> UsedIndexes()
     return used;
 }
 
+} // namespace
+
+bool Setup(const std::string& words, const std::string& passphrase, uint32_t account, int gap, bool rescan,
+           SetupResult& result, std::string& error)
+{
+    AssertLockHeld(cs_main);
+    AssertLockHeld(pwalletMain->cs_wallet);
+    result = SetupResult();
+    if (pwalletMain->IsLocked()) {
+        error = "Wallet is locked";
+        return false;
+    }
+    if (account >= HARDENED || gap < 1 || gap > 1000) {
+        error = "Invalid account or gap";
+        return false;
+    }
+    if (HaveSeed()) {
+        error = "This wallet already has a P2MR seed";
+        return false;
+    }
+    const bool created = words.empty();
+    std::string normalized;
+    if (created) normalized = NewMnemonic();
+    else if (!NormalizeMnemonic(words, normalized, error)) return false;
+    unsigned char seed[64];
+    if (!MnemonicToSeed(normalized, passphrase, seed, error)) return false;
+    CExtKey node;
+    AccountNode(seed, account, node);
+    memory_cleanse(seed, sizeof(seed));
+
+    SeedState state;
+    state.account = account;
+    state.accountPub = node.key.GetPubKey();
+    state.chaincode = node.chaincode;
+    if (!pwalletMain->HaveKey(state.accountPub.GetID()) && !pwalletMain->AddKeyPubKey(node.key, state.accountPub)) {
+        error = "Could not store the seed key";
+        return false;
+    }
+    if (!Store(state)) {
+        error = "Could not write wallet.dat";
+        return false;
+    }
+    if (rescan) {
+        // Derive keys until `gap` unused ones follow the last used one.
+        std::map<std::string, int64_t> derived;
+        while (true) {
+            const std::map<std::string, int64_t> used = UsedIndexes();
+            bool more = false;
+            for (const char* policy : POLICIES) {
+                for (const char* purpose : {"receive", "change"}) {
+                    const std::string k = std::string(policy) + "/" + purpose;
+                    const int64_t want = (used.count(k) ? used.at(k) + 1 : 0) + gap;
+                    for (int64_t i = derived[k]; i < want; ++i) {
+                        dipwallet::Entry e;
+                        if (!dipwallet::NewSeedEntry(policy, purpose, false, (uint32_t)i, e, error)) return false;
+                        more = true;
+                    }
+                    derived[k] = std::max(derived[k], want);
+                }
+            }
+            if (!more) break;
+            pwalletMain->ScanForWalletTransactions(chainActive.Genesis(), true);
+        }
+        for (const auto& u : UsedIndexes()) {
+            state.next[u.first] = u.second + 1;
+            result.recovered += u.second + 1;
+        }
+        if (!Store(state)) {
+            error = "Could not write wallet.dat";
+            return false;
+        }
+    }
+    if (created) result.mnemonic = normalized;
+    result.next = state.next;
+    return true;
+}
+
+namespace {
 UniValue setp2mrseed(const JSONRPCRequest& request)
 {
     if (!EnsureWalletIsAvailable(request.fHelp)) return NullUniValue;
@@ -346,63 +424,15 @@ UniValue setp2mrseed(const JSONRPCRequest& request)
 
     LOCK2(cs_main, pwalletMain->cs_wallet);
     EnsureWalletIsUnlocked();
-    if (HaveSeed()) throw JSONRPCError(RPC_WALLET_ERROR, "This wallet already has a P2MR seed");
-
-    const bool created = words.empty();
-    std::string normalized, error;
-    if (created) normalized = NewMnemonic();
-    else if (!NormalizeMnemonic(words, normalized, error)) throw JSONRPCError(RPC_INVALID_PARAMETER, error);
-    unsigned char seed[64];
-    if (!MnemonicToSeed(normalized, passphrase, seed, error)) throw JSONRPCError(RPC_INVALID_PARAMETER, error);
-    CExtKey node;
-    AccountNode(seed, account, node);
-    memory_cleanse(seed, sizeof(seed));
-
-    SeedState state;
-    state.account = account;
-    state.accountPub = node.key.GetPubKey();
-    state.chaincode = node.chaincode;
-    if (!pwalletMain->HaveKey(state.accountPub.GetID()) && !pwalletMain->AddKeyPubKey(node.key, state.accountPub))
-        throw JSONRPCError(RPC_WALLET_ERROR, "Could not store the seed key");
-    if (!Store(state)) throw JSONRPCError(RPC_WALLET_ERROR, "Could not write wallet.dat");
-
-    int recovered = 0;
-    if (rescan) {
-        // Derive keys until `gap` unused ones follow the last used one.
-        std::map<std::string, int64_t> derived;
-        while (true) {
-            const std::map<std::string, int64_t> used = UsedIndexes();
-            bool more = false;
-            for (const char* policy : POLICIES) {
-                for (const char* purpose : {"receive", "change"}) {
-                    const std::string k = std::string(policy) + "/" + purpose;
-                    const int64_t want = (used.count(k) ? used.at(k) + 1 : 0) + gap;
-                    for (int64_t i = derived[k]; i < want; ++i) {
-                        dipwallet::Entry e;
-                        if (!dipwallet::NewSeedEntry(policy, purpose, false, (uint32_t)i, e, error))
-                            throw JSONRPCError(RPC_WALLET_ERROR, error);
-                        more = true;
-                    }
-                    derived[k] = std::max(derived[k], want);
-                }
-            }
-            if (!more) break;
-            pwalletMain->ScanForWalletTransactions(chainActive.Genesis(), true);
-        }
-        const std::map<std::string, int64_t> used = UsedIndexes();
-        for (const auto& u : used) {
-            state.next[u.first] = u.second + 1;
-            recovered += u.second + 1;
-        }
-        if (!Store(state)) throw JSONRPCError(RPC_WALLET_ERROR, "Could not write wallet.dat");
-    }
-
+    SetupResult result;
+    std::string error;
+    if (!Setup(words, passphrase, account, gap, rescan, result, error)) throw JSONRPCError(RPC_WALLET_ERROR, error);
     UniValue out(UniValue::VOBJ);
-    if (created) out.pushKV("mnemonic", normalized);
+    if (!result.mnemonic.empty()) out.pushKV("mnemonic", result.mnemonic);
     out.pushKV("account", (int64_t)account);
-    out.pushKV("recovered", recovered);
+    out.pushKV("recovered", result.recovered);
     UniValue next(UniValue::VOBJ);
-    for (const auto& n : state.next) next.pushKV(n.first, (int64_t)n.second);
+    for (const auto& n : result.next) next.pushKV(n.first, (int64_t)n.second);
     out.pushKV("next", next);
     return out;
 }
