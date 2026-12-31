@@ -146,7 +146,7 @@ python3 -B contrib/dip/wallet/p2mr_wallet.py ./src/dogecoind
 `pstbprepare ["txid:vout",...] commitment` makes a plan: it commits to the
 coins, their public keys and a new migration key, adds a wallet refund key
 unless `{"refund":false}` and returns the commitment address. Nothing is
-signed yet. Fund it with exactly `commitment` DOGE, best from P2MR coins.
+signed yet. Fund it with `commitment` DOGE (any positive value is valid), best from P2MR coins.
 `pstbrelease "plan" "txid:vout" {"address":amount}` chooses the payment and
 signs the sweep: first each legacy key (SIGHASH_NONE, locktime H_S−1,
 sequence 0xfffffffe), then the migration key; call

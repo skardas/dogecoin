@@ -42,8 +42,9 @@ try:
     node.start()
     assert inputs <= locked(), locked()
 
-    # Fund all three commitments in phase 1 with ordinary wallet coins.
-    f = fund(node, {p1["address"]: Decimal("1"), p2["address"]: Decimal("1"), p3["address"]: Decimal("1")})
+    # Fund all three commitments in phase 1 with ordinary wallet coins. The
+    # plan does not fix the value: plan 2 gets more and plan 3 gets less.
+    f = fund(node, {p1["address"]: Decimal("1"), p2["address"]: Decimal("2"), p3["address"]: Decimal("0.5")})
     node.generate(1)  # confirmed at 120
     ftx = node.getrawtransaction(f, 1)
     def commit(p):
@@ -75,7 +76,7 @@ try:
     other = node.getnewp2mraddress("B")["address"]
     r1a = node.pstbrelease(p1["plan"], commit(p1), {other: Decimal("12.9")})
     r1 = node.pstbrelease(p1["plan"], commit(p1), {dest: Decimal("12.4"), other: Decimal("0.5")})
-    r3 = node.pstbrelease(p3["plan"], commit(p3), {dest: Decimal("3.9")})
+    r3 = node.pstbrelease(p3["plan"], commit(p3), {dest: Decimal("3.4")})
     assert r1a["ready"] and r1["ready"] and r3["ready"], (r1a["ready"], r1["ready"], r3["ready"])
     assert r1a["fee"] == Decimal("0.1") and r1["fee"] == Decimal("0.1") and r3["fee"] == Decimal("0.1")
     # A changed payment breaks the migration key's signature.
@@ -115,7 +116,7 @@ try:
     refund_txid = node.sendrawtransaction(rf["hex"])
     node.generatetoaddress(1, dest)
     mine = {u["txid"]: u for u in node.listp2mrunspent()}
-    assert mine[refund_txid]["purpose"] == "pstb-refund" and mine[refund_txid]["amount"] == Decimal("0.99"), mine
+    assert mine[refund_txid]["purpose"] == "pstb-refund" and mine[refund_txid]["amount"] == Decimal("1.99"), mine
     expect_error(lambda: node.sendrawtransaction(node.pstbrelease(p2["plan"], commit(p2), {dest: 2})["hex"]), "")
 
     # The refunded output and the sweep payment are ordinary wallet P2MR coins.

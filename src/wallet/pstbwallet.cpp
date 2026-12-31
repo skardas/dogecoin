@@ -175,7 +175,7 @@ PSTBPlanInfo Info(const Plan& plan)
     return info;
 }
 
-// The commitment must be the exact funded output of this plan.
+// The commitment must be a funded output of this plan.
 CTxOut Commitment(const Plan& plan, const COutPoint& p)
 {
     AssertLockHeld(cs_main);
@@ -271,23 +271,18 @@ PSTBPlanInfo PreparePSTB(const std::vector<COutPoint>& inputs, CAmount amount, b
     plan.amount = amount;
     const uint256 genesis = Params().GetConsensus(0).hashGenesisBlock;
     dip::Buffer manifest;
-    manifest << genesis << plan.migrationRoot << amount << uint32_t(DipDelay());
+    manifest << genesis << plan.migrationRoot;
     WriteCompactSize(manifest, t0.vin.size());
     for (size_t i = 0; i < t0.vin.size(); ++i)
         manifest << t0.vin[i].prevout << heights[i] << spent[i] << pubs[i];
-    uint256 m = dip::Hash256(manifest, "DogePQ/PSTB/v3/Authorization");
+    // No legacy signature yet: each one covers the commitment outpoint, so
+    // the wallet signs at release, after the commitment is funded. The
+    // refund key is only in the body; the same signatures bind it.
+    const uint256 c = dip::Hash256(manifest, "DogePQ/PSTB/v3/Plan");
     if (refund) {
         if (!NewEntry("B", "pstb-refund", false, refundKey, error)) throw JSONRPCError(RPC_WALLET_ERROR, error);
         plan.refundRoot = refundKey.Root();
-        dip::Buffer b;
-        b << m << plan.refundRoot;
-        m = dip::Hash256(b, "DogePQ/PSTB/v3/RefundPlan");
     }
-    // No legacy signature yet: each one covers the commitment outpoint, so
-    // the wallet signs at release, after the commitment is funded.
-    dip::Buffer record;
-    record << m;
-    const uint256 c = dip::Hash256(record, "DogePQ/PSTB/v3/Record");
     plan.body = {'P', 'S', 'T', 'B', 0, 0, 0, 0};
     WriteLE32(&plan.body[4], DipDelay());
     plan.body.insert(plan.body.end(), c.begin(), c.end());
@@ -309,7 +304,6 @@ CMutableTransaction ReleasePSTB(const uint256& id, const COutPoint& p,
     AssertLockHeld(pwalletMain->cs_wallet);
     const Plan plan = LoadPlan(id);
     const CTxOut funding = Commitment(plan, p);
-    if (funding.nValue != plan.amount) throw JSONRPCError(RPC_INVALID_PARAMETER, "Commitment value differs from the plan");
     Entry migration;
     if (!LoadEntry(plan.migrationRoot, migration)) throw JSONRPCError(RPC_WALLET_ERROR, "Migration key missing from wallet.dat");
 
@@ -394,7 +388,7 @@ bool FindPSTBFunding(const PSTBPlanInfo& plan, COutPoint& funding, int& height)
         const CWalletTx& wtx = item.second;
         for (unsigned n = 0; n < wtx.tx->vout.size(); ++n) {
             const CTxOut& out = wtx.tx->vout[n];
-            if (out.scriptPubKey != script || out.nValue != plan.amount) continue;
+            if (out.scriptPubKey != script || out.nValue <= 0) continue;
             const CCoins* coins = pcoinsTip->AccessCoins(item.first);
             if (coins && coins->IsAvailable(n)) {
                 // A confirmed funding wins over an unconfirmed one.
@@ -423,13 +417,13 @@ UniValue pstbprepare(const JSONRPCRequest& request)
             "\nMake a PSTB v3 plan (DIP-PSTBv3) for the wallet's own P2PKH coins.\n"
             "The plan commits to the coins, their public keys and a new migration key. Nothing is\n"
             "signed yet: the legacy keys sign at release and their signatures name the funded\n"
-            "commitment. Fund the returned address with exactly `commitment` DOGE (best from P2MR\n"
+            "commitment. Fund the returned address with `commitment` DOGE (best from P2MR\n"
             "coins), wait N blocks after H_S or the funding, then pstbrelease.\n"
             "The wallet keeps the inputs locked, also across restarts.\n"
             + HelpRequiringPassphrase() + "\n"
             "\nArguments:\n"
             "1. inputs      (array, required) P2PKH coins in signing order\n"
-            "2. commitment  (numeric, required) exact commitment value B. The sweep spends it too.\n"
+            "2. commitment  (numeric, required) value the wallet pays into the commitment. Any positive value is valid; the sweep spends it too.\n"
             "3. options     (object, optional)\n"
             "   \"refund\":   bool, default true. Add a wallet refund key (72-byte body).\n"
             "   \"stateful\": bool, default false. Allow a stateful SHRINCS release signature.\n"

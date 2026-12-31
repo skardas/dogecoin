@@ -367,7 +367,9 @@ func TestCorePSTBAuxRefund(t *testing.T) {
 		keys := []string{fx.sweepWIFs[i]}
 		refundAddr := newP2MRAddr(t, g, "B", false)
 		rec := signFundedPlan(t, g, fx.sweepInputs[i:i+1], keys, fx.migAddr, map[string]any{fx.destAddr: amount}, nil, coin/10, refundAddr)
-		pub := publishFundedPlan(t, g, int64(i+2), rec["scriptPubKey"].(string), coin/10)
+		// The funding value is not committed. Pay more than planned to the
+		// first record (0.15) and less to the second (0.075).
+		pub := publishFundedPlan(t, g, int64(i+2), rec["scriptPubKey"].(string), []int64{coin/10 + coin/20, coin/10 - coin/40}[i])
 		if _, err := c.SendRawTransaction(TxHex(pub)); err != nil {
 			t.Fatal(err)
 		}
@@ -420,8 +422,8 @@ func TestCorePSTBAuxRefund(t *testing.T) {
 	mineCore(t, c, fx.destAddr)
 	checkAuxPayment(t, g, c, 431, id)
 	for _, n := range []*Node{g, c} {
-		if o := getTxOut(t, n, id, 0, false); o == nil || o.Value != 0.08 || getTxOut(t, n, TxIDHex(fx.fund), 0, false) == nil {
-			t.Fatal("refund did not preserve old coin or return 0.08 DOGE")
+		if o := getTxOut(t, n, id, 0, false); o == nil || o.Value != 0.13 || getTxOut(t, n, TxIDHex(fx.fund), 0, false) == nil {
+			t.Fatal("refund did not preserve old coin or return 0.13 DOGE")
 		}
 		sendExpectErr(t, n, sweeps[0], "", "sweep after refund")
 	}

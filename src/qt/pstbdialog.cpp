@@ -107,7 +107,7 @@ PSTBDialog::PSTBDialog(WalletModel* _model, QWidget* parent) : QDialog(parent), 
     connect(table, SIGNAL(itemSelectionChanged()), this, SLOT(updateButtons()));
 
     QLabel* help = new QLabel(tr("1. New plan commits to your legacy coins and a new migration key. "
-                                 "2. Fund the commitment with exactly its amount, best from post-quantum coins. "
+                                 "2. Fund the commitment with its amount, best from post-quantum coins. "
                                  "3. Release once the plan is ready: choose the recipient and fee, then the wallet signs. "
                                  "Or refund the commitment after the refund delay."), this);
     help->setWordWrap(true);
@@ -317,7 +317,7 @@ void PSTBDialog::newPlan()
         const dipwallet::PSTBPlanInfo info = dipwallet::PreparePSTB(inputs, commitment->value(),
                                                                      allowRefund->isChecked(), stateful->isChecked());
         QMessageBox::information(this, windowTitle(),
-            tr("Plan made. Fund the commitment with exactly %1 (Fund commitment), then release when it is ready.<br><br>"
+            tr("Plan made. Fund the commitment with %1 (Fund commitment), then release when it is ready.<br><br>"
                "<b>Back up wallet.dat now.</b> The plan cannot be recovered from the recovery phrase.")
                 .arg(BitcoinUnits::formatWithUnit(unit, info.amount)));
     } catch (const UniValue& e) {
@@ -347,7 +347,7 @@ void PSTBDialog::fundCommitment()
         return;
     }
     if (QMessageBox::question(this, tr("Fund commitment"),
-            tr("Pay exactly %1 to the plan's commitment?<br>Fee: %2").arg(BitcoinUnits::formatWithUnit(unit, info.amount),
+            tr("Pay %1 to the plan's commitment?<br>Fee: %2").arg(BitcoinUnits::formatWithUnit(unit, info.amount),
                                                                       BitcoinUnits::formatWithUnit(unit, fee)),
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
         return;

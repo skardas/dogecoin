@@ -322,7 +322,7 @@ height H_S at least N blocks later). N is 10 on regtest, 144 on testnet and
    (purpose `pstb-migration`) and a refund key (`pstb-refund`). The inputs are
    locked (`listlockunspent`), also after a restart.
 
-2. Fund the commitment address with exactly the commitment amount (the second
+2. Fund the commitment address with the commitment amount (the second
    argument) before H_S. Use P2MR coins or a sponsor if you can: funding from
    a P2PKH address shows that address's public key, and a coin at the same
    address would lose its protection:
@@ -361,7 +361,7 @@ with its legacy coins, commitment and status: waiting for funding, funded
 "Pays to" column says "Chosen at release". New plan lists the confirmed
 legacy coins (all ticked) and the commitment; it asks for no recipient and
 signs nothing. Fund
-commitment pays exactly the commitment from other wallet coins. Release asks
+commitment pays the commitment from other wallet coins. Release asks
 for the recipient (a new or existing policy B address, or any non-P2PKH
 address), a suggested fee and shows the amount received. Release and Refund
 sign and broadcast; the buttons are enabled only when the result is valid in the

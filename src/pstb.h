@@ -68,7 +68,6 @@ inline bool Sweep(const CTransaction& tx, const CCoinsViewCache& view, int64_t a
     const size_t n = tx.vin.size() - 1;
     const auto& anchor = tx.vin.back();
     const auto& w = anchor.scriptWitness.stack;
-    const auto& funding = view.GetOutputFor(anchor);
     const int64_t mandatory = PSTBHeight();
     // v3: each legacy signature (0x02) covers all input outpoints, so it is
     // bound to this commitment and its migration key. It covers no output;
@@ -89,7 +88,7 @@ inline bool Sweep(const CTransaction& tx, const CCoinsViewCache& view, int64_t a
         !Charge(cost, int64_t(n) * chunks, MAX_TX_COST)) return false;
 
     Buffer manifest;
-    manifest << genesis << PolicyB(w[0]) << funding.nValue << uint32_t(DipDelay());
+    manifest << genesis << PolicyB(w[0]);
     WriteCompactSize(manifest, n);
     for (size_t i = 0; i < n; ++i) {
         const CTxIn& in = tx.vin[i];
@@ -104,18 +103,10 @@ inline bool Sweep(const CTransaction& tx, const CCoinsViewCache& view, int64_t a
     }
     if (!verify) return true;
 
-    uint256 m = Hash256(manifest, "DogePQ/PSTB/v3/Authorization");
-    if (w[2].size() == 72) {
-        Buffer plan;
-        plan << m;
-        plan.write(reinterpret_cast<const char*>(&w[2][40]), 32);
-        m = Hash256(plan, "DogePQ/PSTB/v3/RefundPlan");
-    }
-    // C commits to the manifest: the coins, their public keys and the
-    // migration key. The signatures come later and name this commitment.
-    Buffer record;
-    record << m;
-    if (!Match(Hash256(record, "DogePQ/PSTB/v3/Record"), &w[2][8])) return false;
+    // M commits to the coins, their public keys and the migration key. The
+    // body holds M itself. The legacy signatures name this commitment, so
+    // they also bind its value, its delay and its refund key.
+    if (!Match(Hash256(manifest, "DogePQ/PSTB/v3/Plan"), &w[2][8])) return false;
 
     Buffer release;
     release << genesis << tx.GetHash();
