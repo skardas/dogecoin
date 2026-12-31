@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see COPYING.
 //
 // DIP-PSTB v3 wallet: the signed approval template, the commitment, the release and
-// the optional refund. Validation stays in pstb.h; this file only signs.
+// the refund. Validation stays in pstb.h; this file only signs.
 #include "base58.h"
 #include "chain.h"
 #include "chainparams.h"
@@ -39,13 +39,12 @@ namespace {
 typedef std::vector<unsigned char> Bytes;
 const char RECORD[] = "dippstb";
 
-// The plan holds the unsigned legacy inputs (in t0), the keys' roots and the
-// commitment body. v3 signs the legacy inputs at release, not before.
+// The plan holds the signed template (t0), the migration key's root and the
+// commitment body.
 struct Plan {
-    int32_t version = 3; // v3 approval template
+    int32_t version = 4; // PSTB v3 handover plan; 3 was an earlier draft layout
     CMutableTransaction t0;
     uint256 migrationRoot;
-    uint256 refundRoot; // the migration root: the same key signs the refund
     int64_t amount = 0;
     Bytes body;
 
@@ -56,7 +55,6 @@ struct Plan {
         READWRITE(version);
         READWRITE(t0);
         READWRITE(migrationRoot);
-        READWRITE(refundRoot);
         READWRITE(amount);
         READWRITE(body);
     }
@@ -88,7 +86,7 @@ public:
             if (type != RECORD) continue;
             Plan p;
             value >> p;
-            if (p.version == 3) out.push_back(p); // skip plans of other PSTB versions
+            if (p.version == 4) out.push_back(p); // skip plans of other PSTB versions
         }
         cursor->close();
         return out;
@@ -132,7 +130,7 @@ Plan LoadPlan(const uint256& c)
 {
     Plan plan;
     PlanDB db;
-    if (!db.Get(c, plan) || plan.version != 3) throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown PSTB plan");
+    if (!db.Get(c, plan) || plan.version != 4) throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown PSTB plan");
     return plan;
 }
 
@@ -152,7 +150,6 @@ PSTBPlanInfo Info(const Plan& plan)
     info.id = plan.C();
     info.root = plan.Root();
     info.amount = plan.amount;
-    info.refund = !plan.refundRoot.IsNull();
     info.locktime = plan.t0.nLockTime;
     for (const CTxIn& txin : plan.t0.vin) {
         info.inputs.push_back(txin.prevout);
@@ -264,18 +261,16 @@ PSTBPlanInfo PreparePSTB(const std::vector<COutPoint>& inputs, CAmount amount, b
     for (unsigned i = 0; i < t0.vin.size(); ++i) {
         if (!SignSignature(*pwalletMain, spent[i].scriptPubKey, t0, i, spent[i].nValue, SIGHASH_ALL | SIGHASH_ANYONECANPAY))
             throw JSONRPCError(RPC_WALLET_ERROR, "Legacy signature failed for input " + std::to_string(i));
-        Bytes pk;
-        if (!dip::pstb::LegacyKey(t0.vin[i].scriptSig, pk))
+        if (!dip::pstb::LegacyKey(t0.vin[i].scriptSig))
             throw JSONRPCError(RPC_WALLET_ERROR, "Legacy signature does not have the PSTB form");
     }
     dip::Buffer record;
     record << Params().GetConsensus(0).hashGenesisBlock << CTransaction(t0).GetHash();
     const uint256 c = dip::Hash256(record, "DogePQ/PSTB/v3/Record");
-    plan.refundRoot = plan.migrationRoot;
     plan.body = {'P', 'S', 'T', 'B', 0, 0, 0, 0};
     WriteLE32(&plan.body[4], DipDelay());
     plan.body.insert(plan.body.end(), c.begin(), c.end());
-    plan.body.insert(plan.body.end(), plan.refundRoot.begin(), plan.refundRoot.end());
+    plan.body.insert(plan.body.end(), plan.migrationRoot.begin(), plan.migrationRoot.end());
     plan.t0 = t0;
     {
         PlanDB db;
@@ -325,17 +320,16 @@ CMutableTransaction RefundPSTB(const uint256& id, const COutPoint& p, CAmount fe
     AssertLockHeld(cs_main);
     AssertLockHeld(pwalletMain->cs_wallet);
     const Plan plan = LoadPlan(id);
-    if (plan.refundRoot.IsNull()) throw JSONRPCError(RPC_INVALID_PARAMETER, "This plan has no refund path");
     const CTxOut funding = Commitment(plan, p);
     if (fee < 0 || fee >= funding.nValue) throw JSONRPCError(RPC_INVALID_PARAMETER, "Fee must leave a positive refund");
-    Entry refundKey;
-    if (!LoadEntry(plan.refundRoot, refundKey)) throw JSONRPCError(RPC_WALLET_ERROR, "Migration key missing from wallet.dat");
+    Entry refundKey; // the migration key also signs the refund
+    if (!LoadEntry(plan.migrationRoot, refundKey)) throw JSONRPCError(RPC_WALLET_ERROR, "Migration key missing from wallet.dat");
 
     CMutableTransaction tx;
     tx.nVersion = 2;
     tx.nLockTime = 0;
     tx.vin.push_back(CTxIn(p, CScript(), RefundDelay()));
-    tx.vout.push_back(CTxOut(funding.nValue - fee, CScript() << OP_2 << Bytes(plan.refundRoot.begin(), plan.refundRoot.end())));
+    tx.vout.push_back(CTxOut(funding.nValue - fee, CScript() << OP_2 << Bytes(plan.migrationRoot.begin(), plan.migrationRoot.end())));
     dip::Buffer msg;
     msg << Params().GetConsensus(0).hashGenesisBlock << CTransaction(tx).GetHash() << funding;
     Bytes sig;
@@ -386,8 +380,8 @@ UniValue pstbprepare(const JSONRPCRequest& request)
             "\nMake a PSTB v3 plan (DIP-PSTBv3) for the wallet's own P2PKH coins.\n"
             "The legacy keys sign now (ALL|ANYONECANPAY, locktime H_S-1): one output hands all the\n"
             "coins to a new migration key. The commitment holds the hash of this signed template.\n"
-            "Fund the returned address with `commitment` DOGE (best from P2MR coins), wait N\n"
-            "blocks after H_S or the funding, then pstbrelease. The commitment is the sweep's fee.\n"
+            "Fund the returned address with `commitment` DOGE (best from P2MR coins), wait until\n"
+            "both H_S and N blocks after the funding, then pstbrelease. The commitment is the sweep's fee.\n"
             "The wallet keeps the inputs locked, also across restarts.\n"
             + HelpRequiringPassphrase() + "\n"
             "\nArguments:\n"
@@ -395,7 +389,7 @@ UniValue pstbprepare(const JSONRPCRequest& request)
             "2. commitment  (numeric, required) value the wallet pays into the commitment. Any positive value is valid; the sweep spends it too.\n"
             "3. options     (object, optional)\n"
             "   \"stateful\": bool, default false. Allow a stateful SHRINCS release signature.\n"
-            "\nResult: {plan, address, scriptPubKey, amount, locktime, input_total, migration_root, refund_root}\n");
+            "\nResult: {plan, address, scriptPubKey, amount, locktime, input_total, migration_root}\n");
     LOCK2(cs_main, pwalletMain->cs_wallet);
     EnsureWalletIsUnlocked();
     bool stateful = false;
@@ -421,7 +415,6 @@ UniValue pstbprepare(const JSONRPCRequest& request)
     out.pushKV("locktime", (int64_t)info.locktime);
     out.pushKV("input_total", ValueFromAmount(info.inputTotal));
     out.pushKV("migration_root", HexStr(plan.migrationRoot.begin(), plan.migrationRoot.end()));
-    if (info.refund) out.pushKV("refund_root", HexStr(plan.refundRoot.begin(), plan.refundRoot.end()));
     return out;
 }
 
@@ -477,7 +470,7 @@ UniValue listpstbplans(const JSONRPCRequest& request)
         throw std::runtime_error(
             "listpstbplans\n"
             "\nList the wallet's PSTB plans with the funding this wallet knows about.\n"
-            "\nResult: [{plan, address, amount, refund, locktime, inputs, input_total, funding, funding_height}]\n");
+            "\nResult: [{plan, address, amount, locktime, inputs, input_total, funding, funding_height}]\n");
     LOCK2(cs_main, pwalletMain->cs_wallet);
     UniValue result(UniValue::VARR);
     for (const PSTBPlanInfo& info : ListPSTBPlans()) {
@@ -485,7 +478,6 @@ UniValue listpstbplans(const JSONRPCRequest& request)
         o.pushKV("plan", HexStr(info.id.begin(), info.id.end()));
         o.pushKV("address", EncodeAddress(info.root));
         o.pushKV("amount", ValueFromAmount(info.amount));
-        o.pushKV("refund", info.refund);
         o.pushKV("locktime", (int64_t)info.locktime);
         UniValue ins(UniValue::VARR);
         for (const COutPoint& p : info.inputs) ins.push_back(p.hash.GetHex() + ":" + std::to_string(p.n));

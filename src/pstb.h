@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// DIP-PSTB v3 (late recipient). Regtest validation using Core's candidate UTXO view.
+// DIP-PSTB v3 (handover to the migration key). Regtest validation using Core's candidate UTXO view.
 // Included after the common P2MR helpers in dip.h.
 #ifndef DOGECOIN_PSTB_H
 #define DOGECOIN_PSTB_H
@@ -50,7 +50,7 @@ inline bool Refund(const CTransaction& tx, const CTxOut& funding, const uint256&
 // signature covers its own input and the one output, which pays to the
 // migration key. It is made before the commitment exists. Ordinary Core
 // script validation still verifies the signature and the P2PKH key hash.
-inline bool LegacyKey(const CScript& s, Bytes& pk)
+inline bool LegacyKey(const CScript& s)
 {
     if (s.empty()) return false;
     const size_t n = s[0];
@@ -58,10 +58,7 @@ inline bool LegacyKey(const CScript& s, Bytes& pk)
     const size_t len = s[n+1];
     if ((len != 33 && len != 65) || s.size() != n + 2 + len) return false;
     // Enforce BIP66 even below the ordinary DER height.
-    if (!CheckSignatureEncoding(Bytes(s.begin()+1, s.begin()+1+n), SCRIPT_VERIFY_DERSIG, nullptr))
-        return false;
-    pk.assign(s.begin()+2+n, s.end());
-    return true;
+    return CheckSignatureEncoding(Bytes(s.begin()+1, s.begin()+1+n), SCRIPT_VERIFY_DERSIG, nullptr);
 }
 
 inline bool Sweep(const CTransaction& tx, const CCoinsViewCache& view, int64_t anchorHeight,
@@ -81,20 +78,17 @@ inline bool Sweep(const CTransaction& tx, const CCoinsViewCache& view, int64_t a
     if (pay.nValue <= 0 || !IsRoot(pay.scriptPubKey) || !Match(key, &pay.scriptPubKey[2])) return false;
 
     // Bound the legacy hashing work: one 0x81 preimage holds one input and
-    // the one 43-byte output.
-    const int64_t bytes = 4 + 1 + 41 + 25 + 1 + 43 + 4 + 4;
-    const int64_t chunks = (bytes + 511) / 512;
-    if (n > size_t(MAX_TX_COST / chunks) || !Charge(cost, int64_t(n) * chunks, MAX_TX_COST)) return false;
+    // the one 43-byte output (123 bytes), so each legacy input costs 1.
+    if (n > size_t(MAX_TX_COST) || !Charge(cost, int64_t(n), MAX_TX_COST)) return false;
 
     for (size_t i = 0; i < n; ++i) {
         const CTxIn& in = tx.vin[i];
         const auto& coin = view.GetOutputFor(in);
         const auto* coins = view.AccessCoins(in.prevout.hash);
-        Bytes pk;
         if (!coins || !coins->nHeight || coins->nHeight >= anchorHeight ||
             !Legacy(coin.scriptPubKey) || !in.scriptWitness.IsNull() ||
             in.nSequence != 0xfffffffeU ||
-            !LegacyKey(in.scriptSig, pk)) return false;
+            !LegacyKey(in.scriptSig)) return false;
     }
     if (!verify) return true;
 
@@ -133,7 +127,7 @@ inline bool Check(const CTransaction& tx, const CCoinsViewCache& view, int heigh
     if (!coins || coins->nHeight < PSTBCommitHeight() ||
         int64_t(height) - coins->nHeight < (refund ? RefundDelay() : uint32_t(DipDelay()))) return false;
     const auto& funding = view.GetOutputFor(in);
-    // The body names the migration key root R: "PSTB" || N || M || R.
+    // The body names the migration key root R: "PSTB" || N || C || R.
     const uint256 key = PolicyB(w[0]);
     if (!Match(key, &w[2][40])) return false;
     const uint256 root = Leaf(0xd6, w[2]);

@@ -183,7 +183,7 @@ Derivation path, per clause:
 ```
 m/44'/3'/account'/5'/policy'/purpose'/index'/clause'
 policy:  A=0 B=1 C=2 D=3
-purpose: receive=0 change=1 pmkb=2 pstb-migration=3 pstb-refund=4
+purpose: receive=0 change=1 pmkb=2 pstb-migration=3 pstb-refund=4 (4 is kept for PSTB v2; v3 makes no refund key)
 clause:  position in the policy (D: SHRINCS=0, Falcon=1)
 ```
 
@@ -316,8 +316,7 @@ height H_S at least N blocks later). N is 10 on regtest, 144 on testnet and
    ```
 
    The result holds the `plan` id, the commitment `address` and
-   `scriptPubKey`, `locktime`, `input_total`, the `migration_root` and the
-   `refund_root` (the same root). The wallet creates one policy B key
+   `scriptPubKey`, `locktime`, `input_total`, the `migration_root`. The wallet creates one policy B key
    (purpose `pstb-migration`); it signs the release and the refund. The inputs are
    locked (`listlockunspent`), also after a restart.
 
@@ -353,10 +352,13 @@ In the GUI, File > Migrate legacy coins (PSTB)... does the same steps. The
 top line shows the phase and how many blocks are left. Each plan is a row
 with its legacy coins, commitment and status: waiting for funding, funded
 (release from block X), ready to release, refund available, or done. The
-"Pays to" column says "Migration key". New plan lists the confirmed
+New plan lists the confirmed
 legacy coins (all ticked) and the commitment, which is also the sweep fee;
 it signs the legacy inputs. Fund
-commitment pays the commitment from other wallet coins. Release asks you to
+commitment pays the commitment from the wallet's post-quantum coins. If there
+are none, it asks before it uses legacy coins, because that shows a public
+key. The dialog finds only funding that this wallet sent; for funding by a
+sponsor, use `pstbrelease` with the outpoint. Release asks you to
 confirm the amount and the fee. Release and Refund
 sign and broadcast; the buttons are enabled only when the result is valid in the
 next block. The status is computed from block heights, so no signature is

@@ -29,7 +29,7 @@ try:
     dest = node.getnewp2mraddress("D")["address"]
     # Plan 1: two legacy inputs, stateful migration key. No recipient yet.
     p1 = node.pstbprepare([coin(a1), coin(a2)], Decimal("1"), {"stateful": True})
-    assert p1["locktime"] == 129 and p1["input_total"] == Decimal("12") and p1["refund_root"] == p1["migration_root"], p1
+    assert p1["locktime"] == 129 and p1["input_total"] == Decimal("12") and len(p1["migration_root"]) == 64 and "refund_root" not in p1, p1
     # Plan 2 is refunded later. Every plan can be refunded by its migration key.
     p2 = node.pstbprepare([coin(a3)], Decimal("1"))
     p3 = node.pstbprepare([coin(a4)], Decimal("1"))
@@ -54,7 +54,6 @@ try:
     assert set(plans) == {p1["plan"], p2["plan"], p3["plan"]}, plans
     assert plans[p1["plan"]]["funding"] == commit(p1) and plans[p1["plan"]]["funding_height"] == 120, plans
     assert plans[p1["plan"]]["input_total"] == Decimal("12") and len(plans[p1["plan"]]["inputs"]) == 2
-    assert plans[p1["plan"]]["refund"] and plans[p3["plan"]]["refund"]
     assert plans[p1["plan"]]["address"] == p1["address"] and plans[p1["plan"]]["locktime"] == 129
     early = node.pstbrelease(p1["plan"], commit(p1))
     assert not early["ready"] and early["fee"] == Decimal("1"), early  # the fee is the commitment

@@ -50,9 +50,7 @@ BOOST_AUTO_TEST_CASE(pstb_v3_legacy_hash_type)
         std::vector<unsigned char> sig = der;
         sig.push_back(type);
         CScript script = CScript() << sig << std::vector<unsigned char>(pub.begin(), pub.end());
-        std::vector<unsigned char> pk;
-        BOOST_CHECK_EQUAL(dip::pstb::LegacyKey(script, pk), type == 0x81);
-        if (type == 0x81) BOOST_CHECK(pk == std::vector<unsigned char>(pub.begin(), pub.end()));
+        BOOST_CHECK_EQUAL(dip::pstb::LegacyKey(script), type == 0x81);
     }
 }
 

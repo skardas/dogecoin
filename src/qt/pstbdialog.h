@@ -33,7 +33,7 @@ private Q_SLOTS:
     void updateButtons();
 
 private:
-    enum Column { PLAN, INPUTS, PAYS, COMMITMENT, STATUS, COLUMNS };
+    enum Column { PLAN, INPUTS, COMMITMENT, STATUS, COLUMNS };
     WalletModel* model;
     QLabel* phase;
     QTableWidget* table;
