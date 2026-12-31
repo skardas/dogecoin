@@ -14,6 +14,9 @@
 #include "transactiontablemodel.h"
 
 #include "base58.h"
+#ifdef ENABLE_DIP_REGTEST
+#include "dipaddress.h"
+#endif
 #include "keystore.h"
 #include "validation.h"
 #include "net.h" // for g_connman
@@ -191,6 +194,10 @@ void WalletModel::updateWatchOnlyFlag(bool fHaveWatchonly)
 bool WalletModel::validateAddress(const QString &address)
 {
     CBitcoinAddress addressParsed(address.toStdString());
+#ifdef ENABLE_DIP_REGTEST
+    CScript script;
+    if (DecodeP2MR(address.toStdString(), script)) return true;
+#endif
     return addressParsed.IsValid();
 }
 
@@ -227,6 +234,9 @@ WalletModel::SendCoinsReturn WalletModel::prepareTransaction(WalletModelTransact
         ++nAddresses;
 
         CScript scriptPubKey = GetScriptForDestination(CBitcoinAddress(rcp.address.toStdString()).Get());
+#ifdef ENABLE_DIP_REGTEST
+        DecodeP2MR(rcp.address.toStdString(), scriptPubKey); // native P2MR recipient
+#endif
         CRecipient recipient = {scriptPubKey, rcp.amount, rcp.fSubtractFeeFromAmount};
         vecSend.push_back(recipient);
 
@@ -313,6 +323,8 @@ WalletModel::SendCoinsReturn WalletModel::sendCoins(WalletModelTransaction &tran
         std::string strAddress = rcp.address.toStdString();
         CTxDestination dest = CBitcoinAddress(strAddress).Get();
         std::string strLabel = rcp.label.toStdString();
+        // The address book stores only base58 destinations; skip P2MR recipients.
+        if (dest.type() != typeid(CNoDestination))
         {
             LOCK(wallet->cs_wallet);
 
