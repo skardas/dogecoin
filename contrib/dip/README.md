@@ -102,6 +102,9 @@ These upstream tests use ordinary regtest settings.
 
 ## Wallet signing
 
+See [wallet/README.md](wallet/README.md) for every wallet scenario, including
+mnemonic seeds (`setp2mrseed`).
+
 A DIP build with the wallet enabled (drop `--disable-wallet`; BDB 5.x needs
 `--with-incompatible-bdb`) signs P2MR inputs in C++ without DogeGo.
 `getnewp2mraddress "A"|"B"|"C"|"D"` creates an address once the activation
