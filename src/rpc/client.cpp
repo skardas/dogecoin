@@ -149,9 +149,9 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "sendp2mr", 0, "outputs" },
     { "setp2mrseed", 2, "options" },
     { "pstbprepare", 0, "inputs" },
-    { "pstbprepare", 1, "outputs" },
-    { "pstbprepare", 2, "commitment" },
-    { "pstbprepare", 3, "options" },
+    { "pstbprepare", 1, "commitment" },
+    { "pstbprepare", 2, "options" },
+    { "pstbrelease", 2, "outputs" },
     { "pstbrefund", 2, "fee" },
 };
 

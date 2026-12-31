@@ -3,9 +3,15 @@
 // PSTB network parameter tests. Built with --enable-dip-regtest.
 
 #include "chainparams.h"
+#include "coins.h"
 #include "dipflags.h"
+#include "key.h"
+#include "script/interpreter.h"
 #include "test/test_bitcoin.h"
 #include "util.h"
+#include "validation.h"
+
+#include "dip.h"
 
 #include <boost/test/unit_test.hpp>
 
@@ -30,6 +36,24 @@ BOOST_AUTO_TEST_CASE(pstb_parameters)
     BOOST_CHECK_EQUAL(PSTBHeight(), 0); // the options are ignored outside regtest
     ForceSetArg("-pstbcommitheight", "");
     ForceSetArg("-pstbheight", "");
+}
+
+BOOST_AUTO_TEST_CASE(pstb_v3_legacy_hash_type)
+{
+    // v3 accepts only SINGLE|ANYONECANPAY (0x83) legacy signatures in a sweep.
+    CKey key;
+    key.MakeNewKey(true);
+    const CPubKey pub = key.GetPubKey();
+    std::vector<unsigned char> der;
+    BOOST_CHECK(key.Sign(uint256S("01"), der));
+    for (unsigned char type : {0x81, 0x82, 0x83, 0x03, 0x01}) {
+        std::vector<unsigned char> sig = der;
+        sig.push_back(type);
+        CScript script = CScript() << sig << std::vector<unsigned char>(pub.begin(), pub.end());
+        std::vector<unsigned char> pk;
+        BOOST_CHECK_EQUAL(dip::pstb::LegacyKey(script, pk), type == 0x83);
+        if (type == 0x83) BOOST_CHECK(pk == std::vector<unsigned char>(pub.begin(), pub.end()));
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

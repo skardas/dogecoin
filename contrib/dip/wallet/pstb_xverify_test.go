@@ -61,7 +61,9 @@ func TestCoreWalletSignedReleasesAndRefunds(t *testing.T) {
 		if err := verify(); err != nil {
 			t.Fatalf("%s %d: %v", rec.Kind, n, err)
 		}
-		tx.Vout[0].Value--
+		// Change the payment, the last output. In v3 only the migration
+		// key signs it.
+		tx.Vout[len(tx.Vout)-1].Value--
 		if verify() == nil {
 			t.Fatalf("%s %d: tampered output accepted", rec.Kind, n)
 		}

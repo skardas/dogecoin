@@ -297,29 +297,33 @@ python3 -B contrib/dip/wallet/seed_wallet.py ./src/dogecoind # mnemonic create a
 
 ## 13. PSTB migration
 
-Builds of the `pstb` branch protect the wallet's P2PKH coins under DIP-PSTB
-v2. Start the node with `-p2mrheight=117 -pstbcommitheight=118
+Builds of the `pstb-v3` branch protect the wallet's P2PKH coins under
+DIP-PSTB v3 (`DIP-PSTBv3.md`). In v3 the legacy keys approve only a migration
+key. You choose the recipient and the fee at release, and you can change them
+without a new commitment or a new wait. Start the node with `-p2mrheight=117 -pstbcommitheight=118
 -pstbheight=130` (P2MR, then the commitment height H_C, then the mandatory
 height H_S at least N blocks later). N is 10 on regtest, 144 on testnet and
 1440 on mainnet; the refund delay is 30 N.
 
 1. Prepare a plan between H_C and H_S. The legacy inputs are signed now
-   (ALL|ANYONECANPAY, locktime H_S-1, sequence 0xfffffffe) and the template
-   stays private in wallet.dat. Outputs may be P2MR or P2SH, not P2PKH:
+   (SINGLE|ANYONECANPAY, locktime H_S-1, sequence 0xfffffffe). Each signature
+   covers its own input and one authorization output `OP_RETURN <M>`; M holds
+   the migration key. There is no recipient yet. The template stays private
+   in wallet.dat:
 
    ```sh
-   dogecoin-cli -regtest pstbprepare '["<txid>:<vout>","<txid>:<vout>"]' '{"dcrt1z...":12.5}' 1
-   dogecoin-cli -regtest pstbprepare '["<txid>:<vout>"]' '{"dcrt1z...":2.5}' 1 '{"stateful":true}'
-   dogecoin-cli -regtest pstbprepare '["<txid>:<vout>"]' '{"dcrt1z...":3.9}' 1 '{"refund":false}'
+   dogecoin-cli -regtest pstbprepare '["<txid>:<vout>","<txid>:<vout>"]' 1
+   dogecoin-cli -regtest pstbprepare '["<txid>:<vout>"]' 1 '{"stateful":true}'
+   dogecoin-cli -regtest pstbprepare '["<txid>:<vout>"]' 1 '{"refund":false}'
    ```
 
    The result holds the `plan` id, the commitment `address` and
-   `scriptPubKey`, `locktime`, `fee`, the `migration_root` and, unless
+   `scriptPubKey`, `locktime`, `input_total`, the `migration_root` and, unless
    refunds are off, a `refund_root`. The wallet creates a policy B release key
    (purpose `pstb-migration`) and a refund key (`pstb-refund`). The inputs are
    locked (`listlockunspent`), also after a restart.
 
-2. Fund the commitment address with exactly the commitment amount (the third
+2. Fund the commitment address with exactly the commitment amount (the second
    argument), from any wallet coins, before H_S:
 
    ```sh
@@ -328,12 +332,15 @@ height H_S at least N blocks later). N is 10 on regtest, 144 on testnet and
    dogecoin-cli -regtest sendrawtransaction $(dogecoin-cli -regtest signrawtransaction $FUNDED | jq -r .hex)
    ```
 
-3. Release: once H_S is reached and the funding has N confirmations, sign
-   the sweep and broadcast it. `ready` says whether this node accepts it in
-   the next block:
+3. Release: once H_S is reached and the funding has N confirmations,
+   choose the payments and sign the sweep, then broadcast it. Outputs may be
+   P2MR or P2SH, not P2PKH. The fee is the legacy coins plus the commitment
+   minus the payments. `ready` says whether this node accepts it in the next
+   block. To raise the fee or change the recipient, call it again with the
+   same commitment:
 
    ```sh
-   dogecoin-cli -regtest pstbrelease <plan> <funding txid>:<vout>
+   dogecoin-cli -regtest pstbrelease <plan> <funding txid>:<vout> '{"dcrt1z...":12.9}'
    ```
 
 4. Or refund: 30 N blocks after the funding confirmed, return the commitment
@@ -345,13 +352,14 @@ height H_S at least N blocks later). N is 10 on regtest, 144 on testnet and
 
 In the GUI, File > Migrate legacy coins (PSTB)... does the same steps. The
 top line shows the phase and how many blocks are left. Each plan is a row
-with its legacy coins, destination, commitment and status: waiting for
-funding, funded (release from block X), ready to release, refund available,
-or done. New plan lists the confirmed legacy coins (all ticked), the
-destination (a new or existing policy B address), the commitment, a
-suggested sweep fee and the amount received. Fund commitment pays exactly
-the commitment from other wallet coins. Release and Refund sign and
-broadcast; the buttons are enabled only when the result is valid in the
+with its legacy coins, commitment and status: waiting for funding, funded
+(release from block X), ready to release, refund available, or done. The
+"Pays to" column says "Chosen at release". New plan lists the confirmed
+legacy coins (all ticked) and the commitment; it asks for no recipient. Fund
+commitment pays exactly the commitment from other wallet coins. Release asks
+for the recipient (a new or existing policy B address, or any non-P2PKH
+address), a suggested fee and shows the amount received. Release and Refund
+sign and broadcast; the buttons are enabled only when the result is valid in the
 next block. The status is computed from block heights, so no signature is
 spent to check it. `listpstbplans` lists the same plans in the console.
 
@@ -359,12 +367,13 @@ The RPCs do not broadcast. Each call signs again, so with a stateful release
 key every call uses a new position (check `stateful_remaining`). The sweep
 and refund outputs are ordinary wallet P2MR coins, spendable with
 `sendp2mr`. Errors you may see: `not protected yet` (before H_C), `P2PKH`
-(a P2PKH output), `no refund key` (plan made with `"refund":false`),
+(a P2PKH output at release), `exceed` (payments larger than the coins plus
+the commitment), `no refund key` (plan made with `"refund":false`),
 `commitment` (the outpoint is not this plan's commitment) and `Unknown PSTB
 plan`. A mnemonic seed derives the release and refund keys but cannot
 recover the template: back up wallet.dat after `pstbprepare`.
 
-Test and cross-check with DogeGo (`dip-pstb`):
+Test and cross-check with DogeGo (`dip-pstb-v3`):
 
 ```sh
 python3 -B contrib/dip/wallet/pstb_wallet.py ./src/dogecoind

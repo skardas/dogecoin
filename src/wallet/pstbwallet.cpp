@@ -1,7 +1,7 @@
 // Copyright (c) 2026 The Dogecoin Core developers
 // Distributed under the MIT software license, see COPYING.
 //
-// DIP-PSTB v2 wallet: the signed template, the commitment, the release and
+// DIP-PSTB v3 wallet: the signed approval template, the commitment, the release and
 // the optional refund. Validation stays in pstb.h; this file only signs.
 #include "base58.h"
 #include "chain.h"
@@ -41,7 +41,7 @@ const char RECORD[] = "dippstb";
 
 // The template T0 holds every legacy signature. Keep it private until release.
 struct Plan {
-    int32_t version = 1;
+    int32_t version = 3; // v3 approval template
     CMutableTransaction t0;
     uint256 migrationRoot;
     uint256 refundRoot; // null for a plan without refund
@@ -87,7 +87,7 @@ public:
             if (type != RECORD) continue;
             Plan p;
             value >> p;
-            out.push_back(p);
+            if (p.version == 3) out.push_back(p); // skip plans of other PSTB versions
         }
         cursor->close();
         return out;
@@ -142,7 +142,7 @@ Plan LoadPlan(const uint256& c)
 {
     Plan plan;
     PlanDB db;
-    if (!db.Get(c, plan)) throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown PSTB plan");
+    if (!db.Get(c, plan) || plan.version != 3) throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown PSTB plan");
     return plan;
 }
 
@@ -171,8 +171,6 @@ PSTBPlanInfo Info(const Plan& plan)
         if (it != pwalletMain->mapWallet.end() && txin.prevout.n < it->second.tx->vout.size())
             info.inputTotal += it->second.tx->vout[txin.prevout.n].nValue;
     }
-    for (const CTxOut& out : plan.t0.vout)
-        if (!out.scriptPubKey.IsUnspendable()) info.outputs.push_back(out);
     return info;
 }
 
@@ -231,8 +229,7 @@ std::vector<PSTBPlanInfo> ListPSTBPlans()
     return out;
 }
 
-PSTBPlanInfo PreparePSTB(const std::vector<COutPoint>& inputs, const std::vector<std::pair<CScript, CAmount> >& outputs,
-                         CAmount amount, bool refund, bool stateful, CAmount& fee)
+PSTBPlanInfo PreparePSTB(const std::vector<COutPoint>& inputs, CAmount amount, bool refund, bool stateful)
 {
     AssertLockHeld(cs_main);
     AssertLockHeld(pwalletMain->cs_wallet);
@@ -248,7 +245,6 @@ PSTBPlanInfo PreparePSTB(const std::vector<COutPoint>& inputs, const std::vector
     std::vector<uint32_t> heights;
     std::vector<Bytes> pubs;
     std::set<COutPoint> seen;
-    CAmount in = amount, outTotal = 0;
     for (const COutPoint& p : inputs) {
         if (!seen.insert(p).second) throw JSONRPCError(RPC_INVALID_PARAMETER, "Duplicate input " + p.ToString());
         const CCoins* coins = pcoinsTip->AccessCoins(p.hash);
@@ -264,18 +260,8 @@ PSTBPlanInfo PreparePSTB(const std::vector<COutPoint>& inputs, const std::vector
         spent.push_back(out);
         heights.push_back(coins->nHeight);
         pubs.push_back(Bytes(pub.begin(), pub.end()));
-        in += out.nValue;
     }
     if (t0.vin.empty()) throw JSONRPCError(RPC_INVALID_PARAMETER, "No inputs");
-    for (const auto& o : outputs) {
-        if (o.second <= 0 || !MoneyRange(o.second)) throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid output amount");
-        if (dip::Legacy(o.first)) throw JSONRPCError(RPC_INVALID_PARAMETER, "PSTB sweeps reject new P2PKH outputs");
-        if (o.first.IsUnspendable()) throw JSONRPCError(RPC_INVALID_PARAMETER, "PSTB sweeps take no data outputs");
-        t0.vout.push_back(CTxOut(o.second, o.first));
-        outTotal += o.second;
-    }
-    if (t0.vout.empty() || outTotal > in) throw JSONRPCError(RPC_INVALID_PARAMETER, "Outputs exceed inputs plus commitment");
-
     Entry migration, refundKey;
     std::string error;
     if (!NewEntry("B", "pstb-migration", stateful, migration, error)) throw JSONRPCError(RPC_WALLET_ERROR, error);
@@ -288,18 +274,22 @@ PSTBPlanInfo PreparePSTB(const std::vector<COutPoint>& inputs, const std::vector
     WriteCompactSize(manifest, t0.vin.size());
     for (size_t i = 0; i < t0.vin.size(); ++i)
         manifest << t0.vin[i].prevout << heights[i] << spent[i] << pubs[i];
-    uint256 m = dip::Hash256(manifest, "DogePQ/PSTB/v2/Authorization");
+    uint256 m = dip::Hash256(manifest, "DogePQ/PSTB/v3/Authorization");
     if (refund) {
         if (!NewEntry("B", "pstb-refund", false, refundKey, error)) throw JSONRPCError(RPC_WALLET_ERROR, error);
         plan.refundRoot = refundKey.Root();
         dip::Buffer b;
         b << m << plan.refundRoot;
-        m = dip::Hash256(b, "DogePQ/PSTB/v2/RefundPlan");
+        m = dip::Hash256(b, "DogePQ/PSTB/v3/RefundPlan");
     }
-    t0.vout.push_back(CTxOut(0, CScript() << OP_RETURN << Bytes(m.begin(), m.end())));
+    // One authorization output per legacy input. Each legacy key signs its
+    // own input and the output with the same index (SINGLE|ANYONECANPAY),
+    // so it approves the migration key but not the payment.
+    for (size_t i = 0; i < t0.vin.size(); ++i)
+        t0.vout.push_back(CTxOut(0, CScript() << OP_RETURN << Bytes(m.begin(), m.end())));
 
     for (unsigned i = 0; i < t0.vin.size(); ++i) {
-        if (!SignSignature(*pwalletMain, spent[i].scriptPubKey, t0, i, spent[i].nValue, SIGHASH_ALL | SIGHASH_ANYONECANPAY))
+        if (!SignSignature(*pwalletMain, spent[i].scriptPubKey, t0, i, spent[i].nValue, SIGHASH_SINGLE | SIGHASH_ANYONECANPAY))
             throw JSONRPCError(RPC_WALLET_ERROR, "Legacy signature failed for input " + std::to_string(i));
         Bytes pk;
         if (!dip::pstb::LegacyKey(t0.vin[i].scriptSig, pk) || pk != pubs[i])
@@ -307,7 +297,7 @@ PSTBPlanInfo PreparePSTB(const std::vector<COutPoint>& inputs, const std::vector
     }
     dip::Buffer record;
     record << m << CTransaction(t0).GetHash();
-    const uint256 c = dip::Hash256(record, "DogePQ/PSTB/v2/Record");
+    const uint256 c = dip::Hash256(record, "DogePQ/PSTB/v3/Record");
     plan.body = {'P', 'S', 'T', 'B', 0, 0, 0, 0};
     WriteLE32(&plan.body[4], DipDelay());
     plan.body.insert(plan.body.end(), c.begin(), c.end());
@@ -319,11 +309,11 @@ PSTBPlanInfo PreparePSTB(const std::vector<COutPoint>& inputs, const std::vector
     }
     for (const CTxIn& txin : t0.vin) pwalletMain->LockCoin(txin.prevout);
 
-    fee = in - outTotal;
     return Info(plan);
 }
 
-CMutableTransaction ReleasePSTB(const uint256& id, const COutPoint& p, bool& ready)
+CMutableTransaction ReleasePSTB(const uint256& id, const COutPoint& p,
+                                const std::vector<std::pair<CScript, CAmount> >& outputs, CAmount& fee, bool& ready)
 {
     AssertLockHeld(cs_main);
     AssertLockHeld(pwalletMain->cs_wallet);
@@ -336,9 +326,22 @@ CMutableTransaction ReleasePSTB(const uint256& id, const COutPoint& p, bool& rea
     CMutableTransaction tx = plan.t0;
     tx.vin.push_back(CTxIn(p, CScript(), DipDelay()));
     CCoinsViewCache view(pcoinsTip);
-    for (const CTxIn& txin : tx.vin)
+    CAmount in = 0, outTotal = 0;
+    for (const CTxIn& txin : tx.vin) {
         if (!view.HaveCoins(txin.prevout.hash) || !view.AccessCoins(txin.prevout.hash)->IsAvailable(txin.prevout.n))
             throw JSONRPCError(RPC_INVALID_PARAMETER, "Input already spent: " + txin.prevout.ToString());
+        in += view.GetOutputFor(txin).nValue;
+    }
+    // v3: the payments are chosen now, after the authorization outputs.
+    for (const auto& o : outputs) {
+        if (o.second <= 0 || !MoneyRange(o.second)) throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid output amount");
+        if (dip::Legacy(o.first)) throw JSONRPCError(RPC_INVALID_PARAMETER, "PSTB sweeps reject new P2PKH outputs");
+        if (o.first.IsUnspendable()) throw JSONRPCError(RPC_INVALID_PARAMETER, "PSTB sweeps take no data outputs");
+        tx.vout.push_back(CTxOut(o.second, o.first));
+        outTotal += o.second;
+    }
+    if (outputs.empty() || outTotal > in) throw JSONRPCError(RPC_INVALID_PARAMETER, "Outputs exceed inputs plus commitment");
+    fee = in - outTotal;
     dip::Buffer release;
     release << Params().GetConsensus(0).hashGenesisBlock << CTransaction(tx).GetHash();
     WriteCompactSize(release, tx.vin.size());
@@ -346,7 +349,7 @@ CMutableTransaction ReleasePSTB(const uint256& id, const COutPoint& p, bool& rea
     release << plan.Root();
     Bytes sig;
     std::string error;
-    if (!SignClause(migration, 0, dip::Hash256(release, "DogePQ/PSTB/v2/Release"), sig, error))
+    if (!SignClause(migration, 0, dip::Hash256(release, "DogePQ/PSTB/v3/Release"), sig, error))
         throw JSONRPCError(RPC_WALLET_ERROR, error);
     tx.vin.back().scriptWitness.stack = {migration.clauses[0].pub, sig, plan.body, Bytes{0xd7}};
     ready = Ready(tx);
@@ -373,7 +376,7 @@ CMutableTransaction RefundPSTB(const uint256& id, const COutPoint& p, CAmount fe
     msg << Params().GetConsensus(0).hashGenesisBlock << CTransaction(tx).GetHash() << funding;
     Bytes sig;
     std::string error;
-    if (!SignClause(refundKey, 0, dip::Hash256(msg, "DogePQ/PSTB/v2/Refund"), sig, error))
+    if (!SignClause(refundKey, 0, dip::Hash256(msg, "DogePQ/PSTB/v3/Refund"), sig, error))
         throw JSONRPCError(RPC_WALLET_ERROR, error);
     tx.vin[0].scriptWitness.stack = {refundKey.clauses[0].pub, sig, plan.body, Bytes{0xd7}};
     ready = Ready(tx);
@@ -413,40 +416,36 @@ namespace {
 UniValue pstbprepare(const JSONRPCRequest& request)
 {
     if (!EnsureWalletIsAvailable(request.fHelp)) return NullUniValue;
-    if (request.fHelp || request.params.size() < 3 || request.params.size() > 4)
+    if (request.fHelp || request.params.size() < 2 || request.params.size() > 3)
         throw std::runtime_error(
-            "pstbprepare [\"txid:vout\",...] {\"address\":amount,...} commitment ( {\"refund\":bool,\"stateful\":bool} )\n"
-            "\nSign a PSTB v2 sweep template (DIP-PSTB) for the wallet's own P2PKH coins.\n"
-            "Every legacy input is signed now with ALL|ANYONECANPAY, locktime H_S-1 and sequence\n"
-            "0xfffffffe. The template stays private in wallet.dat. Fund the returned address with\n"
-            "exactly `commitment` DOGE, wait N blocks after H_S or the funding, then pstbrelease.\n"
+            "pstbprepare [\"txid:vout\",...] commitment ( {\"refund\":bool,\"stateful\":bool} )\n"
+            "\nSign a PSTB v3 approval (DIP-PSTBv3) for the wallet's own P2PKH coins.\n"
+            "Every legacy input is signed now with SINGLE|ANYONECANPAY, locktime H_S-1 and sequence\n"
+            "0xfffffffe. It approves the migration key only; you choose the payment at release.\n"
+            "The template stays private in wallet.dat. Fund the returned address with exactly\n"
+            "`commitment` DOGE, wait N blocks after H_S or the funding, then pstbrelease.\n"
             "The wallet keeps the inputs locked, also across restarts.\n"
             + HelpRequiringPassphrase() + "\n"
             "\nArguments:\n"
             "1. inputs      (array, required) P2PKH coins in signing order\n"
-            "2. outputs     (object, required) address -> amount (P2MR or P2SH; no P2PKH or data)\n"
-            "3. commitment  (numeric, required) exact commitment value B. The sweep spends it too.\n"
-            "4. options     (object, optional)\n"
+            "2. commitment  (numeric, required) exact commitment value B. The sweep spends it too.\n"
+            "3. options     (object, optional)\n"
             "   \"refund\":   bool, default true. Add a wallet refund key (72-byte body).\n"
             "   \"stateful\": bool, default false. Allow a stateful SHRINCS release signature.\n"
-            "\nResult: {plan, address, scriptPubKey, amount, locktime, fee, refund_root}\n");
+            "\nResult: {plan, address, scriptPubKey, amount, locktime, input_total, migration_root, refund_root}\n");
     LOCK2(cs_main, pwalletMain->cs_wallet);
     EnsureWalletIsUnlocked();
     bool refund = true, stateful = false;
-    if (request.params.size() > 3 && !request.params[3].isNull()) {
-        const UniValue& o = request.params[3].get_obj();
+    if (request.params.size() > 2 && !request.params[2].isNull()) {
+        const UniValue& o = request.params[2].get_obj();
         if (!find_value(o, "refund").isNull()) refund = find_value(o, "refund").get_bool();
         if (!find_value(o, "stateful").isNull()) stateful = find_value(o, "stateful").get_bool();
     }
-    const CAmount amount = AmountFromValue(request.params[2]);
+    const CAmount amount = AmountFromValue(request.params[1]);
     std::vector<COutPoint> inputs;
     const UniValue& list = request.params[0].get_array();
     for (size_t i = 0; i < list.size(); ++i) inputs.push_back(ParseOutpoint(list[i]));
-    std::vector<std::pair<CScript, CAmount> > outputs;
-    const UniValue& outs = request.params[1].get_obj();
-    for (const std::string& name : outs.getKeys()) outputs.push_back({ParseDestination(name), AmountFromValue(outs[name])});
-    CAmount fee = 0;
-    const PSTBPlanInfo info = PreparePSTB(inputs, outputs, amount, refund, stateful, fee);
+    const PSTBPlanInfo info = PreparePSTB(inputs, amount, refund, stateful);
     const Plan plan = LoadPlan(info.id);
 
     UniValue out(UniValue::VOBJ);
@@ -456,7 +455,7 @@ UniValue pstbprepare(const JSONRPCRequest& request)
     out.pushKV("scriptPubKey", HexStr(script.begin(), script.end()));
     out.pushKV("amount", ValueFromAmount(info.amount));
     out.pushKV("locktime", (int64_t)info.locktime);
-    out.pushKV("fee", ValueFromAmount(fee));
+    out.pushKV("input_total", ValueFromAmount(info.inputTotal));
     out.pushKV("migration_root", HexStr(plan.migrationRoot.begin(), plan.migrationRoot.end()));
     if (info.refund) out.pushKV("refund_root", HexStr(plan.refundRoot.begin(), plan.refundRoot.end()));
     return out;
@@ -465,18 +464,30 @@ UniValue pstbprepare(const JSONRPCRequest& request)
 UniValue pstbrelease(const JSONRPCRequest& request)
 {
     if (!EnsureWalletIsAvailable(request.fHelp)) return NullUniValue;
-    if (request.fHelp || request.params.size() != 2)
+    if (request.fHelp || request.params.size() != 3)
         throw std::runtime_error(
-            "pstbrelease \"plan\" \"txid:vout\"\n"
-            "\nSign the PSTB sweep for a funded commitment. The transaction is not broadcast.\n"
-            "A different funding outpoint needs its own release signature.\n"
+            "pstbrelease \"plan\" \"txid:vout\" {\"address\":amount,...}\n"
+            "\nChoose the payment and sign the PSTB v3 sweep for a funded commitment.\n"
+            "The fee is the inputs plus the commitment minus the payments. The transaction is\n"
+            "not broadcast. To change the payment or fee, call again: each call uses one more\n"
+            "SHRINCS signature. A different funding outpoint needs its own release signature.\n"
             + HelpRequiringPassphrase() + "\n"
-            "\nResult: {hex, txid, ready (valid for the next block on this chain)}\n");
+            "\nArguments:\n"
+            "1. plan       (string, required) plan id from pstbprepare\n"
+            "2. outpoint   (string, required) the funded commitment \"txid:vout\"\n"
+            "3. outputs    (object, required) address -> amount (P2MR or P2SH; no P2PKH or data)\n"
+            "\nResult: {hex, txid, fee, ready (valid for the next block on this chain)}\n");
     LOCK2(cs_main, pwalletMain->cs_wallet);
     EnsureWalletIsUnlocked();
     bool ready = false;
-    const CMutableTransaction tx = ReleasePSTB(ParsePlanId(request.params[0]), ParseOutpoint(request.params[1]), ready);
-    return Signed(tx, ready);
+    std::vector<std::pair<CScript, CAmount> > outputs;
+    const UniValue& outs = request.params[2].get_obj();
+    for (const std::string& name : outs.getKeys()) outputs.push_back({ParseDestination(name), AmountFromValue(outs[name])});
+    CAmount fee = 0;
+    const CMutableTransaction tx = ReleasePSTB(ParsePlanId(request.params[0]), ParseOutpoint(request.params[1]), outputs, fee, ready);
+    UniValue out = Signed(tx, ready);
+    out.pushKV("fee", ValueFromAmount(fee));
+    return out;
 }
 
 UniValue pstbrefund(const JSONRPCRequest& request)
@@ -531,8 +542,8 @@ UniValue listpstbplans(const JSONRPCRequest& request)
 }
 
 const CRPCCommand commands[] = {
-    {"wallet", "pstbprepare", &pstbprepare, false, {"inputs", "outputs", "commitment", "options"}},
-    {"wallet", "pstbrelease", &pstbrelease, false, {"plan", "outpoint"}},
+    {"wallet", "pstbprepare", &pstbprepare, false, {"inputs", "commitment", "options"}},
+    {"wallet", "pstbrelease", &pstbrelease, false, {"plan", "outpoint", "outputs"}},
     {"wallet", "pstbrefund", &pstbrefund, false, {"plan", "outpoint", "fee"}},
     {"wallet", "listpstbplans", &listpstbplans, false, {}},
 };

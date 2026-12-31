@@ -12,6 +12,13 @@ environment. Never broadcast these fixtures on a live network.
 | [PMKB](pmkb.json) | dip-pmkb | pmkb | P2MR 120, PMKB 140 | 5 | 142 | 16 |
 | [PSTB](pstb.json) | dip-pstb | pstb | P2MR 117, commit 118, enforcement 130 | 8 | 431 | 22 |
 
+**PSTB v3** (branches `dip-pstb-v3` and `pstb-v3`) changes the legacy hash
+type to 0x83 and picks the payment at release. `pstb.json` is a PSTB v2
+chain, so a v3 node rejects its sweeps and `replay.py pstb` stops with a
+note on the v3 branches. `audit.py` still checks the v2 data offline. v3
+byte vectors are in DogeGo `core/consensus/pstb/testdata/dip3.txt`, with
+an independent standard-library check in `check_v3.py`.
+
 ## Try one wallet transaction
 
 Run from the repository root. Python 3.9+ needs only the standard library.

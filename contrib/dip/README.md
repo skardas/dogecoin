@@ -1,7 +1,10 @@
 # Dogecoin Core and DogeGo interoperability on regtest
 
 This Linux experiment implements [P2MR](https://github.com/skardas/dips/blob/7ea26be/DIP-P2MR.md)
-and [PSTB v2](https://github.com/skardas/dips/blob/7ea26be/DIP-PSTB.md).
+and PSTB v3 (`DIP-PSTBv3.md`, a draft based on
+[PSTB v2](https://github.com/skardas/dips/blob/7ea26be/DIP-PSTB.md)). In v3
+each legacy key signs with SINGLE|ANYONECANPAY and approves only the
+migration key; the recipient and fee are chosen at release.
 Use disposable data directories and test coins only. Public networks have no activation.
 
 Core builds the commitment and release digests from its own UTXO view,
@@ -58,7 +61,7 @@ runner uses the same binary with PSTB disabled on those peers.
 Start a fresh chain when moving from the earlier profile. From the first
 P2MR block, both implementations enforce BIP68 and BIP147 NULLDUMMY,
 including on transactions without witnesses. Both PSTB phases inherit
-these rules. Every sweep also requires strict DER with hash type 0x81
+these rules. Every sweep also requires strict DER with hash type 0x83
 even if the ordinary BIP66 height has not been reached.
 
 Use identical flags on Core and DogeGo. Start Core with `-regtest` and
@@ -138,12 +141,14 @@ python3 -B contrib/dip/wallet/p2mr_wallet.py ./src/dogecoind
 
 ### PSTB wallet
 
-`pstbprepare ["txid:vout",...] {"address":amount} commitment` signs the
-template with each legacy key (ALL|ANYONECANPAY, locktime H_S−1, sequence
-0xfffffffe), adds a wallet refund key unless `{"refund":false}`, keeps T0
-in wallet.dat and returns the commitment address. Fund it with exactly
-`commitment` DOGE. `pstbrelease "plan" "txid:vout"` signs the sweep and
-`pstbrefund "plan" "txid:vout" fee` the refund to the wallet's refund key.
+`pstbprepare ["txid:vout",...] commitment` signs the approval template
+with each legacy key (SINGLE|ANYONECANPAY, locktime H_S−1, sequence
+0xfffffffe, one `OP_RETURN <M>` output per input), adds a wallet refund key
+unless `{"refund":false}`, keeps T0 in wallet.dat and returns the commitment
+address. Fund it with exactly `commitment` DOGE. `pstbrelease "plan"
+"txid:vout" {"address":amount}` chooses the payment and signs the sweep; call
+it again to change the recipient or fee. `pstbrefund "plan" "txid:vout" fee`
+signs the refund to the wallet's refund key.
 Neither broadcasts; `ready` reports whether this node accepts the result in
 the next block. Every call signs again, so with a stateful key each call
 uses a new position. The refund and sweep outputs are wallet P2MR coins.

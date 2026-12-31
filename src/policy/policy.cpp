@@ -61,6 +61,24 @@ bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, const bool w
     return whichType != TX_NONSTANDARD;
 }
 
+// PSTB v3 sweep shape: the last input reveals the d6 leaf (control d7) and
+// the first n outputs are identical zero-value 6a 20 <M> outputs, one per
+// legacy input. Returns n, or 0 for any other transaction.
+static unsigned int PSTBAuthOutputs(const CTransaction& tx)
+{
+    if (tx.vin.size() < 2) return 0;
+    const auto& w = tx.vin.back().scriptWitness.stack;
+    if (w.size() != 4 || w[3].size() != 1 || w[3][0] != 0xd7) return 0;
+    const size_t n = tx.vin.size() - 1;
+    if (tx.vout.size() <= n) return 0;
+    const CTxOut& first = tx.vout[0];
+    if (first.nValue != 0 || first.scriptPubKey.size() != 34 ||
+        first.scriptPubKey[0] != OP_RETURN || first.scriptPubKey[1] != 32) return 0;
+    for (size_t i = 1; i < n; ++i)
+        if (tx.vout[i] != first) return 0;
+    return n;
+}
+
 bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnessEnabled)
 {
     if (tx.nVersion > CTransaction::MAX_STANDARD_VERSION || tx.nVersion < 1) {
@@ -116,8 +134,9 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnes
         }
     }
 
-    // only one OP_RETURN txout is permitted
-    if (nDataOut > 1) {
+    // only one OP_RETURN txout is permitted, except the PSTB v3
+    // authorization outputs of a sweep (consensus checks their content)
+    if (nDataOut > 1 && nDataOut != PSTBAuthOutputs(tx)) {
         reason = "multi-op-return";
         return false;
     }

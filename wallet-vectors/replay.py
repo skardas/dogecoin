@@ -171,5 +171,10 @@ if __name__ == '__main__':
     parser.add_argument('dip', choices=SCHEDULE)
     parser.add_argument('engine', choices=['go','core'])
     parser.add_argument('binary', type=Path)
+    args = parser.parse_args()
+    if args.dip == 'pstb':
+        # pstb.json holds PSTB v2 sweeps (0x81, fixed payment). A PSTB v3
+        # node rejects them. v3 has no signed chain corpus yet.
+        raise SystemExit('pstb.json is a PSTB v2 chain. Replay it with the pstb / dip-pstb branches, not PSTB v3.')
     with tempfile.TemporaryDirectory() as d:
-        run(parser.parse_args(),Path(d))
+        run(args,Path(d))

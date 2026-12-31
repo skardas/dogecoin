@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// DIP-PSTB v2. Regtest validation using Core's candidate UTXO view.
+// DIP-PSTB v3 (late recipient). Regtest validation using Core's candidate UTXO view.
 // Included after the common P2MR helpers in dip.h.
 #ifndef DOGECOIN_PSTB_H
 #define DOGECOIN_PSTB_H
@@ -42,19 +42,19 @@ inline bool Refund(const CTransaction& tx, const CTxOut& funding, const uint256&
     Buffer msg;
     msg << genesis << tx.GetHash() << funding;
     return Verify(4, w[0].data(), w[0].size(), w[1].data(), w[1].size(),
-                  Hash256(msg, "DogePQ/PSTB/v2/Refund"));
+                  Hash256(msg, "DogePQ/PSTB/v3/Refund"));
 }
 
-// Check the exact two direct pushes and ALL|ANYONECANPAY. Ordinary Core
+// Check the exact two direct pushes and SINGLE|ANYONECANPAY. Ordinary Core
 // script validation still verifies the signature and the P2PKH key hash.
 inline bool LegacyKey(const CScript& s, Bytes& pk)
 {
     if (s.empty()) return false;
     const size_t n = s[0];
-    if (n < 9 || n > 73 || s.size() < n + 2 || s[n] != 0x81) return false;
+    if (n < 9 || n > 73 || s.size() < n + 2 || s[n] != 0x83) return false;
     const size_t len = s[n+1];
     if ((len != 33 && len != 65) || s.size() != n + 2 + len) return false;
-    // Enforce BIP66 on both template forms even below the ordinary DER height.
+    // Enforce BIP66 even below the ordinary DER height.
     if (!CheckSignatureEncoding(Bytes(s.begin()+1, s.begin()+1+n), SCRIPT_VERIFY_DERSIG, nullptr))
         return false;
     pk.assign(s.begin()+2+n, s.end());
@@ -69,21 +69,24 @@ inline bool Sweep(const CTransaction& tx, const CCoinsViewCache& view, int64_t a
     const auto& w = anchor.scriptWitness.stack;
     const auto& funding = view.GetOutputFor(anchor);
     const int64_t mandatory = PSTBHeight();
-    if (anchor.nSequence != uint32_t(DipDelay()) || tx.vout.size() < 2 ||
-        (tx.nLockTime == 0 ? anchorHeight < mandatory : int64_t(tx.nLockTime) != mandatory - 1))
+    // Outputs 0..n-1 are the authorization outputs, each signed by the
+    // legacy input with the same index (SIGHASH_SINGLE). Payments follow.
+    if (anchor.nSequence != uint32_t(DipDelay()) || tx.vout.size() < n + 1 ||
+        int64_t(tx.nLockTime) != mandatory - 1)
         return false;
-    const auto& auth = tx.vout.back();
+    const auto& auth = tx.vout[0];
     if (auth.nValue != 0 || auth.scriptPubKey.size() != 34 ||
         auth.scriptPubKey[0] != OP_RETURN || auth.scriptPubKey[1] != 32) return false;
-    for (size_t i = 0; i + 1 < tx.vout.size(); ++i) {
+    for (size_t i = 1; i < n; ++i)
+        if (tx.vout[i] != auth) return false;
+    for (size_t i = n; i < tx.vout.size(); ++i) {
         const auto& s = tx.vout[i].scriptPubKey;
         if (!s.empty() && s[0] == OP_RETURN) return false;
     }
 
-    // Bound work before serializing the manifest. Both vectors have already
-    // passed the stripped transaction size limit.
-    const int64_t bytes = 8 + GetSizeOfCompactSize(n+1) + 41 * int64_t(n+1) + 25 + 4
-        + ::GetSerializeSize(tx.vout, SER_NETWORK, PROTOCOL_VERSION);
+    // Bound the legacy hashing work: one 0x83 preimage holds one input,
+    // up to n-1 blanked outputs and one authorization output.
+    const int64_t bytes = 4 + 1 + 41 + 25 + GetSizeOfCompactSize(n) + 9 * (int64_t(n) - 1) + 43 + 4 + 4;
     const int64_t chunks = (bytes + 511) / 512;
     if (chunks <= 0 || n > size_t(MAX_TX_COST / chunks) ||
         !Charge(cost, int64_t(n) * chunks, MAX_TX_COST)) return false;
@@ -98,25 +101,27 @@ inline bool Sweep(const CTransaction& tx, const CCoinsViewCache& view, int64_t a
         Bytes pk;
         if (!coins || !coins->nHeight || coins->nHeight >= anchorHeight ||
             !Legacy(coin.scriptPubKey) || !in.scriptWitness.IsNull() ||
-            in.nSequence != (tx.nLockTime ? 0xfffffffeU : 0xffffffffU) ||
+            in.nSequence != 0xfffffffeU ||
             !LegacyKey(in.scriptSig, pk)) return false;
         manifest << in.prevout << uint32_t(coins->nHeight) << coin << pk;
     }
     if (!verify) return true;
 
-    uint256 m = Hash256(manifest, "DogePQ/PSTB/v2/Authorization");
+    uint256 m = Hash256(manifest, "DogePQ/PSTB/v3/Authorization");
     if (w[2].size() == 72) {
         Buffer plan;
         plan << m;
         plan.write(reinterpret_cast<const char*>(&w[2][40]), 32);
-        m = Hash256(plan, "DogePQ/PSTB/v2/RefundPlan");
+        m = Hash256(plan, "DogePQ/PSTB/v3/RefundPlan");
     }
     if (!Match(m, &auth.scriptPubKey[2])) return false;
+    // T0: the legacy inputs and only the authorization outputs.
     CMutableTransaction base(tx);
     base.vin.pop_back();
+    base.vout.resize(n);
     Buffer record;
     record << m << base.GetHash();
-    if (!Match(Hash256(record, "DogePQ/PSTB/v2/Record"), &w[2][8])) return false;
+    if (!Match(Hash256(record, "DogePQ/PSTB/v3/Record"), &w[2][8])) return false;
 
     Buffer release;
     release << genesis << tx.GetHash();
@@ -124,7 +129,7 @@ inline bool Sweep(const CTransaction& tx, const CCoinsViewCache& view, int64_t a
     for (const auto& in : tx.vin) release << view.GetOutputFor(in);
     release << root;
     return Verify(4, w[0].data(), w[0].size(), w[1].data(), w[1].size(),
-                  Hash256(release, "DogePQ/PSTB/v2/Release"));
+                  Hash256(release, "DogePQ/PSTB/v3/Release"));
 }
 
 // Called for every mandatory legacy spend and every protected d6 spend.
