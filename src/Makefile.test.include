@@ -150,7 +150,7 @@ BITCOIN_TESTS += \
   wallet/test/wallet_tests.cpp \
   wallet/test/crypto_tests.cpp
 if ENABLE_DIP_REGTEST
-BITCOIN_TESTS += wallet/test/dipsign_tests.cpp
+BITCOIN_TESTS += wallet/test/dipsign_tests.cpp wallet/test/dippstb_tests.cpp
 endif
 endif
 

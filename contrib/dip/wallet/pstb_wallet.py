@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Core wallet PSTB v2 on regtest: template, commitment, release and refund.
 
-Usage: pstb_wallet.py ./src/dogecoind"""
+Usage: pstb_wallet.py ./src/dogecoind
+Set CORE_SIGNED_OUT=file.json to export releases and refunds for pstb_xverify_test.go."""
 import sys, os
 from decimal import Decimal
 sys.path.insert(0, os.path.dirname(__file__))
@@ -30,6 +31,13 @@ try:
     p2 = node.pstbprepare([coin(a3)], {dest: Decimal("2.5")}, Decimal("1"))
     p3 = node.pstbprepare([coin(a4)], {dest: Decimal("3.9")}, Decimal("1"), {"refund": False})
     assert "refund_root" not in p3
+    # The template inputs stay locked across a restart.
+    inputs = {coin(a1), coin(a2), coin(a3), coin(a4)}
+    locked = lambda: {"%s:%d" % (x["txid"], x["vout"]) for x in node.listlockunspent()}
+    assert inputs <= locked(), locked()
+    node.stop()
+    node.start()
+    assert inputs <= locked(), locked()
 
     # Fund all three commitments in phase 1 with ordinary wallet coins.
     f = fund(node, {p1["address"]: Decimal("1"), p2["address"]: Decimal("1"), p3["address"]: Decimal("1")})
@@ -49,6 +57,17 @@ try:
     r1 = node.pstbrelease(p1["plan"], commit(p1))
     r3 = node.pstbrelease(p3["plan"], commit(p3))
     assert r1["ready"] and r3["ready"], (r1["ready"], r3["ready"])
+    exports = []
+    def export(kind, hexstr):
+        tip = node.getblockcount()
+        spent = []
+        for vin in node.decoderawtransaction(hexstr)["vin"]:
+            o = node.gettxout(vin["txid"], vin["vout"], True)
+            spent.append({"height": tip - o["confirmations"] + 1, "value": int(o["value"] * 100000000),
+                          "script": o["scriptPubKey"]["hex"]})
+        exports.append({"kind": kind, "hex": hexstr, "height": tip + 1, "spent": spent})
+    export("release", r1["hex"])
+    export("release", r3["hex"])
     s1 = node.sendrawtransaction(r1["hex"])
     s3 = node.sendrawtransaction(r3["hex"])
     node.generatetoaddress(1, dest)
@@ -64,6 +83,7 @@ try:
     mine_to(node, 419, dest)
     rf = node.pstbrefund(p2["plan"], commit(p2), Decimal("0.01"))
     assert rf["ready"], rf
+    export("refund", rf["hex"])
     refund_txid = node.sendrawtransaction(rf["hex"])
     node.generatetoaddress(1, dest)
     mine = {u["txid"]: u for u in node.listp2mrunspent()}
@@ -78,6 +98,11 @@ try:
     node.sendrawtransaction(s["hex"])
     node.generatetoaddress(1, dest)
     assert node.getrawmempool() == []
+    if os.environ.get("CORE_SIGNED_OUT"):
+        import json
+        with open(os.environ["CORE_SIGNED_OUT"], "w") as f:
+            json.dump({"genesis": node.getblockhash(0), "commit": 118, "activation": 130, "delay": 10,
+                       "txs": exports}, f)
     print("PASS pstb wallet", node.getblockcount())
 finally:
     node.stop()
