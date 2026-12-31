@@ -18,6 +18,7 @@
 #include "utilstrencodings.h"
 #include "validation.h"
 #include "wallet/db.h"
+#include "wallet/dipseed.h"
 #include "wallet/dipsign.h"
 #include "wallet/wallet.h"
 
@@ -126,7 +127,10 @@ Bytes Entry::Body() const
 
 uint256 Entry::Root() const { return dip::Leaf(0xd2, Body()); }
 
-bool NewEntry(const std::string& policy, const std::string& purpose, bool stateful, Entry& entry, std::string& error)
+namespace {
+// seedIndex < 0: anchors from the keypool. Otherwise from the P2MR seed.
+bool MakeEntry(const std::string& policy, const std::string& purpose, bool stateful, int64_t seedIndex,
+               Entry& entry, std::string& error)
 {
     std::vector<unsigned char> suites;
     if (policy == "A") suites = {dipsign::SUITE_P521};
@@ -145,13 +149,18 @@ bool NewEntry(const std::string& policy, const std::string& purpose, bool statef
     entry.policy = policy;
     entry.purpose = purpose;
     entry.stateful = stateful;
+    if (seedIndex >= 0) {
+        entry.seedIndex = (int32_t)seedIndex;
+        entry.seedAccount = dipseed::Account();
+    }
     // One anchor per clause keeps the keys of policy D independent.
-    for (unsigned char suite : suites) {
+    for (unsigned i = 0; i < suites.size(); ++i) {
         Clause c;
-        c.suite = suite;
-        c.anchor = pwalletMain->GenerateNewKey();
+        c.suite = suites[i];
+        if (seedIndex < 0) c.anchor = pwalletMain->GenerateNewKey();
+        else if (!dipseed::Anchor(policy, purpose, (uint32_t)seedIndex, i, c.anchor, error)) return false;
         CKey key;
-        if (!Secret(c.anchor, key) || !dipsign::DerivePublicKey((dipsign::Suite)suite, key.begin(), c.pub)) {
+        if (!Secret(c.anchor, key) || !dipsign::DerivePublicKey((dipsign::Suite)c.suite, key.begin(), c.pub)) {
             error = "Key derivation failed";
             return false;
         }
@@ -162,6 +171,26 @@ bool NewEntry(const std::string& policy, const std::string& purpose, bool statef
         return false;
     }
     return true;
+}
+} // namespace
+
+bool NewEntry(const std::string& policy, const std::string& purpose, bool stateful, Entry& entry, std::string& error)
+{
+    if (pwalletMain->IsLocked()) {
+        error = "Wallet is locked";
+        return false;
+    }
+    uint32_t index;
+    if (dipseed::Reserve(policy, purpose, index, error))
+        return MakeEntry(policy, purpose, stateful, index, entry, error);
+    if (!error.empty()) return false;
+    return MakeEntry(policy, purpose, stateful, -1, entry, error);
+}
+
+bool NewSeedEntry(const std::string& policy, const std::string& purpose, bool stateful, uint32_t index,
+                  Entry& entry, std::string& error)
+{
+    return MakeEntry(policy, purpose, stateful, index, entry, error);
 }
 
 bool LoadEntry(const uint256& root, Entry& entry)
@@ -503,6 +532,8 @@ UniValue EntryToJSON(const Entry& entry)
     o.pushKV("scriptPubKey", HexStr(script.begin(), script.end()));
     o.pushKV("policy", entry.policy);
     o.pushKV("purpose", entry.purpose);
+    if (entry.seedIndex >= 0)
+        o.pushKV("seed_path", dipseed::Path(entry.seedAccount, entry.policy, entry.purpose, entry.seedIndex));
     o.pushKV("stateful", entry.stateful);
     if (entry.stateful) {
         const uint32_t used = std::min(entry.nextCounter, dipsign::SHRINCS_STATEFUL_CAPACITY);
@@ -690,5 +721,6 @@ const CRPCCommand commands[] = {
 void RegisterRPCCommands(CRPCTable& t)
 {
     for (const CRPCCommand& c : commands) t.appendCommand(c.name, &c);
+    dipseed::RegisterRPCCommands(t);
 }
 } // namespace dipwallet

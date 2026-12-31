@@ -44,12 +44,14 @@ struct Clause {
 // A single-leaf d2 policy key set. Also used for PMKB and PSTB migration and
 // refund keys (policy B), which have no address of their own.
 struct Entry {
-    int32_t version = 1;
+    int32_t version = 2;
     std::string policy;
     std::string purpose;        // receive, pmkb, pstb-migration, pstb-refund
     std::vector<Clause> clauses;
     bool stateful = false;      // SHRINCS stateful signing allowed
     uint32_t nextCounter = 0;   // next unused stateful leaf, persisted before use
+    int32_t seedIndex = -1;     // index on the dipseed path, or -1 (keypool anchors)
+    uint32_t seedAccount = 0;
 
     ADD_SERIALIZE_METHODS;
     template <typename Stream, typename Operation>
@@ -61,6 +63,10 @@ struct Entry {
         READWRITE(clauses);
         READWRITE(stateful);
         READWRITE(nextCounter);
+        if (version >= 2) {
+            READWRITE(seedIndex);
+            READWRITE(seedAccount);
+        }
     }
 
     Bytes Body() const;
@@ -69,6 +75,9 @@ struct Entry {
 
 // Create keys for policy A, B, C or D. Requires an unlocked wallet.
 bool NewEntry(const std::string& policy, const std::string& purpose, bool stateful, Entry& entry, std::string& error);
+// Create the keys at `index` of the wallet's P2MR seed (see dipseed.h).
+bool NewSeedEntry(const std::string& policy, const std::string& purpose, bool stateful, uint32_t index,
+                  Entry& entry, std::string& error);
 bool LoadEntry(const uint256& root, Entry& entry);
 bool StoreEntry(const Entry& entry);
 std::vector<Entry> ListEntries();

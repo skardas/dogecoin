@@ -10,6 +10,8 @@
 #include "test/test_bitcoin.h"
 #include "util.h"
 #include "utilstrencodings.h"
+#include "key.h"
+#include "wallet/dipseed.h"
 #include "wallet/dipsign.h"
 #include "wallet/dipwallet.h"
 
@@ -151,6 +153,78 @@ BOOST_AUTO_TEST_CASE(address_round_trip)
     SelectParams(CBaseChainParams::MAIN);
     BOOST_CHECK(!dipwallet::DecodeAddress(addr, a)); // regtest address on mainnet
     BOOST_CHECK_EQUAL(dipwallet::EncodeAddress(root).substr(0, 6), "doge1z");
+}
+
+namespace {
+const char ABANDON[] = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+uint256 SeedRoot(const std::string& policy, unsigned purpose, uint32_t index, std::string* anchorHex = nullptr)
+{
+    std::string norm, error;
+    BOOST_REQUIRE(dipseed::NormalizeMnemonic(ABANDON, norm, error));
+    unsigned char seed[64];
+    BOOST_REQUIRE(dipseed::MnemonicToSeed(norm, "", seed, error));
+    CExtKey node;
+    dipseed::AccountNode(seed, 0, node);
+    dipwallet::Entry e;
+    const std::vector<dipsign::Suite> suites =
+        policy == "A" ? std::vector<dipsign::Suite>{dipsign::SUITE_P521} :
+        policy == "B" ? std::vector<dipsign::Suite>{dipsign::SUITE_SHRINCS} :
+        policy == "C" ? std::vector<dipsign::Suite>{dipsign::SUITE_FALCON} :
+                        std::vector<dipsign::Suite>{dipsign::SUITE_SHRINCS, dipsign::SUITE_FALCON};
+    for (unsigned i = 0; i < suites.size(); ++i) {
+        CKey key;
+        BOOST_REQUIRE(dipseed::AnchorKey(node, dipseed::PolicyCode(policy), purpose, index, i, key));
+        if (anchorHex && i == 0) *anchorHex = HexStr(key.begin(), key.end());
+        dipwallet::Clause c;
+        c.suite = suites[i];
+        BOOST_REQUIRE(dipsign::DerivePublicKey(suites[i], key.begin(), c.pub));
+        e.clauses.push_back(c);
+    }
+    return e.Root();
+}
+} // namespace
+
+BOOST_AUTO_TEST_CASE(bip39_vectors)
+{
+    std::string norm, error;
+    BOOST_REQUIRE(dipseed::NormalizeMnemonic("  Abandon abandon ABANDON abandon abandon abandon\tabandon abandon abandon abandon abandon about ", norm, error));
+    BOOST_CHECK_EQUAL(norm, ABANDON);
+    unsigned char seed[64];
+    BOOST_REQUIRE(dipseed::MnemonicToSeed(norm, "TREZOR", seed, error));
+    BOOST_CHECK_EQUAL(HexStr(seed, seed + 64),
+                      "c55257c360c07c72029aebc1b53c05ed0362ada38ead3e3e9efa3708e53495531f09a6987599d18264c1e1c92f2cf141630c7a3c4ab7c81b2f001698e7463b04");
+    BOOST_CHECK(!dipseed::NormalizeMnemonic("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon", norm, error));
+    BOOST_CHECK(error.find("checksum") != std::string::npos);
+    BOOST_CHECK(!dipseed::NormalizeMnemonic("abandon abandon abandon", norm, error));
+    BOOST_CHECK(!dipseed::NormalizeMnemonic("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon dogecoin", norm, error));
+    BOOST_CHECK(!dipseed::MnemonicToSeed(ABANDON, "p\xc3\xa4ss", seed, error));
+    for (int i = 0; i < 4; ++i) {
+        const std::string fresh = dipseed::NewMnemonic();
+        BOOST_CHECK(dipseed::NormalizeMnemonic(fresh, norm, error));
+        BOOST_CHECK_EQUAL(std::count(fresh.begin(), fresh.end(), ' '), 23);
+    }
+}
+
+// DogePQ seed v1 vectors, shared with DogeGo (wallet/p2mrkeys seed tests).
+BOOST_AUTO_TEST_CASE(seed_vectors)
+{
+    std::string anchor;
+    const uint256 a = SeedRoot("A", 0, 0, &anchor);
+    BOOST_CHECK_EQUAL(anchor, "8b8b132614e99ee4fe280eff261e676f3ab761b21280f0d256805d524259bff4");
+    BOOST_CHECK_EQUAL(HexStr(a.begin(), a.end()), "6869cd2c305de5ad8d58e6bac86270d4d7113c4a0b884538f5b1801de829e669");
+    const struct { const char* policy; unsigned purpose; uint32_t index; const char* root; } vectors[] = {
+        {"B", 0, 0, "3f30f79d5ebb1b6cfed5fffe6e75583b96ad7fd37ff355883d69708383e96c41"},
+        {"C", 0, 0, "f00fe2adc29d2f471bab82ffe6fd8f947f39323f533c3f08d58ef9b1376c5535"},
+        {"D", 0, 0, "8849ffb9a7551832779a6f067619074d79a41d66a2d66c0b705ae3e36688ca01"},
+        {"B", 1, 1, "b08da63347a71e396bcfa994de246422d521886b7d6ec1e649791e3e0f8f97a3"},
+    };
+    for (const auto& v : vectors) {
+        const uint256 r = SeedRoot(v.policy, v.purpose, v.index);
+        BOOST_CHECK_EQUAL(HexStr(r.begin(), r.end()), v.root);
+    }
+    BOOST_CHECK(SeedRoot("B", 0, 1) != SeedRoot("B", 0, 0));
+    BOOST_CHECK_EQUAL(dipseed::Path(0, "D", "change", 7), "m/44'/3'/0'/5'/3'/1'/7'");
 }
 
 BOOST_AUTO_TEST_SUITE_END()
