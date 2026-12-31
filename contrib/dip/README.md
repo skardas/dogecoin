@@ -4,7 +4,7 @@ Use fresh disposable data directories. This is a Linux development build for
 DIP-P2MR (skardas/dips 7ea26be). Mainnet and testnet activation is unavailable.
 The regtest switch is -p2mrheight=120 (example). Changing the height requires
 a fresh chain. Core computes the transaction digests and validates UTXOs.
-The Core wallet does not generate or manage PQ keys. The harness uses
+The Core wallet signs P2MR inputs natively (see [wallet signing](#wallet-signing)). The harness uses
 full witness blocks. Compact block negotiation is suppressed for this profile.
 
 ## Build and test
@@ -55,3 +55,27 @@ disconnect/reconsider, chain verification and restart.
 Use a fresh chain for this revision. At H_P the regtest profile enforces
 BIP68 relative locks and BIP147 NULLDUMMY. The activation test disconnects
 the nodes and submits each identical AuxPoW candidate to both validators.
+
+## Wallet signing
+
+A DIP build with the wallet enabled (drop `--disable-wallet`; BDB 5.x needs
+`--with-incompatible-bdb`) signs P2MR inputs in C++ without DogeGo.
+`getnewp2mraddress "A"|"B"|"C"|"D"` creates an address once the activation
+block is confirmed. `listp2mrunspent` scans the UTXO set for the wallet's
+keys. `signrawtransaction` signs P2MR inputs together with legacy inputs and
+needs every previous output. Each signature is checked with the node's
+verifier before it is returned.
+
+Post-quantum secrets are derived from ordinary wallet keys (one per clause),
+so `encryptwallet`, `walletlock` and wallet.dat backups cover them. Only
+public keys and the stateful SHRINCS position are stored separately.
+Signing is stateless by default. `{"stateful":true}` allows nine stateful
+SHRINCS signatures per key; the position is flushed to wallet.dat before
+each use. Restoring an older backup can reuse a position, so keep stateful
+keys out of backups you might restore, or leave stateful signing off.
+Falcon keys depend on the liboqs 0.12.0 key generation and are checked
+against the stored public key on every use.
+
+```sh
+python3 -B contrib/dip/wallet/p2mr_wallet.py ./src/dogecoind
+```

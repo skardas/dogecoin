@@ -27,6 +27,9 @@
 #include "utilstrencodings.h"
 #ifdef ENABLE_WALLET
 #include "wallet/wallet.h"
+#ifdef ENABLE_DIP_REGTEST
+#include "wallet/dipwallet.h"
+#endif
 #endif
 
 #include <stdint.h>
@@ -840,6 +843,17 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
         const CScript& prevPubKey = coins->vout[txin.prevout.n].scriptPubKey;
         const CAmount& amount = coins->vout[txin.prevout.n].nValue;
 
+#if defined(ENABLE_WALLET) && defined(ENABLE_DIP_REGTEST)
+        // P2MR inputs use the full-transaction DogePQ digest, not a sighash type.
+        if (IsP2MROutput(prevPubKey)) {
+            std::string error;
+            if (!pwalletMain || fGivenKeys)
+                TxInErrorToJSON(txin, vErrors, "P2MR inputs can only be signed by the loaded wallet");
+            else if (!dipwallet::SignP2MRInput(mergedTx, view, i, error))
+                TxInErrorToJSON(txin, vErrors, error);
+            continue;
+        }
+#endif
         SignatureData sigdata;
         // Only sign SIGHASH_SINGLE if there's a corresponding output:
         if (!fHashSingle || (i < mergedTx.vout.size()))
