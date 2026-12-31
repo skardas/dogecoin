@@ -82,7 +82,7 @@ try:
     assert node.getrawmempool() == []
 
     # A tampered witness is rejected by the node.
-    u = [x for x in node.listp2mrunspent() if x["address"] == sink][0]
+    u = [x for x in node.listp2mrunspent() if x["address"] == sink and x["amount"] == Decimal("9.9")][0]
     raw = node.createrawtransaction([{"txid": u["txid"], "vout": u["vout"]}], {sink: Decimal("9")})
     good = node.signrawtransaction(raw)["hex"]
     bad = good[:-200] + ("00" if good[-200:-198] != "00" else "11") + good[-198:]
@@ -103,6 +103,44 @@ try:
     assert r["complete"], r
     node.sendrawtransaction(r["hex"])
     node.generate(1)
+
+    # Wallet tracking: P2MR coins are the wallet's, but never in the legacy selection.
+    def outpoints(us):
+        return sorted((u["txid"], u["vout"]) for u in us)
+    tracked = node.listp2mrunspent()
+    assert tracked and outpoints(tracked) == outpoints(node.listp2mrunspent(1, True)), tracked
+    scripts = {u["scriptPubKey"] for u in tracked}
+    assert not [x for x in node.listunspent(0) if x["scriptPubKey"] in scripts]
+
+    # Stateful positions are also reserved outside wallet.dat.
+    reserved = os.listdir(os.path.join(node.datadir, "regtest", "shrincs-reservations"))
+    assert sorted(r[-2:] for r in reserved) == ["-0", "-1"], reserved  # first spend, mixed spend
+
+    # sendp2mr pays from P2MR coins only; change goes to a new policy B key.
+    dest = node.getnewaddress()
+    keys = len(node.listp2mraddresses())
+    node.walletlock()
+    expect_error(lambda: node.sendp2mr({dest: Decimal("5")}), "walletpassphrase")
+    node.walletpassphrase("pw", 60)
+    total = sum(u["amount"] for u in tracked)
+    expect_error(lambda: node.sendp2mr({dest: total}), "Insufficient P2MR funds")
+    sent = node.sendp2mr({dest: Decimal("5")})
+    tx = node.decoderawtransaction(sent["hex"])
+    spent = {(v["txid"], v["vout"]) for v in tx["vin"]}
+    assert spent <= set(outpoints(tracked)), (spent, tracked)
+    assert len(node.listp2mraddresses()) == keys + 1
+    node.generate(1)
+    assert node.getreceivedbyaddress(dest) == Decimal("5")
+    change = [o for o in tx["vout"] if o["scriptPubKey"]["hex"].startswith("5220")]
+    assert len(change) == 1 and (sent["txid"], change[0]["n"]) in outpoints(node.listp2mrunspent())
+    print("sendp2mr", sent["txid"], "fee", sent["fee"])
+
+    # -salvagewallet keeps the P2MR records.
+    before = outpoints(node.listp2mrunspent())
+    node.stop()
+    node.start(["-salvagewallet"])
+    assert len(node.listp2mraddresses()) == keys + 1
+    assert outpoints(node.listp2mrunspent()) == before
     if os.environ.get("CORE_SIGNED_OUT"):
         import json
         with open(os.environ["CORE_SIGNED_OUT"], "w") as f:

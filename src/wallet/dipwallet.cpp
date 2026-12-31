@@ -2,7 +2,11 @@
 // Distributed under the MIT software license, see COPYING.
 #include "wallet/dipwallet.h"
 
+#include "base58.h"
 #include "chain.h"
+#include "net.h"
+#include "policy/policy.h"
+#include "txmempool.h"
 #include "chainparams.h"
 #include "coins.h"
 #include "core_io.h"
@@ -17,7 +21,10 @@
 #include "wallet/dipsign.h"
 #include "wallet/wallet.h"
 
+#include <boost/filesystem.hpp>
+#include <cstdio>
 #include <memory>
+#include <unistd.h>
 #include <set>
 #include <openssl/bn.h>
 #include <openssl/ec.h>
@@ -36,10 +43,21 @@ namespace dipwallet {
 namespace {
 const char RECORD[] = "dipp2mr";
 
+CCriticalSection csRoots;
+std::set<uint256> roots;
+bool rootsLoaded = false;
+
+std::vector<void (*)()>& LoadHooks()
+{
+    static std::vector<void (*)()> hooks;
+    return hooks;
+}
+
 class DipDB : public CDB
 {
 public:
-    DipDB() : CDB(pwalletMain->strWalletFile, "r+", true) {}
+    // Named from the setting so the records can be read while the wallet loads.
+    DipDB() : CDB(GetArg("-wallet", DEFAULT_WALLET_DAT), "r+", true) {}
     bool Put(const Entry& e) { return Write(std::make_pair(std::string(RECORD), e.Root()), e); }
     bool Get(const uint256& root, Entry& e) { return Read(std::make_pair(std::string(RECORD), root), e); }
     std::vector<Entry> All()
@@ -67,16 +85,30 @@ const char* SuiteName(unsigned char suite)
     return suite == dipsign::SUITE_SHRINCS ? "shrincs" : suite == dipsign::SUITE_P521 ? "p521" : "falcon1024";
 }
 
+// Create <datadir>/shrincs-reservations/<sha256(pubkey)>-<position> exclusively.
+bool ReservePosition(const Bytes& pub, uint32_t position)
+{
+    uint256 id;
+    CSHA256().Write(pub.data(), pub.size()).Finalize(id.begin());
+    const boost::filesystem::path dir = GetDataDir() / "shrincs-reservations";
+    try {
+        boost::filesystem::create_directories(dir);
+    } catch (const boost::filesystem::filesystem_error&) {
+        return false;
+    }
+    const std::string name = HexStr(id.begin(), id.end()) + "-" + std::to_string(position);
+    FILE* f = fopen((dir / name).string().c_str(), "wx");
+    if (!f) return false;
+    const bool ok = fflush(f) == 0 && fsync(fileno(f)) == 0;
+    return fclose(f) == 0 && ok;
+}
+
 bool Secret(const CPubKey& anchor, CKey& key)
 {
     return pwalletMain->GetKey(anchor.GetID(), key) && key.IsValid() && key.size() == 32;
 }
 
-const char* Hrp()
-{
-    const std::string net = Params().NetworkIDString();
-    return net == "main" ? "doge" : net == "test" ? "tdge" : "dcrt";
-}
+const char* Hrp() { return DipHrp(); }
 } // namespace
 
 Bytes Entry::Body() const
@@ -145,7 +177,60 @@ bool StoreEntry(const Entry& entry)
         DipDB db;
         ok = db.Put(entry);
     } // Close() checkpoints the environment
+    if (ok) {
+        LOCK(csRoots);
+        roots.insert(entry.Root());
+    }
     return ok && bitdb.dbenv->log_flush(nullptr) == 0;
+}
+
+bool IsMineScript(const CScript& script)
+{
+    if (!dip::IsRoot(script)) return false;
+    LOCK(csRoots);
+    if (!rootsLoaded) {
+        try {
+            for (const Entry& e : ListEntries()) roots.insert(e.Root());
+            rootsLoaded = true;
+        } catch (const std::exception& e) {
+            LogPrintf("dipwallet: P2MR records unavailable: %s\n", e.what());
+            return false;
+        }
+    }
+    uint256 root;
+    std::copy(script.begin() + 2, script.end(), root.begin());
+    return roots.count(root) > 0;
+}
+
+void AddLoadHook(void (*hook)()) { LoadHooks().push_back(hook); }
+
+void OnWalletLoaded()
+{
+    if (!pwalletMain) return;
+    CScript probe = CScript() << OP_2 << std::vector<unsigned char>(32, 0);
+    IsMineScript(probe); // load the root set
+    for (auto hook : LoadHooks()) hook();
+}
+
+std::vector<Unspent> ListUnspent(int minconf, bool includeLocked)
+{
+    AssertLockHeld(cs_main);
+    AssertLockHeld(pwalletMain->cs_wallet);
+    std::vector<Unspent> out;
+    for (const auto& item : pwalletMain->mapWallet) {
+        const CWalletTx& wtx = item.second;
+        if (!CheckFinalTx(*wtx.tx)) continue;
+        const int depth = wtx.GetDepthInMainChain();
+        if (depth < minconf || depth < 0) continue;
+        if (wtx.IsCoinBase() && wtx.GetBlocksToMaturity() > 0) continue;
+        for (unsigned n = 0; n < wtx.tx->vout.size(); ++n) {
+            const CTxOut& txout = wtx.tx->vout[n];
+            if (!IsMineScript(txout.scriptPubKey) || pwalletMain->IsSpent(item.first, n)) continue;
+            if (!includeLocked && pwalletMain->IsLockedCoin(item.first, n)) continue;
+            out.push_back(Unspent{COutPoint(item.first, n), txout, depth, wtx.IsCoinBase()});
+        }
+    }
+    return out;
 }
 
 std::vector<Entry> ListEntries()
@@ -169,8 +254,16 @@ bool SignClause(Entry& entry, unsigned index, const uint256& msg, Bytes& sig, st
     int counter = -1;
     if (c.suite == dipsign::SUITE_SHRINCS && entry.stateful &&
         entry.nextCounter < dipsign::SHRINCS_STATEFUL_CAPACITY) {
-        // Reserve the leaf durably before it is used.
-        counter = entry.nextCounter++;
+        // Reserve the leaf durably before it is used: in wallet.dat and in a
+        // marker outside it, so restoring an older wallet.dat on this data
+        // directory cannot reuse a position. Used markers are skipped.
+        while (entry.nextCounter < dipsign::SHRINCS_STATEFUL_CAPACITY) {
+            const uint32_t candidate = entry.nextCounter++;
+            if (ReservePosition(c.pub, candidate)) {
+                counter = candidate;
+                break;
+            }
+        }
         if (!StoreEntry(entry)) {
             error = "Could not reserve the stateful SHRINCS position";
             return false;
@@ -309,6 +402,97 @@ bool SignP2MRInput(CMutableTransaction& tx, const CCoinsViewCache& view, unsigne
     return true;
 }
 
+namespace {
+// Worst-case witness bytes for one input of `entry` (stateless SHRINCS).
+size_t WitnessSize(const Entry& entry)
+{
+    size_t size = 1 + 1 + 1 + entry.Body().size() + 2; // count, hash type, body, control
+    for (const Clause& c : entry.clauses) {
+        const size_t sig = c.suite == dipsign::SUITE_SHRINCS ? 5777 : c.suite == dipsign::SUITE_P521 ? 132 : 1280;
+        const size_t item = 1 + c.pub.size() + sig;
+        size += GetSizeOfCompactSize(item) + item;
+    }
+    return size;
+}
+} // namespace
+
+bool CreateSend(const std::vector<std::pair<CScript, CAmount> >& recipients,
+                CMutableTransaction& tx, CAmount& fee, std::string& error)
+{
+    AssertLockHeld(cs_main);
+    AssertLockHeld(pwalletMain->cs_wallet);
+    CAmount target = 0;
+    tx = CMutableTransaction();
+    for (const auto& r : recipients) {
+        if (r.second <= 0 || !MoneyRange(r.second)) {
+            error = "Invalid amount";
+            return false;
+        }
+        tx.vout.push_back(CTxOut(r.second, r.first));
+        target += r.second;
+    }
+    if (tx.vout.empty()) {
+        error = "No recipients";
+        return false;
+    }
+    std::vector<Unspent> coins = ListUnspent(1, false);
+    std::sort(coins.begin(), coins.end(), [](const Unspent& a, const Unspent& b) {
+        return a.txout.nValue > b.txout.nValue;
+    });
+    CAmount selected = 0;
+    size_t witness = 2; // marker and flag
+    std::vector<Entry> entries;
+    fee = 0;
+    for (const Unspent& u : coins) {
+        uint256 root;
+        std::copy(u.txout.scriptPubKey.begin() + 2, u.txout.scriptPubKey.end(), root.begin());
+        Entry e;
+        if (!LoadEntry(root, e)) continue;
+        tx.vin.push_back(CTxIn(u.outpoint));
+        selected += u.txout.nValue;
+        witness += WitnessSize(e);
+        // Size with a P2MR change output (8 + 1 + 34 bytes).
+        const size_t stripped = ::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION | SERIALIZE_TRANSACTION_NO_WITNESS) + 43;
+        const size_t vsize = (stripped * 4 + witness + 3) / 4;
+        fee = CWallet::GetMinimumFee(tx, vsize, nTxConfirmTarget, mempool);
+        if (selected >= target + fee) break;
+    }
+    if (selected < target + fee) {
+        error = "Insufficient P2MR funds";
+        return false;
+    }
+    const CAmount change = selected - target - fee;
+    if (change > nDustLimit) {
+        Entry e;
+        if (!NewEntry("B", "change", false, e, error)) return false;
+        const uint256 root = e.Root();
+        tx.vout.push_back(CTxOut(change, CScript() << OP_2 << std::vector<unsigned char>(root.begin(), root.end())));
+    } else {
+        fee += change;
+    }
+    CCoinsViewCache view(pcoinsTip);
+    for (unsigned i = 0; i < tx.vin.size(); ++i)
+        if (!SignP2MRInput(tx, view, i, error)) return false;
+    return true;
+}
+
+bool CommitSend(const CMutableTransaction& mtx, std::string& error)
+{
+    AssertLockHeld(cs_main);
+    CTransactionRef tx(MakeTransactionRef(mtx));
+    CValidationState state;
+    bool missing = false;
+    if (!AcceptToMemoryPool(mempool, state, tx, false, &missing, NULL, false, maxTxFee)) {
+        error = missing ? "Missing inputs" : strprintf("Rejected: %s", state.GetRejectReason());
+        return false;
+    }
+    if (g_connman) {
+        CInv inv(MSG_TX, tx->GetHash());
+        g_connman->ForEachNode([&inv](CNode* node) { node->PushInventory(inv); });
+    }
+    return true;
+}
+
 UniValue EntryToJSON(const Entry& entry)
 {
     const uint256 root = entry.Root();
@@ -337,13 +521,14 @@ UniValue EntryToJSON(const Entry& entry)
     return o;
 }
 
-namespace {
 bool P2MRConfirmed()
 {
     AssertLockHeld(cs_main);
     const CBlockIndex* tip = chainActive.Tip();
     return tip && IsWitnessEnabled(tip->pprev, Params().GetConsensus(tip->nHeight));
 }
+
+namespace {
 
 UniValue getnewp2mraddress(const JSONRPCRequest& request)
 {
@@ -392,60 +577,113 @@ UniValue listp2mraddresses(const JSONRPCRequest& request)
     return out;
 }
 
+UniValue UnspentJSON(const COutPoint& p, const CTxOut& txout, int confirmations, bool coinbase, const Entry& e)
+{
+    const uint256 root = e.Root();
+    UniValue o(UniValue::VOBJ);
+    o.pushKV("txid", p.hash.GetHex());
+    o.pushKV("vout", (int)p.n);
+    if (e.purpose == "receive") o.pushKV("address", EncodeAddress(root));
+    o.pushKV("policy", e.policy);
+    o.pushKV("purpose", e.purpose);
+    o.pushKV("scriptPubKey", HexStr(txout.scriptPubKey.begin(), txout.scriptPubKey.end()));
+    o.pushKV("amount", ValueFromAmount(txout.nValue));
+    o.pushKV("confirmations", confirmations);
+    o.pushKV("coinbase", coinbase);
+    return o;
+}
+
 UniValue listp2mrunspent(const JSONRPCRequest& request)
 {
     if (!EnsureWalletIsAvailable(request.fHelp)) return NullUniValue;
-    if (request.fHelp || request.params.size() > 1)
+    if (request.fHelp || request.params.size() > 2)
         throw std::runtime_error(
-            "listp2mrunspent ( minconf )\n"
-            "\nScan the confirmed UTXO set for outputs paying the wallet's P2MR keys.\n"
-            "Spend them with createrawtransaction and signrawtransaction.\n"
+            "listp2mrunspent ( minconf scan )\n"
+            "\nList unspent outputs paying the wallet's P2MR keys.\n"
+            "Spend them with sendp2mr, or createrawtransaction and signrawtransaction.\n"
             "\nArguments:\n"
-            "1. minconf    (numeric, optional, default=1)\n");
+            "1. minconf    (numeric, optional, default=1)\n"
+            "2. scan       (boolean, optional, default=false) Scan the whole UTXO set instead of the\n"
+            "              wallet, for outputs received before the wallet knew the key. Slow on mainnet.\n");
     const int minconf = request.params.size() > 0 && !request.params[0].isNull() ? request.params[0].get_int() : 1;
+    const bool scan = request.params.size() > 1 && !request.params[1].isNull() && request.params[1].get_bool();
     std::map<uint256, Entry> mine;
-    {
-        LOCK(pwalletMain->cs_wallet);
-        for (const Entry& e : ListEntries()) mine[e.Root()] = e;
+    LOCK2(cs_main, pwalletMain->cs_wallet);
+    for (const Entry& e : ListEntries()) mine[e.Root()] = e;
+    auto entryFor = [&](const CScript& script) -> const Entry* {
+        uint256 root;
+        std::copy(script.begin() + 2, script.end(), root.begin());
+        auto it = mine.find(root);
+        return it == mine.end() ? nullptr : &it->second;
+    };
+    UniValue out(UniValue::VARR);
+    if (!scan) {
+        for (const Unspent& u : ListUnspent(minconf, true))
+            if (const Entry* e = entryFor(u.txout.scriptPubKey))
+                out.push_back(UnspentJSON(u.outpoint, u.txout, u.depth, u.coinbase, *e));
+        return out;
     }
-    LOCK(cs_main);
     FlushStateToDisk();
     const int height = chainActive.Height();
-    UniValue out(UniValue::VARR);
     std::unique_ptr<CCoinsViewCursor> cursor(pcoinsTip->Cursor());
     for (; cursor->Valid(); cursor->Next()) {
         uint256 txid;
         CCoins coins;
         if (!cursor->GetKey(txid) || !cursor->GetValue(coins)) continue;
         for (unsigned n = 0; n < coins.vout.size(); ++n) {
-            const CTxOut& out_n = coins.vout[n];
-            if (out_n.IsNull() || !dip::IsRoot(out_n.scriptPubKey)) continue;
-            uint256 root;
-            std::copy(out_n.scriptPubKey.begin() + 2, out_n.scriptPubKey.end(), root.begin());
-            auto it = mine.find(root);
+            const CTxOut& txout = coins.vout[n];
+            if (txout.IsNull() || !dip::IsRoot(txout.scriptPubKey)) continue;
+            const Entry* e = entryFor(txout.scriptPubKey);
             const int confirmations = height - (int)coins.nHeight + 1;
-            if (it == mine.end() || confirmations < minconf) continue;
-            UniValue o(UniValue::VOBJ);
-            o.pushKV("txid", txid.GetHex());
-            o.pushKV("vout", (int)n);
-            if (it->second.purpose == "receive") o.pushKV("address", EncodeAddress(root));
-            o.pushKV("policy", it->second.policy);
-            o.pushKV("purpose", it->second.purpose);
-            o.pushKV("scriptPubKey", HexStr(out_n.scriptPubKey.begin(), out_n.scriptPubKey.end()));
-            o.pushKV("amount", ValueFromAmount(out_n.nValue));
-            o.pushKV("confirmations", confirmations);
-            o.pushKV("coinbase", coins.IsCoinBase());
-            out.push_back(o);
+            if (!e || confirmations < minconf) continue;
+            out.push_back(UnspentJSON(COutPoint(txid, n), txout, confirmations, coins.IsCoinBase(), *e));
         }
     }
     return out;
+}
+
+UniValue sendp2mr(const JSONRPCRequest& request)
+{
+    if (!EnsureWalletIsAvailable(request.fHelp)) return NullUniValue;
+    if (request.fHelp || request.params.size() != 1)
+        throw std::runtime_error(
+            "sendp2mr {\"address\":amount,...}\n"
+            "\nPay from the wallet's P2MR coins only. Change goes to a new policy B key.\n"
+            "The fee is the wallet minimum fee for the worst-case (stateless) witness size.\n"
+            "sendtoaddress and fundrawtransaction never select P2MR coins.\n"
+            + HelpRequiringPassphrase() + "\n"
+            "\nResult: {txid, fee, hex}\n");
+    LOCK2(cs_main, pwalletMain->cs_wallet);
+    EnsureWalletIsUnlocked();
+    std::vector<std::pair<CScript, CAmount> > recipients;
+    const UniValue& outs = request.params[0].get_obj();
+    for (const std::string& name : outs.getKeys()) {
+        CScript script;
+        if (!DecodeAddress(name, script)) {
+            CBitcoinAddress address(name);
+            if (!address.IsValid()) throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid address: " + name);
+            script = GetScriptForDestination(address.Get());
+        }
+        recipients.push_back(std::make_pair(script, AmountFromValue(outs[name])));
+    }
+    CMutableTransaction tx;
+    CAmount fee;
+    std::string error;
+    if (!CreateSend(recipients, tx, fee, error) || !CommitSend(tx, error))
+        throw JSONRPCError(RPC_WALLET_ERROR, error);
+    UniValue o(UniValue::VOBJ);
+    o.pushKV("txid", tx.GetHash().GetHex());
+    o.pushKV("fee", ValueFromAmount(fee));
+    o.pushKV("hex", EncodeHexTx(CTransaction(tx)));
+    return o;
 }
 
 const CRPCCommand commands[] = {
     //  category  name                 actor                okSafeMode
     {"wallet", "getnewp2mraddress", &getnewp2mraddress, true, {"policy", "options"}},
     {"wallet", "listp2mraddresses", &listp2mraddresses, true, {}},
-    {"wallet", "listp2mrunspent", &listp2mrunspent, true, {"minconf"}},
+    {"wallet", "listp2mrunspent", &listp2mrunspent, true, {"minconf", "scan"}},
+    {"wallet", "sendp2mr", &sendp2mr, false, {"outputs"}},
 };
 } // namespace
 

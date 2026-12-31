@@ -17,7 +17,8 @@ The harness exchanges full witness blocks with compact block negotiation disable
 Core verifies signatures without Go or DogeGo. The optional regtest build uses
 OpenSSL (tested with 1.1.1) for P-521, the C++ SHRINCS verifier in
 `src/script/shrincs.cpp` and liboqs 0.12.0 with Falcon-padded-1024 enabled.
-Expose liboqs via pkg-config and the runtime library path. A scheduled node
+Expose liboqs via pkg-config and the runtime library path, or build it with
+`make -C depends DIP=1` (static, Falcon-padded-1024 only; needs cmake). A scheduled node
 checks the library version and runs known-answer tests before opening the
 chain. A default build cannot enable the experimental schedule.
 
@@ -104,18 +105,27 @@ These upstream tests use ordinary regtest settings.
 A DIP build with the wallet enabled (drop `--disable-wallet`; BDB 5.x needs
 `--with-incompatible-bdb`) signs P2MR inputs in C++ without DogeGo.
 `getnewp2mraddress "A"|"B"|"C"|"D"` creates an address once the activation
-block is confirmed. `listp2mrunspent` scans the UTXO set for the wallet's
-keys. `signrawtransaction` signs P2MR inputs together with legacy inputs and
-needs every previous output. Each signature is checked with the node's
-verifier before it is returned.
+block is confirmed. The wallet tracks payments to its P2MR keys: they count
+in the balance and history and `listp2mrunspent` lists them
+(`listp2mrunspent 1 true` scans the UTXO set instead, for coins received
+before a restore). `sendtoaddress` and `fundrawtransaction` never select
+P2MR coins. `sendp2mr {"address":amount,...}` pays from P2MR coins only,
+sends change to a new policy B key and sizes the fee for the stateless
+witness. `signrawtransaction` signs P2MR inputs together with legacy inputs
+and needs every previous output. Each signature is checked with the node's
+verifier before it is returned. The GUI lists the keys and creates
+addresses under File > Post-quantum addresses.
 
 Post-quantum secrets are derived from ordinary wallet keys (one per clause),
 so `encryptwallet`, `walletlock` and wallet.dat backups cover them. Only
 public keys and the stateful SHRINCS position are stored separately.
 Signing is stateless by default. `{"stateful":true}` allows nine stateful
-SHRINCS signatures per key; the position is flushed to wallet.dat before
-each use. Restoring an older backup can reuse a position, so keep stateful
-keys out of backups you might restore, or leave stateful signing off.
+SHRINCS signatures per key; the position is flushed to wallet.dat and
+reserved in `<datadir>/shrincs-reservations` before each use, so restoring an
+older wallet.dat into the same data directory skips used positions. Restoring
+a backup on another machine can still reuse a position: keep stateful keys
+out of backups you might restore there, or leave stateful signing off.
+`-salvagewallet` keeps the DIP records.
 Falcon keys depend on the liboqs 0.12.0 key generation and are checked
 against the stored public key on every use.
 

@@ -5,6 +5,10 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "wallet/wallet.h"
+#ifdef ENABLE_DIP_REGTEST
+#include "dipflags.h"
+#include "wallet/dipwallet.h"
+#endif
 
 #include "base58.h"
 #include "checkpoints.h"
@@ -1247,6 +1251,10 @@ CAmount CWallet::GetDebit(const CTxIn &txin, const isminefilter& filter) const
 
 isminetype CWallet::IsMine(const CTxOut& txout) const
 {
+#ifdef ENABLE_DIP_REGTEST
+    if (IsP2MROutput(txout.scriptPubKey))
+        return dipwallet::IsMineScript(txout.scriptPubKey) ? ISMINE_SPENDABLE : ISMINE_NO;
+#endif
     return ::IsMine(*this, txout.scriptPubKey);
 }
 
@@ -2077,6 +2085,11 @@ void CWallet::AvailableCoins(vector<COutput> &vCoins, bool fOnlyConfirmed, const
                 if (mine == ISMINE_NO) {
                     continue;
                 }
+#ifdef ENABLE_DIP_REGTEST
+                // P2MR coins are spent with sendp2mr, not the legacy selection.
+                if (IsP2MROutput(pcoin->tx->vout[i].scriptPubKey))
+                    continue;
+#endif
 
                 bool fSpendableIn = ((mine & ISMINE_SPENDABLE) != ISMINE_NO) || (coinControl && coinControl->fAllowWatchOnly && (mine & ISMINE_WATCH_SOLVABLE) != ISMINE_NO);
                 bool fSolvableIn = (mine & (ISMINE_SPENDABLE | ISMINE_WATCH_SOLVABLE)) != ISMINE_NO;
