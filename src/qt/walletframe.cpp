@@ -215,6 +215,13 @@ void WalletFrame::p2mrKeys()
         walletView->p2mrKeys();
 }
 
+void WalletFrame::migrateLegacy()
+{
+    WalletView *walletView = currentWalletView();
+    if (walletView)
+        walletView->migrateLegacy();
+}
+
 WalletView *WalletFrame::currentWalletView()
 {
     return qobject_cast<WalletView*>(walletStack->currentWidget());

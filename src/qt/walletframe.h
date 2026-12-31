@@ -96,6 +96,8 @@ public Q_SLOTS:
     void usedReceivingAddresses();
     /** Show the P2MR (post-quantum) keys dialog. Does nothing without DIP support. */
     void p2mrKeys();
+    /** Show the legacy coin migration dialog. Does nothing without DIP support. */
+    void migrateLegacy();
     /** Pass on signal over requested out-of-sync-warning information */
     void outOfSyncWarningClicked();
 };

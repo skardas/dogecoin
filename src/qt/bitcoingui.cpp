@@ -388,6 +388,8 @@ void BitcoinGUI::createActions()
 #ifdef ENABLE_DIP_REGTEST
     p2mrKeysAction = new QAction(platformStyle->TextColorIcon(":/icons/address-book"), tr("&Post-quantum addresses..."), this);
     p2mrKeysAction->setStatusTip(tr("Show the wallet's P2MR keys and create post-quantum receiving addresses"));
+    migrationAction = new QAction(platformStyle->TextColorIcon(":/icons/send"), tr("&Migrate legacy coins (PSTB)..."), this);
+    migrationAction->setStatusTip(tr("Protect and move the wallet's legacy coins to post-quantum addresses"));
 #endif
 
     openAction = new QAction(platformStyle->TextColorIcon(":/icons/open"), tr("Open &URI..."), this);
@@ -422,6 +424,8 @@ void BitcoinGUI::createActions()
         connect(usedReceivingAddressesAction, SIGNAL(triggered()), walletFrame, SLOT(usedReceivingAddresses()));
         if (p2mrKeysAction)
             connect(p2mrKeysAction, SIGNAL(triggered()), walletFrame, SLOT(p2mrKeys()));
+        if (migrationAction)
+            connect(migrationAction, SIGNAL(triggered()), walletFrame, SLOT(migrateLegacy()));
         connect(openAction, SIGNAL(triggered()), this, SLOT(openClicked()));
         connect(paperWalletAction, SIGNAL(triggered()), walletFrame, SLOT(printPaperWallets()));
         connect(importPrivateKeyAction, SIGNAL(triggered()), walletFrame, SLOT(importPrivateKey()));
@@ -457,6 +461,8 @@ void BitcoinGUI::createMenuBar()
         file->addAction(usedReceivingAddressesAction);
         if (p2mrKeysAction)
             file->addAction(p2mrKeysAction);
+        if (migrationAction)
+            file->addAction(migrationAction);
         file->addSeparator();
     }
     file->addAction(quitAction);
@@ -600,6 +606,8 @@ void BitcoinGUI::setWalletActionsEnabled(bool enabled)
     usedReceivingAddressesAction->setEnabled(enabled);
     if (p2mrKeysAction)
         p2mrKeysAction->setEnabled(enabled);
+    if (migrationAction)
+        migrationAction->setEnabled(enabled);
     openAction->setEnabled(enabled);
     paperWalletAction->setEnabled(enabled);
 }

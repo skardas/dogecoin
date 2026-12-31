@@ -340,7 +340,19 @@ height H_S at least N blocks later). N is 10 on regtest, 144 on testnet and
    dogecoin-cli -regtest pstbrefund <plan> <funding txid>:<vout> 0.01
    ```
 
-Neither call broadcasts. Each call signs again, so with a stateful release
+In the GUI, File > Migrate legacy coins (PSTB)... does the same steps. The
+top line shows the phase and how many blocks are left. Each plan is a row
+with its legacy coins, destination, commitment and status: waiting for
+funding, funded (release from block X), ready to release, refund available,
+or done. New plan lists the confirmed legacy coins (all ticked), the
+destination (a new or existing policy B address), the commitment, a
+suggested sweep fee and the amount received. Fund commitment pays exactly
+the commitment from other wallet coins. Release and Refund sign and
+broadcast; the buttons are enabled only when the result is valid in the
+next block. The status is computed from block heights, so no signature is
+spent to check it. `listpstbplans` lists the same plans in the console.
+
+The RPCs do not broadcast. Each call signs again, so with a stateful release
 key every call uses a new position (check `stateful_remaining`). The sweep
 and refund outputs are ordinary wallet P2MR coins, spendable with
 `sendp2mr`. Errors you may see: `not protected yet` (before H_C), `P2PKH`

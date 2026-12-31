@@ -7,6 +7,7 @@
 
 #ifdef ENABLE_DIP_REGTEST
 #include "p2mrdialog.h"
+#include "pstbdialog.h"
 #endif
 
 #include "addressbookpage.h"
@@ -321,6 +322,16 @@ void WalletView::p2mrKeys()
     if (!walletModel)
         return;
     P2MRDialog dlg(walletModel, this);
+    dlg.exec();
+#endif
+}
+
+void WalletView::migrateLegacy()
+{
+#ifdef ENABLE_DIP_REGTEST
+    if (!walletModel)
+        return;
+    PSTBDialog dlg(walletModel, this);
     dlg.exec();
 #endif
 }
