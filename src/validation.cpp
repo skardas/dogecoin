@@ -2230,7 +2230,7 @@ void static UpdateTip(CBlockIndex *pindexNew, const CChainParams& chainParams) {
     const int oldHeight = chainActive.Height();
     chainActive.SetTip(pindexNew);
     if (P2MRScheduled() && (oldHeight > pindexNew->nHeight ||
-                           pindexNew->nHeight + 1 == GetArg("-p2mrheight", 0))) {
+                           pindexNew->nHeight + 1 == P2MRHeight())) {
         LOCK(mempool.cs);
         CCoinsViewMemPool overlay(pcoinsTip, mempool);
         CCoinsViewCache view(&overlay);
@@ -2241,7 +2241,7 @@ void static UpdateTip(CBlockIndex *pindexNew, const CChainParams& chainParams) {
             CTransactionRef tx = mempool.get(id);
             if (!tx) continue;
             int64_t budget = 0;
-            if (next < GetArg("-p2mrheight", 0) ?
+            if (next < P2MRHeight() ?
                 (tx->HasWitness() || std::any_of(tx->vout.begin(), tx->vout.end(),
                     [](const CTxOut& out) { return dip::IsRoot(out.scriptPubKey); })) :
                 (!view.HaveInputs(*tx) || !dip::Check(*tx, view, next, budget, true, true)))
@@ -3075,7 +3075,7 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
 
 bool IsWitnessEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& params)
 {
-    return pindexPrev && P2MRScheduled() && pindexPrev->nHeight + 1 >= GetArg("-p2mrheight", 0);
+    return pindexPrev && P2MRScheduled() && pindexPrev->nHeight + 1 >= P2MRHeight();
 }
 
 bool IsP2MROutput(const CScript& script)
@@ -3086,18 +3086,37 @@ bool IsP2MROutput(const CScript& script)
 bool HasPrematureP2MRPayment(const CMutableTransaction& tx)
 {
     LOCK(cs_main);
-    if (!P2MRScheduled() || chainActive.Height() >= GetArg("-p2mrheight", 0)) return false;
+    if (!P2MRScheduled() || chainActive.Height() >= P2MRHeight()) return false;
     return std::any_of(tx.vout.begin(), tx.vout.end(),
         [](const CTxOut& out) { return dip::IsRoot(out.scriptPubKey); });
 }
 
-bool P2MRScheduled()
+// No activation height is assigned on public networks.
+static const int64_t DIP_HEIGHT_UNASSIGNED = 0;
+
+int64_t P2MRHeight()
 {
 #ifdef ENABLE_DIP_REGTEST
-    return Params().NetworkIDString() == "regtest" && GetArg("-p2mrheight", 0) > 0;
-#else
-    return false;
+    if (Params().NetworkIDString() == "regtest") return GetArg("-p2mrheight", 0);
 #endif
+    return DIP_HEIGHT_UNASSIGNED;
+}
+
+int DipDelay()
+{
+    const std::string net = Params().NetworkIDString();
+    return net == "main" ? 1440 : net == "test" ? 144 : 10;
+}
+
+const char* DipHrp()
+{
+    const std::string net = Params().NetworkIDString();
+    return net == "main" ? "doge" : net == "test" ? "tdge" : "dcrt";
+}
+
+bool P2MRScheduled()
+{
+    return P2MRHeight() > 0;
 }
 
 // Compute at which vout of the block's coinbase transaction the witness

@@ -25,7 +25,7 @@ inline bool DecodeP2MR(std::string text, CScript& script)
         if (c >= 'a' && c <= 'z') lower = true;
         if (c >= 'A' && c <= 'Z') { upper = true; c += 'a'-'A'; }
     }
-    if ((lower && upper) || text.compare(0,6,"dcrt1z")) return false;
+    if ((lower && upper) || text.compare(0,6,std::string(DipHrp()) + "1z")) return false;
     const char* alphabet = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
     uint32_t check = 1, acc = 0;
     for (int i=0; i<4; ++i) check = DipPolymod(check,text[i]>>5);
