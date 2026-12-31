@@ -51,11 +51,14 @@ Each P2MR address commits to one policy. All clauses of the policy must sign.
 | Policy | Keys | Input size (approx.) | Use |
 |---|---|---|---|
 | A | P-521 | 340 bytes | Smallest, classical (not post-quantum) |
-| B | SHRINCS | 5,970 bytes stateless, under 2,000 stateful | Hash-based, default |
+| B | SHRINCS | 5,970 bytes stateless, under 2,000 stateful | Hash-based |
 | C | Falcon-padded-1024 | 3,220 bytes | Lattice-based |
-| D | SHRINCS and Falcon-1024 | 9,080 bytes | Both assumptions must break |
+| D | SHRINCS and Falcon-1024 | 9,080 bytes | Default, both signatures required |
 
-`B` is the default. Use `D` for long-term storage where size matters less.
+New receiving addresses default to `D` in Core and DogeGo. Select `B` explicitly
+for SHRINCS alone. Only B and D accept stateful signing. An existing position
+marker consumes that position. A storage failure stops signing and reports an
+error. Exhaustion still switches to stateless signing.
 
 ## 3. Receiving
 

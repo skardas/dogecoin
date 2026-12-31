@@ -69,6 +69,8 @@ struct Entry {
         }
     }
 
+    // Old wallets could set this flag for a policy without SHRINCS.
+    bool UsesStateful() const { return stateful && (policy == "B" || policy == "D"); }
     Bytes Body() const;
     uint256 Root() const;
 };
