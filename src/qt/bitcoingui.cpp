@@ -385,6 +385,10 @@ void BitcoinGUI::createActions()
     usedSendingAddressesAction->setStatusTip(tr("Show the list of used sending addresses and labels"));
     usedReceivingAddressesAction = new QAction(platformStyle->TextColorIcon(":/icons/address-book"), tr("&Much receiving addresses..."), this);
     usedReceivingAddressesAction->setStatusTip(tr("Show the list of used receiving addresses and labels"));
+#ifdef ENABLE_DIP_REGTEST
+    p2mrKeysAction = new QAction(platformStyle->TextColorIcon(":/icons/address-book"), tr("&Post-quantum addresses..."), this);
+    p2mrKeysAction->setStatusTip(tr("Show the wallet's P2MR keys and create post-quantum receiving addresses"));
+#endif
 
     openAction = new QAction(platformStyle->TextColorIcon(":/icons/open"), tr("Open &URI..."), this);
     openAction->setStatusTip(tr("Open a dogecoin: URI or payment request"));
@@ -416,6 +420,8 @@ void BitcoinGUI::createActions()
         connect(verifyMessageAction, SIGNAL(triggered()), this, SLOT(gotoVerifyMessageTab()));
         connect(usedSendingAddressesAction, SIGNAL(triggered()), walletFrame, SLOT(usedSendingAddresses()));
         connect(usedReceivingAddressesAction, SIGNAL(triggered()), walletFrame, SLOT(usedReceivingAddresses()));
+        if (p2mrKeysAction)
+            connect(p2mrKeysAction, SIGNAL(triggered()), walletFrame, SLOT(p2mrKeys()));
         connect(openAction, SIGNAL(triggered()), this, SLOT(openClicked()));
         connect(paperWalletAction, SIGNAL(triggered()), walletFrame, SLOT(printPaperWallets()));
         connect(importPrivateKeyAction, SIGNAL(triggered()), walletFrame, SLOT(importPrivateKey()));
@@ -449,6 +455,8 @@ void BitcoinGUI::createMenuBar()
         file->addAction(importPrivateKeyAction);
         file->addAction(usedSendingAddressesAction);
         file->addAction(usedReceivingAddressesAction);
+        if (p2mrKeysAction)
+            file->addAction(p2mrKeysAction);
         file->addSeparator();
     }
     file->addAction(quitAction);
@@ -590,6 +598,8 @@ void BitcoinGUI::setWalletActionsEnabled(bool enabled)
     verifyMessageAction->setEnabled(enabled);
     usedSendingAddressesAction->setEnabled(enabled);
     usedReceivingAddressesAction->setEnabled(enabled);
+    if (p2mrKeysAction)
+        p2mrKeysAction->setEnabled(enabled);
     openAction->setEnabled(enabled);
     paperWalletAction->setEnabled(enabled);
 }
