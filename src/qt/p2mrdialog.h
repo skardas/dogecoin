@@ -26,6 +26,7 @@ public Q_SLOTS:
     void refresh();
 
 private Q_SLOTS:
+    void updateStateful(int index);
     void newAddress();
     void copyAddress();
     void createSeed();

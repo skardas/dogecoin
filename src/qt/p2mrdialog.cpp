@@ -54,7 +54,7 @@ P2MRDialog::P2MRDialog(WalletModel* _model, QWidget* parent)
 
     policy = new QComboBox(this);
     for (const char* name : POLICY_NAMES) policy->addItem(tr(name));
-    policy->setCurrentIndex(1);
+    policy->setCurrentIndex(3);
     stateful = new QCheckBox(tr("Allow stateful SHRINCS (smaller, at most 9 signatures)"), this);
     stateful->setToolTip(tr("Restoring an older wallet backup on another computer can reuse a stateful position. "
                             "Leave this off unless the address is used once."));
@@ -117,6 +117,8 @@ P2MRDialog::P2MRDialog(WalletModel* _model, QWidget* parent)
     layout->addWidget(help);
     layout->addLayout(bottom);
 
+    connect(policy, SIGNAL(currentIndexChanged(int)), this, SLOT(updateStateful(int)));
+    updateStateful(policy->currentIndex());
     connect(create, SIGNAL(clicked()), this, SLOT(newAddress()));
     connect(copy, SIGNAL(clicked()), this, SLOT(copyAddress()));
     connect(createSeedButton, SIGNAL(clicked()), this, SLOT(createSeed()));
@@ -167,7 +169,7 @@ void P2MRDialog::refresh()
         const CAmount amount = unspent.count(root) ? unspent[root] : 0;
         total += amount;
         QString left = "-";
-        if (e.stateful) left = QString::number(e.nextCounter >= 9 ? 0 : 9 - (int)e.nextCounter);
+        if (e.UsesStateful()) left = QString::number(e.nextCounter >= 9 ? 0 : 9 - (int)e.nextCounter);
         table->setItem(row, ADDRESS, new QTableWidgetItem(address));
         table->setItem(row, POLICY, new QTableWidgetItem(QString::fromStdString(e.policy)));
         table->setItem(row, PURPOSE, new QTableWidgetItem(QString::fromStdString(e.purpose)));
@@ -175,6 +177,13 @@ void P2MRDialog::refresh()
         table->setItem(row, AMOUNT, new QTableWidgetItem(BitcoinUnits::formatWithUnit(unit, amount)));
     }
     balance->setText(tr("P2MR unspent: %1").arg(BitcoinUnits::formatWithUnit(unit, total)));
+}
+
+void P2MRDialog::updateStateful(int index)
+{
+    const bool supported = index == 1 || index == 3; // B or D
+    if (!supported) stateful->setChecked(false);
+    stateful->setEnabled(supported);
 }
 
 void P2MRDialog::newAddress()

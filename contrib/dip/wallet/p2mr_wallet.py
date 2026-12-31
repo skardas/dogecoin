@@ -26,6 +26,10 @@ try:
     expect_error(lambda: node.getnewp2mraddress("B"), "P2MR is not active")
     mine_to(node, 120)
 
+    for unsupported in ("A", "C"):
+        expect_error(lambda: node.getnewp2mraddress(unsupported, {"stateful": True}),
+                     "Stateful signing requires policy B or D")
+    assert node.listp2mraddresses() == []
     addrs = {p: node.getnewp2mraddress(p) for p in "ABCD"}
     stateful = node.getnewp2mraddress("B", {"stateful": True})
     expect_error(lambda: node.getnewp2mraddress("E"), "Policy must be")
@@ -60,6 +64,15 @@ try:
     u = by_addr[stateful["address"]]
     raw = node.createrawtransaction([{"txid": u["txid"], "vout": u["vout"]}],
                                     {stateful["address"]: Decimal("9.9")})
+    # A non-directory is a deterministic storage failure even when run as root.
+    markers = os.path.join(node.datadir, "regtest", "shrincs-reservations")
+    with open(markers, "x"):
+        failed = node.signrawtransaction(raw)
+        assert not failed["complete"] and "reservation marker" in failed["errors"][0]["error"], failed
+        assert failed["hex"] == raw
+        saved = next(e for e in node.listp2mraddresses() if e["root"] == stateful["root"])
+        assert saved["stateful_remaining"] == 9, saved
+    os.unlink(markers)
     s1 = node.signrawtransaction(raw)
     assert s1["complete"], s1
     record(s1["hex"])
@@ -141,6 +154,10 @@ try:
     node.start(["-salvagewallet"])
     assert len(node.listp2mraddresses()) == keys + 1
     assert outpoints(node.listp2mrunspent()) == before
+    node.walletpassphrase("pw", 60)
+    default = node.getnewp2mraddress()
+    assert default["policy"] == "D" and not default["stateful"]
+    assert [k["algorithm"] for k in default["keys"]] == ["shrincs", "falcon1024"]
     if os.environ.get("CORE_SIGNED_OUT"):
         import json
         with open(os.environ["CORE_SIGNED_OUT"], "w") as f:

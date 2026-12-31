@@ -23,6 +23,7 @@
 #include "wallet/wallet.h"
 
 #include <boost/filesystem.hpp>
+#include <cerrno>
 #include <cstdio>
 #include <memory>
 #include <unistd.h>
@@ -87,7 +88,9 @@ const char* SuiteName(unsigned char suite)
 }
 
 // Create <datadir>/shrincs-reservations/<sha256(pubkey)>-<position> exclusively.
-bool ReservePosition(const Bytes& pub, uint32_t position)
+enum class Reservation { Reserved, Used, Error };
+
+Reservation ReservePosition(const Bytes& pub, uint32_t position)
 {
     uint256 id;
     CSHA256().Write(pub.data(), pub.size()).Finalize(id.begin());
@@ -95,13 +98,20 @@ bool ReservePosition(const Bytes& pub, uint32_t position)
     try {
         boost::filesystem::create_directories(dir);
     } catch (const boost::filesystem::filesystem_error&) {
-        return false;
+        return Reservation::Error;
     }
     const std::string name = HexStr(id.begin(), id.end()) + "-" + std::to_string(position);
-    FILE* f = fopen((dir / name).string().c_str(), "wx");
-    if (!f) return false;
+    const auto marker = dir / name;
+    FILE* f = fopen(marker.string().c_str(), "wx");
+    if (!f) {
+        if (errno != EEXIST) return Reservation::Error;
+        boost::system::error_code ec;
+        const auto status = boost::filesystem::symlink_status(marker, ec);
+        return !ec && boost::filesystem::is_regular_file(status) ? Reservation::Used : Reservation::Error;
+    }
     const bool ok = fflush(f) == 0 && fsync(fileno(f)) == 0;
-    return fclose(f) == 0 && ok;
+    // Keep a possibly written marker even on error. Never reuse that slot.
+    return fclose(f) == 0 && ok ? Reservation::Reserved : Reservation::Error;
 }
 
 bool Secret(const CPubKey& anchor, CKey& key)
@@ -180,6 +190,10 @@ bool NewEntry(const std::string& policy, const std::string& purpose, bool statef
         error = "Wallet is locked";
         return false;
     }
+    if (stateful && policy != "B" && policy != "D") {
+        error = "Stateful signing requires policy B or D";
+        return false;
+    }
     uint32_t index;
     if (dipseed::Reserve(policy, purpose, index, error))
         return MakeEntry(policy, purpose, stateful, index, entry, error);
@@ -190,6 +204,10 @@ bool NewEntry(const std::string& policy, const std::string& purpose, bool statef
 bool NewSeedEntry(const std::string& policy, const std::string& purpose, bool stateful, uint32_t index,
                   Entry& entry, std::string& error)
 {
+    if (stateful && policy != "B" && policy != "D") {
+        error = "Stateful signing requires policy B or D";
+        return false;
+    }
     return MakeEntry(policy, purpose, stateful, index, entry, error);
 }
 
@@ -270,6 +288,7 @@ std::vector<Entry> ListEntries()
 
 bool SignClause(Entry& entry, unsigned index, const uint256& msg, Bytes& sig, std::string& error)
 {
+    sig.clear();
     if (index >= entry.clauses.size()) {
         error = "Bad clause";
         return false;
@@ -281,14 +300,20 @@ bool SignClause(Entry& entry, unsigned index, const uint256& msg, Bytes& sig, st
         return false;
     }
     int counter = -1;
-    if (c.suite == dipsign::SUITE_SHRINCS && entry.stateful &&
+    if (c.suite == dipsign::SUITE_SHRINCS && entry.UsesStateful() &&
         entry.nextCounter < dipsign::SHRINCS_STATEFUL_CAPACITY) {
         // Reserve the leaf durably before it is used: in wallet.dat and in a
         // marker outside it, so restoring an older wallet.dat on this data
         // directory cannot reuse a position. Used markers are skipped.
         while (entry.nextCounter < dipsign::SHRINCS_STATEFUL_CAPACITY) {
-            const uint32_t candidate = entry.nextCounter++;
-            if (ReservePosition(c.pub, candidate)) {
+            const uint32_t candidate = entry.nextCounter;
+            const auto result = ReservePosition(c.pub, candidate);
+            if (result == Reservation::Error) {
+                error = "Could not write the SHRINCS reservation marker";
+                return false;
+            }
+            ++entry.nextCounter;
+            if (result == Reservation::Reserved) {
                 counter = candidate;
                 break;
             }
@@ -539,8 +564,8 @@ UniValue EntryToJSON(const Entry& entry)
     o.pushKV("purpose", entry.purpose);
     if (entry.seedIndex >= 0)
         o.pushKV("seed_path", dipseed::Path(entry.seedAccount, entry.policy, entry.purpose, entry.seedIndex));
-    o.pushKV("stateful", entry.stateful);
-    if (entry.stateful) {
+    o.pushKV("stateful", entry.UsesStateful());
+    if (entry.UsesStateful()) {
         const uint32_t used = std::min(entry.nextCounter, dipsign::SHRINCS_STATEFUL_CAPACITY);
         o.pushKV("stateful_remaining", (int)(dipsign::SHRINCS_STATEFUL_CAPACITY - used));
     }
@@ -577,9 +602,9 @@ UniValue getnewp2mraddress(const JSONRPCRequest& request)
             "Only available once P2MR is enforced on this network.\n"
             + HelpRequiringPassphrase() + "\n"
             "\nArguments:\n"
-            "1. \"policy\"     (string, optional, default=\"B\") A (P-521), B (SHRINCS), C (Falcon-1024) or D (SHRINCS and Falcon-1024)\n"
+            "1. \"policy\"     (string, optional, default=\"D\") A (P-521), B (SHRINCS), C (Falcon-1024) or D (SHRINCS and Falcon-1024)\n"
             "2. options       (object, optional)\n"
-            "   {\"stateful\": bool}  Allow stateful SHRINCS signatures (default false). Restoring an older\n"
+            "   {\"stateful\": bool}  Allow stateful SHRINCS for B or D (default false). Restoring an older\n"
             "                       backup can reuse a stateful position. Stateless signing is the safe default.\n"
             "\nResult: the key description (address, root, scriptPubKey, keys)\n"
             "\nExamples:\n"
@@ -588,7 +613,7 @@ UniValue getnewp2mraddress(const JSONRPCRequest& request)
     if (!P2MRConfirmed())
         throw JSONRPCError(RPC_MISC_ERROR, "P2MR is not active on this network. Do not issue P2MR addresses before activation.");
     EnsureWalletIsUnlocked();
-    const std::string policy = request.params.size() > 0 && !request.params[0].isNull() ? request.params[0].get_str() : "B";
+    const std::string policy = request.params.size() > 0 && !request.params[0].isNull() ? request.params[0].get_str() : "D";
     bool stateful = false;
     if (request.params.size() > 1 && !request.params[1].isNull()) {
         const UniValue& v = find_value(request.params[1].get_obj(), "stateful");
