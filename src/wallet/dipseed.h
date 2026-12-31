@@ -15,6 +15,7 @@
 
 #include "pubkey.h"
 
+#include <map>
 #include <stdint.h>
 #include <string>
 
@@ -48,6 +49,17 @@ bool Reserve(const std::string& policy, const std::string& purpose, uint32_t& in
 bool Anchor(const std::string& policy, const std::string& purpose, uint32_t index, unsigned clause,
             CPubKey& anchor, std::string& error);
 std::string Path(uint32_t account, const std::string& policy, const std::string& purpose, uint32_t index);
+
+struct SetupResult {
+    std::string mnemonic;              // set only when a new mnemonic was created
+    int recovered = 0;                 // keys up to the last used one
+    std::map<std::string, uint32_t> next;
+};
+// Set the wallet's seed: create a mnemonic (empty `words`) or recover one.
+// Requires cs_main, cs_wallet and an unlocked wallet. Used by setp2mrseed
+// and the GUI.
+bool Setup(const std::string& words, const std::string& passphrase, uint32_t account, int gap, bool rescan,
+           SetupResult& result, std::string& error);
 
 void RegisterRPCCommands(CRPCTable& t);
 } // namespace dipseed

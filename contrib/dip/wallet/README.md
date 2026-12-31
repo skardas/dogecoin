@@ -230,6 +230,23 @@ Copy address copies the selected address. Spend from the debug console with
 `sendp2mr`; the Send tab does not select P2MR coins. Builds without DIP
 support do not show the menu entry.
 
+The top row of the dialog shows whether the wallet has a recovery phrase.
+Both buttons ask for the wallet passphrase if the wallet is encrypted, and
+both are disabled once a phrase is set (a wallet takes one phrase).
+
+- **Create seed...** creates a 24-word phrase (account 0, no BIP39
+  passphrase) and shows it once. OK is enabled only after you tick "I have
+  written down the recovery phrase". From then on New address derives keys
+  from the phrase. This is `setp2mrseed` without arguments.
+- **Restore from seed...** takes a 12 to 24 word phrase, an optional ASCII
+  passphrase, the account and the gap (default 20), then derives the receive
+  and change keys of every policy and rescans the chain. A message reports
+  how many used keys were recovered. This is `setp2mrseed "words" "pass"
+  {"account":n,"gap":n,"rescan":true}`.
+
+The phrase is kept in wallet.dat as the account key (encrypted with the
+wallet), not as words; it cannot be shown again later.
+
 ## 10. DogeGo interoperability
 
 DogeGo (`dip-p2mr`) verifies transactions signed by Core and the reverse.
