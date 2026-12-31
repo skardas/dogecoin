@@ -90,7 +90,7 @@ class MaxUploadTest(BitcoinTestFramework):
         self.utxo_cache = []
 
     def setup_network(self):
-        # Start a node with maxuploadtarget of 200 MB (/24h)
+        # Start a node with maxuploadtarget of 800 MB (/24h)
         self.nodes = []
         self.nodes.append(start_node(0, self.options.tmpdir, ["-debug", "-maxuploadtarget=800", "-blockmaxsize=999000"]))
 
@@ -145,23 +145,36 @@ class MaxUploadTest(BitcoinTestFramework):
         getdata_request.inv.append(CInv(2, big_old_block))
 
         max_bytes_per_day = 800*1024*1024
-        daily_buffer = 144 * 4000000
-        max_bytes_available = max_bytes_per_day - daily_buffer
-        success_count = max_bytes_available // old_block_size
+        # The upload target counts wire bytes, including the P2P header
+        # on each block and the pong sent after it. Mock time is frozen.
+        # Flush pending announcements and start the new accounting cycle
+        # after the jump in mock time before sampling the counters.
+        for peer in test_nodes:
+            assert peer.sync_with_ping()
+        target = self.nodes[0].getnettotals()["uploadtarget"]
+        assert_equal(target["target"], max_bytes_per_day)
+        daily_buffer = (target["time_left_in_cycle"] // 600) * 4000000
+        assert_equal(daily_buffer, 144 * 4000000)
+        max_bytes_available = target["bytes_left_in_cycle"] - daily_buffer
+        wire_bytes = 24 + old_block_size + 24 + 8
+        success_count = max_bytes_available // wire_bytes
+        assert success_count > 0
 
-        # 576MB will be reserved for relaying new blocks, so expect this to
-        # succeed for ~235 tries.
         for i in range(success_count):
             test_nodes[0].send_message(getdata_request)
-            test_nodes[0].sync_with_ping()
+            assert test_nodes[0].sync_with_ping()
             assert_equal(test_nodes[0].block_receive_map[big_old_block], i+1)
 
+        remaining = self.nodes[0].getnettotals()["uploadtarget"]["bytes_left_in_cycle"]
+        assert remaining <= target["bytes_left_in_cycle"] - success_count * wire_bytes
+        assert remaining < daily_buffer + wire_bytes
         assert_equal(len(self.nodes[0].getpeerinfo()), 3)
         # At most a couple more tries should succeed (depending on how long 
         # the test has been running so far).
         for i in range(3):
             test_nodes[0].send_message(getdata_request)
-        test_nodes[0].wait_for_disconnect()
+        assert test_nodes[0].wait_for_disconnect()
+        assert not self.nodes[0].getnettotals()["uploadtarget"]["serve_historical_blocks"]
         assert_equal(len(self.nodes[0].getpeerinfo()), 2)
         print("Peer 0 disconnected after downloading old block too many times")
 

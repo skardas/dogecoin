@@ -38,18 +38,16 @@ def small_txpuzzle_randfee(from_node, conflist, unconflist, amount, min_fee, fee
     fee = min_fee - fee_increment + satoshi_round(rand_fee)
     inputs = []
     total_in = Decimal("0.00000000")
-    while total_in <= (amount + fee) and len(conflist) > 0:
-        t = conflist.pop(0)
-        total_in += t["amount"]
-        inputs.append({ "txid" : t["txid"], "vout" : t["vout"]} )
-    if total_in <= amount + fee:
-        while total_in <= (amount + fee) and len(unconflist) > 0:
-            t = unconflist.pop(0)
+    # Both outputs must be relayable. A positive but sub-threshold
+    # change output can be accepted locally and filtered by other peers.
+    required = amount + fee + Decimal("0.01")
+    for available in (conflist, unconflist):
+        while total_in < required and available:
+            t = available.pop(0)
             total_in += t["amount"]
-            inputs.append({ "txid" : t["txid"], "vout" : t["vout"]} )
-        if total_in <= amount + fee:
-            raise RuntimeError("Insufficient funds: need %d, have %d"%(amount+fee, total_in))
-    outputs = {}
+            inputs.append({"txid": t["txid"], "vout": t["vout"]})
+    if total_in < required:
+        raise RuntimeError("Insufficient funds: need %s, have %s" % (required, total_in))
     outputs = OrderedDict([(P2SH_1, total_in - amount - fee),
                            (P2SH_2, amount)])
     rawtx = from_node.createrawtransaction(inputs, outputs)
@@ -81,7 +79,7 @@ def split_inputs(from_node, txins, txouts, initial_split = False):
     inputs = []
     inputs.append({ "txid" : prevtxout["txid"], "vout" : prevtxout["vout"] })
     half_change = satoshi_round(prevtxout["amount"]/2)
-    rem_change = prevtxout["amount"] - half_change  - Decimal("0.00001000")
+    rem_change = prevtxout["amount"] - half_change  - Decimal("0.01")
     outputs = OrderedDict([(P2SH_1, half_change), (P2SH_2, rem_change)])
     rawtx = from_node.createrawtransaction(inputs, outputs)
     # If this is the initial split we actually need to sign the transaction
@@ -212,7 +210,9 @@ class EstimateFeeTest(BitcoinTestFramework):
         self.sync_all()
 
     def transact_and_mine(self, numblocks, mining_node):
-        min_fee = Decimal("0.00001")
+        # Use a relayable fee even for the smallest bucket, and keep
+        # puzzle outputs above Dogecoin's soft dust threshold.
+        min_fee = Decimal("0.002")
         # We will now mine numblocks blocks generating on average 100 transactions between each block
         # We shuffle our confirmed txout set before each set of transactions
         # small_txpuzzle_randfee will use the transactions that have inputs already in the chain when possible
@@ -222,7 +222,7 @@ class EstimateFeeTest(BitcoinTestFramework):
             for j in range(random.randrange(100-50,100+50)):
                 from_index = random.randint(1,2)
                 (txhex, fee) = small_txpuzzle_randfee(self.nodes[from_index], self.confutxo,
-                                                      self.memutxo, Decimal("0.005"), min_fee, min_fee)
+                                                      self.memutxo, Decimal("0.05"), min_fee, min_fee)
                 tx_kbytes = (len(txhex) // 2) / 1000.0
                 self.fees_per_kb.append(float(fee)/tx_kbytes)
             sync_mempools(self.nodes[0:3], wait=.1)

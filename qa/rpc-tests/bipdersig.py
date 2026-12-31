@@ -20,15 +20,26 @@ class BIP66Test(BitcoinTestFramework):
     def setup_network(self):
         self.nodes = []
         self.nodes.append(start_node(0, self.options.tmpdir, []))
-        self.nodes.append(start_node(1, self.options.tmpdir, ["-blockversion=3"]))
-        self.nodes.append(start_node(2, self.options.tmpdir, ["-blockversion=4"]))
+        self.nodes.append(start_node(1, self.options.tmpdir, ["-blockversion=2"]))
+        self.nodes.append(start_node(2, self.options.tmpdir, ["-blockversion=3"]))
         connect_nodes(self.nodes[1], 0)
         connect_nodes(self.nodes[2], 0)
         self.is_network_split = False
         self.sync_all()
 
     def run_test(self):
-        cnt = self.nodes[0].getblockcount()
+        # Dogecoin uses fixed activation heights. Align the cached chain
+        # so the first rejected candidate is exactly at activation.
+        activation = 1251
+        initial = 100
+        start = activation - 1 - initial - 951
+        height = self.nodes[0].getblockcount()
+        assert height <= start
+        if height < start:
+            self.nodes[1].generate(start - height)
+            self.sync_all()
+        assert_equal(self.nodes[0].getblockcount(), start)
+        cnt = start
 
         # Mine some old-version blocks
         self.nodes[1].generate(100)
@@ -72,12 +83,16 @@ class BIP66Test(BitcoinTestFramework):
         if (self.nodes[0].getblockcount() != cnt + 1051):
             raise AssertionError("Failed to mine a version=3 block")
 
-        # Mine 1 old-version blocks
+        # Inspect the actual base versions, excluding the AuxPoW chain ID.
+        assert_equal(self.nodes[0].getblockcount(), activation - 1)
+        for height, expected in [(activation - 2, 2), (activation - 1, 3)]:
+            block = self.nodes[0].getblock(self.nodes[0].getblockhash(height))
+            assert_equal(block["version"] & 0xff, expected)
         try:
             self.nodes[1].generate(1)
             raise AssertionError("Succeeded to mine a version=2 block after 950 version=3 blocks")
-        except JSONRPCException:
-            pass
+        except JSONRPCException as err:
+            assert_equal(err.error["code"], -1)
         self.sync_all()
         if (self.nodes[0].getblockcount() != cnt + 1051):
             raise AssertionError("Accepted a version=2 block after 950 version=3 blocks")
@@ -87,6 +102,10 @@ class BIP66Test(BitcoinTestFramework):
         self.sync_all()
         if (self.nodes[0].getblockcount() != cnt + 1052):
             raise AssertionError("Failed to mine a version=3 block")
+
+        assert_equal(self.nodes[0].getblockcount(), activation)
+        tip = self.nodes[0].getblock(self.nodes[0].getbestblockhash())
+        assert_equal(tip["version"] & 0xff, 3)
 
 if __name__ == '__main__':
     BIP66Test().main()
