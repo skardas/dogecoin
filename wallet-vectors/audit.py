@@ -1,0 +1,259 @@
+"""Decode the public regtest fixtures and recompute wallet signing messages.
+Signature verification belongs to the two nodes. No signing key is needed.
+"""
+import gzip
+import hashlib
+import json
+from pathlib import Path
+
+from replay import GENESIS, ROOT, SCHEDULE, blockid
+
+G = bytes.fromhex(GENESIS)[::-1]
+
+
+def check(ok, label):
+    if not ok:
+        raise ValueError(label)
+
+
+def sha(x):
+    return hashlib.sha256(x).digest()
+
+
+def txhash(x):
+    return sha(sha(x))
+
+
+def tag(name, payload):
+    return sha(sha(name.encode()) * 2 + payload)
+
+
+def u32(n):
+    return n.to_bytes(4, 'little')
+
+
+def cs(n):
+    if n < 253:
+        return bytes([n])
+    check(n <= 65535, 'outside corpus length range')
+    return b'\xfd' + n.to_bytes(2, 'little')
+
+
+def vec(x):
+    return cs(len(x)) + x
+
+
+def number(x):
+    return int.from_bytes(x, 'little')
+
+
+def address(spk):
+    # This corpus uses dcrt witness v2, 32-byte programs.
+    if len(spk) != 34 or spk[:2] != b'\x52\x20':
+        return None
+    hrp = b'dcrt'
+    bits = int.from_bytes(spk[2:], 'big') << 4
+    words = [2] + [(bits >> i) & 31 for i in range(255, -1, -5)]
+    chk = 1
+    for v in [x >> 5 for x in hrp] + [0] + [x & 31 for x in hrp] + words + [0]*6:
+        top = chk >> 25
+        chk = ((chk & 0x1ffffff) << 5) ^ v
+        for i, g in enumerate([0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3]):
+            if top & (1 << i):
+                chk ^= g
+    chk ^= 0x2bc830a3
+    words += [(chk >> i) & 31 for i in range(25, -1, -5)]
+    return 'dcrt1' + ''.join('qpzry9x8gf2tvdw0s3jn54khce6mua7l'[x] for x in words)
+
+
+class Reader:
+    def __init__(self, data):
+        self.data, self.i = data, 0
+
+    def read(self, n):
+        i = self.i
+        self.i += n
+        check(self.i <= len(self.data), 'truncated field')
+        return self.data[i:self.i]
+
+    def count(self):
+        n = self.read(1)[0]
+        if n < 253:
+            return n
+        check(n == 253, 'unexpected CompactSize width')
+        n = number(self.read(2))
+        check(n >= 253, 'non-minimal length')
+        return n
+
+    def blob(self):
+        return self.read(self.count())
+
+    def tx(self):
+        start = self.i
+        ver = self.read(4)
+        wit = self.data[self.i] == 0
+        if wit:
+            check(self.read(2) == b'\0\1', 'marker/flag')
+        a = self.i
+        ins = [(self.read(36), self.blob(), self.read(4)) for _ in range(self.count())]
+        outs = [(self.read(8), self.blob()) for _ in range(self.count())]
+        b = self.i
+        stacks = [[self.blob() for _ in range(self.count())] if wit else [] for _ in ins]
+        lock = self.read(4)
+        return ver, ins, outs, stacks, lock, ver+self.data[a:b]+lock, self.data[start:self.i]
+
+
+def coin(o):
+    return o[0] + vec(o[1])
+
+
+def leaf(v, body):
+    return tag('TapLeaf', bytes([v])+vec(body))
+
+
+def policy_b(pub):
+    return leaf(210, bytes([0,1,4,1,1])+tag('DogePQ/SegWitKey/v1', bytes([4])+vec(pub)))
+
+
+def details(tx, height, label, prev, headers):
+    ver, ins, outs, stacks, lock, base, raw = tx
+    y = txhash(base)
+    outputs = b''.join(map(coin, outs))
+    outvec = cs(len(outs))+outputs
+    weight = 3*len(base)+len(raw)
+    result = dict(name=label, height=height, version=number(ver), locktime=number(lock),
+                  txid=y[::-1], wtxid=txhash(raw)[::-1], raw=raw, stripped=base,
+                  weight=weight, vbytes=(weight+3)//4, inputs=[],
+                  outputs=[dict(index=i, koinu=number(a), script=s, address=address(s))
+                           for i,(a,s) in enumerate(outs)])
+    if ins[0][0] == bytes(32)+u32(0xffffffff):
+        result['coinbase'] = True
+        return result
+    coins = [coin(prev[p][0]) for p,_,_ in ins]
+    result['fee_koinu'] = sum(number(x[:8]) for x in coins)-sum(number(x[0]) for x in outs)
+    check(result['fee_koinu'] >= 0, 'negative fee')
+    keys = []
+    for i, (p,script,seq) in enumerate(ins):
+        (a,spk), birth = prev[p]
+        w = stacks[i]
+        row = dict(txid=p[:32][::-1], vout=number(p[32:]), outpoint_wire=p, birth=birth,
+                   koinu=number(a), prev_script=spk, address=address(spk), sequence=number(seq),
+                   script_sig=script, witness=w)
+        result['inputs'].append(row)
+        if script:
+            r = Reader(script)
+            sig, pub = r.blob(), r.blob()
+            keys.append(pub)
+            flag = sig[-1]
+            check(flag in (1,129) and r.i == len(script), 'legacy pushes')
+            signing = [(p,script,seq)] if flag == 129 else ins
+            pre = ver+cs(len(signing))+b''.join(q+vec(spk if q==p else b'')+s for q,_,s in signing)
+            row.update(pubkey=pub, sighash=flag, ecdsa_digest=txhash(pre+outvec+lock+u32(flag)))
+        if w and w[-1] == b'\xd3':
+            body = w[-2]
+            root = leaf(210,body)
+            check(root == spk[2:], 'P2MR program')
+            hashes = [sha(b''.join(x)) for x in ([p for p,_,_ in ins], [c[:8] for c in coins],
+                      [c[8:] for c in coins], [s for _,_,s in ins])]
+            pre = b'\0'+G+b'\0'+ver+lock+b''.join(hashes)+sha(outputs)+b'\2'+u32(i)
+            spend = tag('DogePQ/SegWitSpend/v1',pre+root+b'\0'+u32(0xffffffff)+root)
+            row.update(root=root, spend_digest=spend, clauses=[])
+            for j,item in enumerate(w[1:-2]):
+                suite = body[2+35*j]
+                pub = item[1:1+{4:48,5:67,6:1793}[suite]]
+                k = tag('DogePQ/SegWitKey/v1',bytes([suite])+vec(pub))
+                check(k == body[5+35*j:37+35*j], 'key commitment')
+                d = tag('DogePQ/SegWitSign/v1',bytes([suite,j])+k+spend)
+                row['clauses'].append(dict(suite=suite, key=k, pubkey=pub, sign_digest=d))
+    if stacks[-1] and stacks[-1][-1] == b'\xd7':
+        pub, sig, body, _ = stacks[-1]
+        root = leaf(214,body)
+        check(root == coins[-1][-32:] and body[:8] == b'PSTB'+u32(10),'PSTB program')
+        path = 'DogePQ/PSTB/v2/'
+        data = dict(body=body, C=body[8:40], root=root, Y=y, delay=number(ins[-1][2]),
+                    mode='stateless' if sig[0]==255 else 'stateful')
+        result['pstb'] = data
+        if len(body)==72:
+            data['F'] = body[40:]
+        if len(ins)==1:
+            check(body[40:] == policy_b(pub) == outs[0][1][2:], 'refund root')
+            data.update(refund_digest=tag(path+'Refund',G+y+coins[0]))
+        else:
+            rows = b''.join(p+u32(prev[p][1])+c+vec(k) for (p,_,_),c,k in zip(ins,coins,keys))
+            auth = G+policy_b(pub)+coins[-1][:8]+u32(10)+cs(len(keys))+rows
+            m0 = tag(path+'Authorization',auth)
+            m = tag(path+'RefundPlan',m0+body[40:]) if len(body)==72 else m0
+            t0 = ver+cs(len(keys))+b''.join(p+vec(s)+q for p,s,q in ins[:-1])+outvec+lock
+            x = txhash(t0)
+            check(outs[-1]==(bytes(8),b'\x6a\x20'+m) and tag(path+'Record',m+x)==body[8:40], 'PSTB binding')
+            data.update(R=policy_b(pub), M0=m0, M=m, T0=t0, X=x,
+                        release_digest=tag(path+'Release',G+y+cs(len(ins))+b''.join(coins)+root))
+    if stacks[0] and stacks[0][0].startswith(b'PMKB'):
+        item = stacks[0][0]
+        r = Reader(item)
+        r.read(4)
+        pub = r.read(48)
+        h,pos,vout = [number(r.read(4)) for _ in range(3)]
+        carrier = r.blob()
+        siblings = [r.read(32) for _ in range(r.read(1)[0])]
+        joint = r.read(64)
+        prefix = item[:r.i]
+        merkle = txhash(carrier)
+        for i,other in enumerate(siblings):
+            merkle = txhash(other+merkle if (pos>>i)&1 else merkle+other)
+        check(merkle == headers[h][36:68], 'PMKB branch')
+        unique = sorted(set(keys))
+        keylist = cs(len(unique))+b''.join(map(vec,unique))
+        first = ins[0][0]
+        m = tag('DogePQ/PMKB/Authorization',G+policy_b(pub)+first+u32(prev[first][1])+keylist)
+        c = tag('DogePQ/PMKB/Record',m+joint)
+        check(Reader(carrier).tx()[2][vout][1] == b'\x6a\x24PMKB'+c, 'PMKB binding')
+        inputs = b''.join(p+a+s for (p,_,s),a in zip(ins,coins))
+        pay = tag('DogePQ/PMKB2/Authorize',G+ver+lock+cs(len(ins))+inputs+outvec+vec(prefix))
+        result['pmkb'] = dict(carrier_txid=txhash(carrier)[::-1],proof=item[52:r.i-64],
+                              record_height=h,position=pos,vout=vout,carrier=carrier,
+                              siblings=siblings,merkle_root=merkle,public_key=pub,R=policy_b(pub),
+                              K=unique,M=m,S=joint,C=c,payment_digest=pay,
+                              mode='stateless' if item[r.i]==255 else 'stateful')
+    return result
+
+
+def derive(dip):
+    with gzip.open(ROOT/(dip+'.blocks.json.gz'),'rt') as f:
+        corpus = json.load(f)
+    prev, headers, selected = {}, {}, []
+    tip = GENESIS
+    for h,raw in enumerate(corpus['Blocks'],1):
+        r = Reader(bytes.fromhex(raw))
+        header = headers[h] = r.read(80)
+        check(header[4:36][::-1].hex()==tip,'parent')
+        tip = blockid(raw)
+        for _ in range(r.count()):
+            tx = r.tx()
+            tid = txhash(tx[5])
+            name = corpus['Names'].get(tid[::-1].hex())
+            if name:
+                selected.append(details(tx,h,name,prev,headers))
+            for i,out in enumerate(tx[2]):
+                prev[tid+u32(i)] = out,h
+        check(r.i == len(r.data),'trailing bytes')
+    for c in corpus['Invalid']:
+        r = Reader(bytes.fromhex(c['block']))
+        check(r.read(80)[4:36] == headers[c['height']][4:36], 'wrong candidate parent')
+        check(r.count() >= 2, 'missing candidate')
+        r.tx()
+        check(r.tx()[6].hex() == c['tx'], 'wrong negative transaction')
+    check(len(selected)==len(corpus['Names']), 'missing spend')
+    return dict(schema=1, network='regtest', genesis=GENESIS, dip=dip, flags=SCHEDULE[dip],
+                final_height=h, final_tip=tip, transactions=selected,
+                reject=[dict(name=c['name'],height=c['height'],raw=c['tx'],reason=c['reason']) for c in corpus['Invalid']])
+
+
+def document(dip):
+    return json.dumps(derive(dip),default=bytes.hex,indent=2)+'\n'
+
+
+if __name__ == '__main__':
+    for name in SCHEDULE:
+        check(document(name)==(ROOT/(name+'.json')).read_text(),name+' wallet fields differ')
+        print('PASS',name)
