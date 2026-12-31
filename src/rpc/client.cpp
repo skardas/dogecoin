@@ -148,6 +148,11 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "listp2mrunspent", 1, "scan" },
     { "sendp2mr", 0, "outputs" },
     { "setp2mrseed", 2, "options" },
+    { "pstbprepare", 0, "inputs" },
+    { "pstbprepare", 1, "outputs" },
+    { "pstbprepare", 2, "commitment" },
+    { "pstbprepare", 3, "options" },
+    { "pstbrefund", 2, "fee" },
 };
 
 class CRPCConvertTable

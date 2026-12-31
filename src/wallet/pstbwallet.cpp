@@ -73,7 +73,42 @@ public:
     PlanDB() : CDB(pwalletMain->strWalletFile, "r+", true) {}
     bool Put(const Plan& p) { return Write(std::make_pair(std::string(RECORD), p.C()), p); }
     bool Get(const uint256& c, Plan& p) { return Read(std::make_pair(std::string(RECORD), c), p); }
+    std::vector<Plan> All()
+    {
+        std::vector<Plan> out;
+        Dbc* cursor = GetCursor();
+        if (!cursor) return out;
+        while (true) {
+            CDataStream key(SER_DISK, CLIENT_VERSION), value(SER_DISK, CLIENT_VERSION);
+            if (ReadAtCursor(cursor, key, value) != 0) break;
+            std::string type;
+            key >> type;
+            if (type != RECORD) continue;
+            Plan p;
+            value >> p;
+            out.push_back(p);
+        }
+        cursor->close();
+        return out;
+    }
 };
+
+// Lock the unspent template inputs of stored plans again after a restart.
+void RelockPSTB()
+{
+    LOCK2(cs_main, pwalletMain->cs_wallet);
+    std::vector<Plan> plans;
+    {
+        PlanDB db;
+        plans = db.All();
+    }
+    for (const Plan& plan : plans) {
+        for (const CTxIn& txin : plan.t0.vin) {
+            const CCoins* coins = pcoinsTip->AccessCoins(txin.prevout.hash);
+            if (coins && coins->IsAvailable(txin.prevout.n)) pwalletMain->LockCoin(txin.prevout);
+        }
+    }
+}
 
 COutPoint ParseOutpoint(const UniValue& v)
 {
@@ -158,7 +193,7 @@ UniValue pstbprepare(const JSONRPCRequest& request)
             "Every legacy input is signed now with ALL|ANYONECANPAY, locktime H_S-1 and sequence\n"
             "0xfffffffe. The template stays private in wallet.dat. Fund the returned address with\n"
             "exactly `commitment` DOGE, wait N blocks after H_S or the funding, then pstbrelease.\n"
-            "The inputs are locked in the wallet until restart.\n"
+            "The wallet keeps the inputs locked, also across restarts.\n"
             + HelpRequiringPassphrase() + "\n"
             "\nArguments:\n"
             "1. inputs      (array, required) P2PKH coins in signing order\n"
@@ -359,5 +394,6 @@ const CRPCCommand commands[] = {
 void RegisterPSTBRPCCommands(CRPCTable& t)
 {
     for (const CRPCCommand& c : commands) t.appendCommand(c.name, &c);
+    AddLoadHook(RelockPSTB);
 }
 } // namespace dipwallet
