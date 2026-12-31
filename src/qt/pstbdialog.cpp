@@ -265,8 +265,6 @@ void PSTBDialog::newPlan()
     commitment->setDisplayUnit(unit);
     commitment->setValue(COIN);
     QLabel* total = new QLabel(&dlg);
-    QCheckBox* allowRefund = new QCheckBox(tr("Allow a refund of the commitment (recommended)"), &dlg);
-    allowRefund->setChecked(true);
     QCheckBox* stateful = new QCheckBox(tr("Stateful release signature (smaller, at most 9 signatures)"), &dlg);
 
     auto selected = [&]() {
@@ -287,7 +285,6 @@ void PSTBDialog::newPlan()
     form->addRow(tr("Legacy coins:"), list);
     form->addRow(tr("Selected coins:"), total);
     form->addRow(tr("Commitment:"), commitment);
-    form->addRow(QString(), allowRefund);
     form->addRow(QString(), stateful);
     QLabel* note = new QLabel(tr("The plan names these coins and a new migration key. Nothing is signed yet. You "
                                  "choose the recipient and the fee later, when you release. The commitment is paid "
@@ -314,8 +311,7 @@ void PSTBDialog::newPlan()
     if (!ctx.isValid()) return;
     try {
         LOCK2(cs_main, pwalletMain->cs_wallet);
-        const dipwallet::PSTBPlanInfo info = dipwallet::PreparePSTB(inputs, commitment->value(),
-                                                                     allowRefund->isChecked(), stateful->isChecked());
+        const dipwallet::PSTBPlanInfo info = dipwallet::PreparePSTB(inputs, commitment->value(), stateful->isChecked());
         QMessageBox::information(this, windowTitle(),
             tr("Plan made. Fund the commitment with %1 (Fund commitment), then release when it is ready.<br><br>"
                "<b>Back up wallet.dat now.</b> The plan cannot be recovered from the recovery phrase.")
@@ -460,7 +456,7 @@ void PSTBDialog::refund()
     QFormLayout* form = new QFormLayout();
     form->addRow(tr("Commitment:"), new QLabel(BitcoinUnits::formatWithUnit(unit, r.info.amount), &dlg));
     form->addRow(tr("Fee:"), fee);
-    QLabel* note = new QLabel(tr("The commitment minus the fee returns to this wallet's refund key."), &dlg);
+    QLabel* note = new QLabel(tr("The commitment minus the fee returns to the plan's migration key in this wallet."), &dlg);
     note->setWordWrap(true);
     QDialogButtonBox* box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
     box->button(QDialogButtonBox::Ok)->setText(tr("&Refund"));

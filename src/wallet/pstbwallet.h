@@ -20,7 +20,7 @@ struct PSTBPlanInfo {
     uint256 id;              // C, the plan id
     uint256 root;            // commitment root: pay OP_2 <root>
     CAmount amount = 0;      // exact commitment value B
-    bool refund = false;     // has a refund key (72-byte body)
+    bool refund = false;     // the migration key can refund the commitment
     uint32_t locktime = 0;   // H_S - 1
     std::vector<COutPoint> inputs;
     CAmount inputTotal = 0;
@@ -29,7 +29,7 @@ struct PSTBPlanInfo {
 
 std::vector<PSTBPlanInfo> ListPSTBPlans();
 // v3: the legacy keys approve only the migration key. No recipient yet.
-PSTBPlanInfo PreparePSTB(const std::vector<COutPoint>& inputs, CAmount amount, bool refund, bool stateful);
+PSTBPlanInfo PreparePSTB(const std::vector<COutPoint>& inputs, CAmount amount, bool stateful);
 // Sign a release or refund. `ready` says whether this node accepts it in the next block.
 // The release chooses the payments now; fee = inputs + commitment - payments.
 CMutableTransaction ReleasePSTB(const uint256& id, const COutPoint& funding,

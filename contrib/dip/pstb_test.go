@@ -68,11 +68,11 @@ func TestCorePSTBPreparationRefund(t *testing.T) {
 	fundSponsors(t, g, fx.miner)
 	toHeight(t, g, 118, fx.miner.Address)
 	fx.initAddresses(t, g)
-	addr := newP2MRAddr(t, g, "B", false)
-	rec := signFundedPlan(t, g, fx.sweepInputs, fx.sweepWIFs, fx.migAddr, map[string]any{fx.destAddr: 109.9}, nil, coin/10, addr)
+	rec := signFundedPlan(t, g, fx.sweepInputs, fx.sweepWIFs, fx.migAddr, map[string]any{fx.destAddr: 109.9}, nil, coin/10)
 	pub := publishFundedPlan(t, g, 2, rec["scriptPubKey"].(string), coin/10)
 	mineOK(t, g, []*wire.Tx{pub}, BlockOptions{})
-	ref := map[string]any{"txid": TxIDHex(pub), "vout": 0, "record": rec["record"], "refund_address": addr}
+	// The migration key signs the refund. There is no separate refund key.
+	ref := map[string]any{"txid": TxIDHex(pub), "vout": 0, "record": rec["record"]}
 	toHeight(t, g, 418, fx.miner.Address)
 	sameTip(t, g, c)
 	var r map[string]any
@@ -285,6 +285,9 @@ func TestCorePSTBAuxCutover(t *testing.T) {
 		{"data output", func(x *wire.Tx) { x.Vout = append(x.Vout, wire.TxOut{PkScript: []byte{0x6a, 1, 1}}) }},
 		{"zero outputs", func(x *wire.Tx) { x.Vout = nil }},
 		{"other commitment outpoint", func(x *wire.Tx) { x.Vin[len(x.Vin)-1].PrevIdx++ }},
+		{"other witness key", func(x *wire.Tx) { x.Vin[len(x.Vin)-1].Witness[0][0] ^= 1 }},
+		{"40-byte body", func(x *wire.Tx) { in := &x.Vin[len(x.Vin)-1]; in.Witness[2] = in.Witness[2][:40] }},
+		{"other root in body", func(x *wire.Tx) { x.Vin[len(x.Vin)-1].Witness[2][71] ^= 1 }},
 		{"locktime zero", func(x *wire.Tx) { x.LockTime = 0 }},
 		{"wrong relative lock", func(x *wire.Tx) { x.Vin[len(x.Vin)-1].Sequence++ }},
 		{"mixed legacy locks", func(x *wire.Tx) { x.Vin[1].Sequence = wire.SequenceFinal }},
@@ -365,15 +368,14 @@ func TestCorePSTBAuxRefund(t *testing.T) {
 	var sweeps []string
 	for i, amount := range []float64{59.9, 39.9} {
 		keys := []string{fx.sweepWIFs[i]}
-		refundAddr := newP2MRAddr(t, g, "B", false)
-		rec := signFundedPlan(t, g, fx.sweepInputs[i:i+1], keys, fx.migAddr, map[string]any{fx.destAddr: amount}, nil, coin/10, refundAddr)
+		rec := signFundedPlan(t, g, fx.sweepInputs[i:i+1], keys, fx.migAddr, map[string]any{fx.destAddr: amount}, nil, coin/10)
 		// The funding value is not committed. Pay more than planned to the
 		// first record (0.15) and less to the second (0.075).
 		pub := publishFundedPlan(t, g, int64(i+2), rec["scriptPubKey"].(string), []int64{coin/10 + coin/20, coin/10 - coin/40}[i])
 		if _, err := c.SendRawTransaction(TxHex(pub)); err != nil {
 			t.Fatal(err)
 		}
-		refs = append(refs, map[string]any{"txid": TxIDHex(pub), "vout": 0, "record": rec["record"], "refund_address": refundAddr})
+		refs = append(refs, map[string]any{"txid": TxIDHex(pub), "vout": 0, "record": rec["record"]})
 	}
 	mineCore(t, c, fx.destAddr)
 	sameTip(t, g, c)
@@ -414,6 +416,18 @@ func TestCorePSTBAuxRefund(t *testing.T) {
 	bad = decodeTx(t, refund)
 	bad.Vin[0].Witness[1][2] ^= 1
 	rejectAux(t, g, c, []*wire.Tx{bad}, BlockOptions{}, "bad refund signature")
+	// The body must end with the root of the witness key, and a second
+	// output is refused.
+	bad = decodeTx(t, refund)
+	bad.Vin[0].Witness[0][0] ^= 1
+	rejectAux(t, g, c, []*wire.Tx{bad}, BlockOptions{}, "refund with another key")
+	bad = decodeTx(t, refund)
+	bad.Vin[0].Witness[2] = bad.Vin[0].Witness[2][:40]
+	rejectAux(t, g, c, []*wire.Tx{bad}, BlockOptions{}, "refund with a 40-byte body")
+	bad = decodeTx(t, refund)
+	bad.Vout = append(bad.Vout, wire.TxOut{Value: 1, PkScript: fx.kP2MR.PkScript()})
+	bad.Vout[0].Value--
+	rejectAux(t, g, c, []*wire.Tx{bad}, BlockOptions{}, "refund with two outputs")
 	id, err := g.SendRawTransaction(refund)
 	if err != nil {
 		t.Fatal(err)

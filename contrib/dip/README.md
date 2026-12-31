@@ -83,8 +83,8 @@ payments continue through 129. From 130 every exact P2PKH spend requires
 a sweep. New exact P2PKH outputs, including change and mining payouts, are
 forbidden. Switch mining to a supported address before that block.
 A commitment confirmed at 119 can fund a sweep at 130. A commitment at
-131 must wait until 141. Coinbase maturity also applies. A refund requires
-a refund key chosen before signing and a 300-block delay from confirmation.
+131 must wait until 141. Coinbase maturity also applies. A refund is
+signed by the plan's migration key and requires a 300-block delay from confirmation.
 
 ## Coverage
 
@@ -144,14 +144,14 @@ python3 -B contrib/dip/wallet/p2mr_wallet.py ./src/dogecoind
 ### PSTB wallet
 
 `pstbprepare ["txid:vout",...] commitment` makes a plan: it commits to the
-coins, their public keys and a new migration key, adds a wallet refund key
-unless `{"refund":false}` and returns the commitment address. Nothing is
+coins, their public keys and a new migration key, and returns the
+commitment address. Nothing is
 signed yet. Fund it with `commitment` DOGE (any positive value is valid), best from P2MR coins.
 `pstbrelease "plan" "txid:vout" {"address":amount}` chooses the payment and
 signs the sweep: first each legacy key (SIGHASH_NONE, locktime H_S−1,
 sequence 0xfffffffe), then the migration key; call
 it again to change the recipient or fee. `pstbrefund "plan" "txid:vout" fee`
-signs the refund to the wallet's refund key.
+signs the refund with the migration key; it pays to that key's own address.
 Neither broadcasts; `ready` reports whether this node accepts the result in
 the next block. Every call signs again, so with a stateful key each call
 uses a new position. The refund and sweep outputs are wallet P2MR coins.

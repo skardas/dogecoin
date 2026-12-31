@@ -45,7 +45,7 @@ struct Plan {
     int32_t version = 3; // v3 approval template
     CMutableTransaction t0;
     uint256 migrationRoot;
-    uint256 refundRoot; // null for a plan without refund
+    uint256 refundRoot; // the migration root: the same key signs the refund
     int64_t amount = 0;
     Bytes body;
 
@@ -230,7 +230,7 @@ std::vector<PSTBPlanInfo> ListPSTBPlans()
     return out;
 }
 
-PSTBPlanInfo PreparePSTB(const std::vector<COutPoint>& inputs, CAmount amount, bool refund, bool stateful)
+PSTBPlanInfo PreparePSTB(const std::vector<COutPoint>& inputs, CAmount amount, bool stateful)
 {
     AssertLockHeld(cs_main);
     AssertLockHeld(pwalletMain->cs_wallet);
@@ -263,7 +263,7 @@ PSTBPlanInfo PreparePSTB(const std::vector<COutPoint>& inputs, CAmount amount, b
         pubs.push_back(Bytes(pub.begin(), pub.end()));
     }
     if (t0.vin.empty()) throw JSONRPCError(RPC_INVALID_PARAMETER, "No inputs");
-    Entry migration, refundKey;
+    Entry migration;
     std::string error;
     if (!NewEntry("B", "pstb-migration", stateful, migration, error)) throw JSONRPCError(RPC_WALLET_ERROR, error);
     Plan plan;
@@ -277,16 +277,13 @@ PSTBPlanInfo PreparePSTB(const std::vector<COutPoint>& inputs, CAmount amount, b
         manifest << t0.vin[i].prevout << heights[i] << spent[i] << pubs[i];
     // No legacy signature yet: each one covers the commitment outpoint, so
     // the wallet signs at release, after the commitment is funded. The
-    // refund key is only in the body; the same signatures bind it.
+    // body ends with the migration root, so that key can also refund.
     const uint256 c = dip::Hash256(manifest, "DogePQ/PSTB/v3/Plan");
-    if (refund) {
-        if (!NewEntry("B", "pstb-refund", false, refundKey, error)) throw JSONRPCError(RPC_WALLET_ERROR, error);
-        plan.refundRoot = refundKey.Root();
-    }
+    plan.refundRoot = plan.migrationRoot;
     plan.body = {'P', 'S', 'T', 'B', 0, 0, 0, 0};
     WriteLE32(&plan.body[4], DipDelay());
     plan.body.insert(plan.body.end(), c.begin(), c.end());
-    if (refund) plan.body.insert(plan.body.end(), plan.refundRoot.begin(), plan.refundRoot.end());
+    plan.body.insert(plan.body.end(), plan.refundRoot.begin(), plan.refundRoot.end());
     plan.t0 = t0;
     {
         PlanDB db;
@@ -356,11 +353,11 @@ CMutableTransaction RefundPSTB(const uint256& id, const COutPoint& p, CAmount fe
     AssertLockHeld(cs_main);
     AssertLockHeld(pwalletMain->cs_wallet);
     const Plan plan = LoadPlan(id);
-    if (plan.refundRoot.IsNull()) throw JSONRPCError(RPC_INVALID_PARAMETER, "This plan has no refund key");
+    if (plan.refundRoot.IsNull()) throw JSONRPCError(RPC_INVALID_PARAMETER, "This plan has no refund path");
     const CTxOut funding = Commitment(plan, p);
     if (fee < 0 || fee >= funding.nValue) throw JSONRPCError(RPC_INVALID_PARAMETER, "Fee must leave a positive refund");
     Entry refundKey;
-    if (!LoadEntry(plan.refundRoot, refundKey)) throw JSONRPCError(RPC_WALLET_ERROR, "Refund key missing from wallet.dat");
+    if (!LoadEntry(plan.refundRoot, refundKey)) throw JSONRPCError(RPC_WALLET_ERROR, "Migration key missing from wallet.dat");
 
     CMutableTransaction tx;
     tx.nVersion = 2;
@@ -413,7 +410,7 @@ UniValue pstbprepare(const JSONRPCRequest& request)
     if (!EnsureWalletIsAvailable(request.fHelp)) return NullUniValue;
     if (request.fHelp || request.params.size() < 2 || request.params.size() > 3)
         throw std::runtime_error(
-            "pstbprepare [\"txid:vout\",...] commitment ( {\"refund\":bool,\"stateful\":bool} )\n"
+            "pstbprepare [\"txid:vout\",...] commitment ( {\"stateful\":bool} )\n"
             "\nMake a PSTB v3 plan (DIP-PSTBv3) for the wallet's own P2PKH coins.\n"
             "The plan commits to the coins, their public keys and a new migration key. Nothing is\n"
             "signed yet: the legacy keys sign at release and their signatures name the funded\n"
@@ -425,22 +422,22 @@ UniValue pstbprepare(const JSONRPCRequest& request)
             "1. inputs      (array, required) P2PKH coins in signing order\n"
             "2. commitment  (numeric, required) value the wallet pays into the commitment. Any positive value is valid; the sweep spends it too.\n"
             "3. options     (object, optional)\n"
-            "   \"refund\":   bool, default true. Add a wallet refund key (72-byte body).\n"
             "   \"stateful\": bool, default false. Allow a stateful SHRINCS release signature.\n"
             "\nResult: {plan, address, scriptPubKey, amount, locktime, input_total, migration_root, refund_root}\n");
     LOCK2(cs_main, pwalletMain->cs_wallet);
     EnsureWalletIsUnlocked();
-    bool refund = true, stateful = false;
+    bool stateful = false;
     if (request.params.size() > 2 && !request.params[2].isNull()) {
         const UniValue& o = request.params[2].get_obj();
-        if (!find_value(o, "refund").isNull()) refund = find_value(o, "refund").get_bool();
+        for (const std::string& k : o.getKeys())
+            if (k != "stateful") throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown option: " + k);
         if (!find_value(o, "stateful").isNull()) stateful = find_value(o, "stateful").get_bool();
     }
     const CAmount amount = AmountFromValue(request.params[1]);
     std::vector<COutPoint> inputs;
     const UniValue& list = request.params[0].get_array();
     for (size_t i = 0; i < list.size(); ++i) inputs.push_back(ParseOutpoint(list[i]));
-    const PSTBPlanInfo info = PreparePSTB(inputs, amount, refund, stateful);
+    const PSTBPlanInfo info = PreparePSTB(inputs, amount, stateful);
     const Plan plan = LoadPlan(info.id);
 
     UniValue out(UniValue::VOBJ);
@@ -492,8 +489,8 @@ UniValue pstbrefund(const JSONRPCRequest& request)
     if (request.fHelp || request.params.size() != 3)
         throw std::runtime_error(
             "pstbrefund \"plan\" \"txid:vout\" fee\n"
-            "\nSign the delayed refund of an unused PSTB commitment to the plan's refund key.\n"
-            "The refund output is a wallet P2MR key (purpose pstb-refund). Not broadcast.\n"
+            "\nSign the delayed refund of an unused PSTB commitment with the plan's migration key.\n"
+            "The refund pays to that key's own P2MR address (purpose pstb-migration). Not broadcast.\n"
             + HelpRequiringPassphrase() + "\n"
             "\nResult: {hex, txid, ready (valid for the next block on this chain)}\n");
     LOCK2(cs_main, pwalletMain->cs_wallet);

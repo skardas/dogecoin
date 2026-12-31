@@ -27,13 +27,13 @@ try:
         return "%s:%d" % (t, [o["n"] for o in tx["vout"] if o["scriptPubKey"].get("addresses") == [addr]][0])
 
     dest = node.getnewp2mraddress("D")["address"]
-    # Plan 1: two legacy inputs, refund key, stateful release key. No recipient yet.
+    # Plan 1: two legacy inputs, stateful migration key. No recipient yet.
     p1 = node.pstbprepare([coin(a1), coin(a2)], Decimal("1"), {"stateful": True})
-    assert p1["locktime"] == 129 and p1["input_total"] == Decimal("12") and "refund_root" in p1, p1
-    # Plan 2: refund only. Plan 3: original 40-byte body without refund.
+    assert p1["locktime"] == 129 and p1["input_total"] == Decimal("12") and p1["refund_root"] == p1["migration_root"], p1
+    # Plan 2 is refunded later. Every plan can be refunded by its migration key.
     p2 = node.pstbprepare([coin(a3)], Decimal("1"))
-    p3 = node.pstbprepare([coin(a4)], Decimal("1"), {"refund": False})
-    assert "refund_root" not in p3
+    p3 = node.pstbprepare([coin(a4)], Decimal("1"))
+    expect_error(lambda: node.pstbprepare([coin(a4)], Decimal("1"), {"refund": False}), "Unknown option")
     # The template inputs stay locked across a restart.
     inputs = {coin(a1), coin(a2), coin(a3), coin(a4)}
     locked = lambda: {"%s:%d" % (x["txid"], x["vout"]) for x in node.listlockunspent()}
@@ -54,12 +54,12 @@ try:
     assert set(plans) == {p1["plan"], p2["plan"], p3["plan"]}, plans
     assert plans[p1["plan"]]["funding"] == commit(p1) and plans[p1["plan"]]["funding_height"] == 120, plans
     assert plans[p1["plan"]]["input_total"] == Decimal("12") and len(plans[p1["plan"]]["inputs"]) == 2
-    assert plans[p1["plan"]]["refund"] and not plans[p3["plan"]]["refund"]
+    assert plans[p1["plan"]]["refund"] and plans[p3["plan"]]["refund"]
     assert plans[p1["plan"]]["address"] == p1["address"] and plans[p1["plan"]]["locktime"] == 129
     early = node.pstbrelease(p1["plan"], commit(p1), {dest: Decimal("12.5")})
     assert not early["ready"] and early["fee"] == Decimal("0.5"), early
     expect_error(lambda: node.sendrawtransaction(early["hex"]), "")
-    expect_error(lambda: node.pstbrefund(p3["plan"], commit(p3), Decimal("0.1")), "no refund key")
+    assert not node.pstbrefund(p3["plan"], commit(p3), Decimal("0.1"))["ready"]  # too early
     expect_error(lambda: node.pstbrelease(p1["plan"], commit(p2), {dest: 1}), "commitment")
     expect_error(lambda: node.pstbrelease("00" * 32, commit(p1), {dest: 1}), "Unknown PSTB plan")
     expect_error(lambda: node.pstbrelease(p1["plan"], commit(p1), {node.getnewaddress(): 1}), "P2PKH")
@@ -116,7 +116,7 @@ try:
     refund_txid = node.sendrawtransaction(rf["hex"])
     node.generatetoaddress(1, dest)
     mine = {u["txid"]: u for u in node.listp2mrunspent()}
-    assert mine[refund_txid]["purpose"] == "pstb-refund" and mine[refund_txid]["amount"] == Decimal("1.99"), mine
+    assert mine[refund_txid]["purpose"] == "pstb-migration" and mine[refund_txid]["amount"] == Decimal("1.99"), mine
     expect_error(lambda: node.sendrawtransaction(node.pstbrelease(p2["plan"], commit(p2), {dest: 2})["hex"]), "")
 
     # The refunded output and the sweep payment are ordinary wallet P2MR coins.

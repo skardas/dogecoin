@@ -313,13 +313,12 @@ height H_S at least N blocks later). N is 10 on regtest, 144 on testnet and
    ```sh
    dogecoin-cli -regtest pstbprepare '["<txid>:<vout>","<txid>:<vout>"]' 1
    dogecoin-cli -regtest pstbprepare '["<txid>:<vout>"]' 1 '{"stateful":true}'
-   dogecoin-cli -regtest pstbprepare '["<txid>:<vout>"]' 1 '{"refund":false}'
    ```
 
    The result holds the `plan` id, the commitment `address` and
-   `scriptPubKey`, `locktime`, `input_total`, the `migration_root` and, unless
-   refunds are off, a `refund_root`. The wallet creates a policy B release key
-   (purpose `pstb-migration`) and a refund key (`pstb-refund`). The inputs are
+   `scriptPubKey`, `locktime`, `input_total`, the `migration_root` and the
+   `refund_root` (the same root). The wallet creates one policy B key
+   (purpose `pstb-migration`); it signs the release and the refund. The inputs are
    locked (`listlockunspent`), also after a restart.
 
 2. Fund the commitment address with the commitment amount (the second
@@ -348,7 +347,7 @@ height H_S at least N blocks later). N is 10 on regtest, 144 on testnet and
    ```
 
 4. Or refund: 30 N blocks after the funding confirmed, return the commitment
-   to the wallet's refund key, minus `fee`:
+   to the migration key's own address, minus `fee`:
 
    ```sh
    dogecoin-cli -regtest pstbrefund <plan> <funding txid>:<vout> 0.01
@@ -373,9 +372,9 @@ key every call uses a new position (check `stateful_remaining`). The sweep
 and refund outputs are ordinary wallet P2MR coins, spendable with
 `sendp2mr`. Errors you may see: `not protected yet` (before H_C), `P2PKH`
 (a P2PKH output at release), `exceed` (payments larger than the coins plus
-the commitment), `no refund key` (plan made with `"refund":false`),
+the commitment),
 `commitment` (the outpoint is not this plan's commitment) and `Unknown PSTB
-plan`. A mnemonic seed derives the release and refund keys but cannot
+plan`. A mnemonic seed derives the migration keys but cannot
 recover the plan record: back up wallet.dat after `pstbprepare`.
 
 Test and cross-check with DogeGo (`dip-pstb-v3`):

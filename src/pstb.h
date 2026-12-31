@@ -25,19 +25,20 @@ inline uint256 PolicyB(const Bytes& pk)
     return Leaf(0xd2, b);
 }
 
-// A refund never spends a legacy input. Its destination and delay are fixed
+// A refund never spends a legacy input. The migration key signs it and it
+// pays only to that key's own root, after a delay that is fixed
 // independently of the sweep height. The actual amount also signs the fee.
 inline bool Refund(const CTransaction& tx, const CTxOut& funding, const uint256& genesis,
                    bool verify)
 {
     const auto& in = tx.vin.back();
     const auto& w = in.scriptWitness.stack;
-    if (tx.nLockTime || in.nSequence != RefundDelay() || w[2].size() != 72 ||
+    if (tx.nLockTime || in.nSequence != RefundDelay() ||
         tx.vout.size() != 1 || tx.vout[0].nValue <= 0 || tx.vout[0].nValue > funding.nValue)
         return false;
     const CScript& pay = tx.vout[0].scriptPubKey;
     const uint256 root = PolicyB(w[0]);
-    if (!IsRoot(pay) || !Match(root, &pay[2]) || !Match(root, &w[2][40])) return false;
+    if (!IsRoot(pay) || !Match(root, &pay[2])) return false;
     if (!verify) return true;
     Buffer msg;
     msg << genesis << tx.GetHash() << funding;
@@ -63,7 +64,8 @@ inline bool LegacyKey(const CScript& s, Bytes& pk)
 }
 
 inline bool Sweep(const CTransaction& tx, const CCoinsViewCache& view, int64_t anchorHeight,
-                  const uint256& root, const uint256& genesis, int64_t& cost, bool verify)
+                  const uint256& root, const uint256& key, const uint256& genesis,
+                  int64_t& cost, bool verify)
 {
     const size_t n = tx.vin.size() - 1;
     const auto& anchor = tx.vin.back();
@@ -88,7 +90,7 @@ inline bool Sweep(const CTransaction& tx, const CCoinsViewCache& view, int64_t a
         !Charge(cost, int64_t(n) * chunks, MAX_TX_COST)) return false;
 
     Buffer manifest;
-    manifest << genesis << PolicyB(w[0]);
+    manifest << genesis << key;
     WriteCompactSize(manifest, n);
     for (size_t i = 0; i < n; ++i) {
         const CTxIn& in = tx.vin[i];
@@ -127,7 +129,7 @@ inline bool Check(const CTransaction& tx, const CCoinsViewCache& view, int heigh
     const auto& in = tx.vin.back();
     const auto& w = in.scriptWitness.stack;
     if (!in.scriptSig.empty() || w.size() != 4 || w[0].size() != 48 ||
-        (w[2].size() != 40 && w[2].size() != 72) || w[3].size() != 1 || w[3][0] != CONTROL ||
+        w[2].size() != 72 || w[3].size() != 1 || w[3][0] != CONTROL ||
         memcmp(w[2].data(), "PSTB", 4) || ReadLE32(&w[2][4]) != uint32_t(DipDelay())) return false;
     int64_t cost = Shrincs(w[1].data(), w[1].size());
     if (!cost || cost > MAX_INPUT_COST) return false;
@@ -135,13 +137,16 @@ inline bool Check(const CTransaction& tx, const CCoinsViewCache& view, int heigh
     if (!coins || coins->nHeight < PSTBCommitHeight() ||
         int64_t(height) - coins->nHeight < (refund ? RefundDelay() : uint32_t(DipDelay()))) return false;
     const auto& funding = view.GetOutputFor(in);
+    // The body names the migration key root R: "PSTB" || N || M || R.
+    const uint256 key = PolicyB(w[0]);
+    if (!Match(key, &w[2][40])) return false;
     const uint256 root = Leaf(0xd6, w[2]);
     if (funding.nValue <= 0 || !IsRoot(funding.scriptPubKey) || !Match(root, &funding.scriptPubKey[2]))
         return false;
     const auto& genesis = Params().GetConsensus(0).hashGenesisBlock;
     if (refund) {
         if (!Refund(tx, funding, genesis, verify)) return false;
-    } else if (!Sweep(tx, view, coins->nHeight, root, genesis, cost, verify)) return false;
+    } else if (!Sweep(tx, view, coins->nHeight, root, key, genesis, cost, verify)) return false;
     return Charge(budget, cost, MAX_BLOCK_COST);
 }
 } // namespace pstb
