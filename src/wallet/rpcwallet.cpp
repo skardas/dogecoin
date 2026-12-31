@@ -23,6 +23,7 @@
 #include "dipflags.h"
 #ifdef ENABLE_DIP_REGTEST
 #include "wallet/dipwallet.h"
+namespace dipwallet { void RegisterPSTBRPCCommands(CRPCTable& t); }
 #endif
 #include "wallet/rpcutil.h"
 #include "walletdb.h"
@@ -3290,5 +3291,6 @@ void RegisterWalletRPCCommands(CRPCTable &t)
         t.appendCommand(commands[vcidx].name, &commands[vcidx]);
 #ifdef ENABLE_DIP_REGTEST
     dipwallet::RegisterRPCCommands(t);
+    dipwallet::RegisterPSTBRPCCommands(t);
 #endif
 }

@@ -265,7 +265,7 @@ libdogecoin_wallet_a_SOURCES = \
   $(BITCOIN_CORE_H)
 
 if ENABLE_DIP_REGTEST
-libdogecoin_wallet_a_SOURCES += wallet/dipsign.cpp wallet/dipsign.h wallet/dipwallet.cpp wallet/dipwallet.h
+libdogecoin_wallet_a_SOURCES += wallet/dipsign.cpp wallet/dipsign.h wallet/dipwallet.cpp wallet/dipwallet.h wallet/pstbwallet.cpp
 endif
 
 # crypto primitives library

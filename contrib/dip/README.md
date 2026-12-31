@@ -6,8 +6,9 @@ Use disposable data directories and test coins only. Public networks have no act
 
 Core builds the commitment and release digests from its own UTXO view,
 checks legacy scripts, enforces both height boundaries and validates blocks.
-DogeGo creates the plans and signs payments and refunds.
-Core has no PQ wallet or package submission RPC. For CPFP, DogeGo accepts the
+DogeGo creates the plans used by the interoperability tests. The Core wallet
+can also sign plans, releases and refunds (see [wallet signing](#wallet-signing)).
+Core has no package submission RPC. For CPFP, DogeGo accepts the
 package and Core verifies both transactions in the resulting block.
 The harness exchanges full witness blocks with compact block negotiation disabled.
 
@@ -120,4 +121,20 @@ against the stored public key on every use.
 
 ```sh
 python3 -B contrib/dip/wallet/p2mr_wallet.py ./src/dogecoind
+```
+
+### PSTB wallet
+
+`pstbprepare ["txid:vout",...] {"address":amount} commitment` signs the
+template with each legacy key (ALL|ANYONECANPAY, locktime H_S−1, sequence
+0xfffffffe), adds a wallet refund key unless `{"refund":false}`, keeps T0
+in wallet.dat and returns the commitment address. Fund it with exactly
+`commitment` DOGE. `pstbrelease "plan" "txid:vout"` signs the sweep and
+`pstbrefund "plan" "txid:vout" fee` the refund to the wallet's refund key.
+Neither broadcasts; `ready` reports whether this node accepts the result in
+the next block. Every call signs again, so with a stateful key each call
+uses a new position. The refund and sweep outputs are wallet P2MR coins.
+
+```sh
+python3 -B contrib/dip/wallet/pstb_wallet.py ./src/dogecoind
 ```
