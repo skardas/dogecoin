@@ -29,7 +29,7 @@ inline uint256 PolicyB(const Bytes& pk)
 // pays only to that key's own root, after a delay that is fixed
 // independently of the sweep height. The actual amount also signs the fee.
 inline bool Refund(const CTransaction& tx, const CTxOut& funding, const uint256& genesis,
-                   bool verify)
+                   const uint256& key, bool verify)
 {
     const auto& in = tx.vin.back();
     const auto& w = in.scriptWitness.stack;
@@ -37,8 +37,7 @@ inline bool Refund(const CTransaction& tx, const CTxOut& funding, const uint256&
         tx.vout.size() != 1 || tx.vout[0].nValue <= 0 || tx.vout[0].nValue > funding.nValue)
         return false;
     const CScript& pay = tx.vout[0].scriptPubKey;
-    const uint256 root = PolicyB(w[0]);
-    if (!IsRoot(pay) || !Match(root, &pay[2])) return false;
+    if (!IsRoot(pay) || !Match(key, &pay[2])) return false;
     if (!verify) return true;
     Buffer msg;
     msg << genesis << tx.GetHash() << funding;
@@ -62,7 +61,7 @@ inline bool LegacyKey(const CScript& s)
 }
 
 inline bool Sweep(const CTransaction& tx, const CCoinsViewCache& view, int64_t anchorHeight,
-                  const uint256& root, const uint256& key, const uint256& genesis,
+                  const CTxOut& funding, const uint256& root, const uint256& key, const uint256& genesis,
                   int64_t& cost, bool verify)
 {
     const size_t n = tx.vin.size() - 1;
@@ -81,14 +80,22 @@ inline bool Sweep(const CTransaction& tx, const CCoinsViewCache& view, int64_t a
     // the one 43-byte output (123 bytes), so each legacy input costs 1.
     if (n > size_t(MAX_TX_COST) || !Charge(cost, int64_t(n), MAX_TX_COST)) return false;
 
+    // Serialize spent outputs in input order during the same UTXO walk.
+    // The budget pass does not build a release message.
+    Buffer release;
+    if (verify) {
+        release << genesis << tx.GetHash();
+        WriteCompactSize(release, tx.vin.size());
+    }
     for (size_t i = 0; i < n; ++i) {
         const CTxIn& in = tx.vin[i];
-        const auto& coin = view.GetOutputFor(in);
         const auto* coins = view.AccessCoins(in.prevout.hash);
-        if (!coins || !coins->nHeight || coins->nHeight >= anchorHeight ||
-            !Legacy(coin.scriptPubKey) || !in.scriptWitness.IsNull() ||
+        if (!coins || !coins->IsAvailable(in.prevout.n) || !coins->nHeight || coins->nHeight >= anchorHeight) return false;
+        const auto& coin = coins->vout[in.prevout.n];
+        if (!Legacy(coin.scriptPubKey) || !in.scriptWitness.IsNull() ||
             in.nSequence != 0xfffffffeU ||
             !LegacyKey(in.scriptSig)) return false;
+        if (verify) release << coin;
     }
     if (!verify) return true;
 
@@ -100,11 +107,7 @@ inline bool Sweep(const CTransaction& tx, const CCoinsViewCache& view, int64_t a
     record << genesis << base.GetHash();
     if (!Match(Hash256(record, "DogePQ/PSTB/v3/Record"), &w[2][8])) return false;
 
-    Buffer release;
-    release << genesis << tx.GetHash();
-    WriteCompactSize(release, tx.vin.size());
-    for (const auto& in : tx.vin) release << view.GetOutputFor(in);
-    release << root;
+    release << funding << root;
     return Verify(4, w[0].data(), w[0].size(), w[1].data(), w[1].size(),
                   Hash256(release, "DogePQ/PSTB/v3/Release"));
 }
@@ -126,7 +129,8 @@ inline bool Check(const CTransaction& tx, const CCoinsViewCache& view, int heigh
     const auto* coins = view.AccessCoins(in.prevout.hash);
     if (!coins || coins->nHeight < PSTBCommitHeight() ||
         int64_t(height) - coins->nHeight < (refund ? RefundDelay() : uint32_t(DipDelay()))) return false;
-    const auto& funding = view.GetOutputFor(in);
+    if (!coins->IsAvailable(in.prevout.n)) return false;
+    const auto& funding = coins->vout[in.prevout.n];
     // The body names the migration key root R: "PSTB" || N || C || R.
     const uint256 key = PolicyB(w[0]);
     if (!Match(key, &w[2][40])) return false;
@@ -135,8 +139,8 @@ inline bool Check(const CTransaction& tx, const CCoinsViewCache& view, int heigh
         return false;
     const auto& genesis = Params().GetConsensus(0).hashGenesisBlock;
     if (refund) {
-        if (!Refund(tx, funding, genesis, verify)) return false;
-    } else if (!Sweep(tx, view, coins->nHeight, root, key, genesis, cost, verify)) return false;
+        if (!Refund(tx, funding, genesis, key, verify)) return false;
+    } else if (!Sweep(tx, view, coins->nHeight, funding, root, key, genesis, cost, verify)) return false;
     return Charge(budget, cost, MAX_BLOCK_COST);
 }
 } // namespace pstb
