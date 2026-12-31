@@ -39,7 +39,8 @@ namespace {
 typedef std::vector<unsigned char> Bytes;
 const char RECORD[] = "dippstb";
 
-// The template T0 holds every legacy signature. Keep it private until release.
+// The plan holds the unsigned legacy inputs (in t0), the keys' roots and the
+// commitment body. v3 signs the legacy inputs at release, not before.
 struct Plan {
     int32_t version = 3; // v3 approval template
     CMutableTransaction t0;
@@ -282,21 +283,10 @@ PSTBPlanInfo PreparePSTB(const std::vector<COutPoint>& inputs, CAmount amount, b
         b << m << plan.refundRoot;
         m = dip::Hash256(b, "DogePQ/PSTB/v3/RefundPlan");
     }
-    // One authorization output per legacy input. Each legacy key signs its
-    // own input and the output with the same index (SINGLE|ANYONECANPAY),
-    // so it approves the migration key but not the payment.
-    for (size_t i = 0; i < t0.vin.size(); ++i)
-        t0.vout.push_back(CTxOut(0, CScript() << OP_RETURN << Bytes(m.begin(), m.end())));
-
-    for (unsigned i = 0; i < t0.vin.size(); ++i) {
-        if (!SignSignature(*pwalletMain, spent[i].scriptPubKey, t0, i, spent[i].nValue, SIGHASH_SINGLE | SIGHASH_ANYONECANPAY))
-            throw JSONRPCError(RPC_WALLET_ERROR, "Legacy signature failed for input " + std::to_string(i));
-        Bytes pk;
-        if (!dip::pstb::LegacyKey(t0.vin[i].scriptSig, pk) || pk != pubs[i])
-            throw JSONRPCError(RPC_WALLET_ERROR, "Legacy signature does not have the PSTB form");
-    }
+    // No legacy signature yet: each one covers the commitment outpoint, so
+    // the wallet signs at release, after the commitment is funded.
     dip::Buffer record;
-    record << m << CTransaction(t0).GetHash();
+    record << m;
     const uint256 c = dip::Hash256(record, "DogePQ/PSTB/v3/Record");
     plan.body = {'P', 'S', 'T', 'B', 0, 0, 0, 0};
     WriteLE32(&plan.body[4], DipDelay());
@@ -332,7 +322,7 @@ CMutableTransaction ReleasePSTB(const uint256& id, const COutPoint& p,
             throw JSONRPCError(RPC_INVALID_PARAMETER, "Input already spent: " + txin.prevout.ToString());
         in += view.GetOutputFor(txin).nValue;
     }
-    // v3: the payments are chosen now, after the authorization outputs.
+    // v3: the payments are chosen now.
     for (const auto& o : outputs) {
         if (o.second <= 0 || !MoneyRange(o.second)) throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid output amount");
         if (dip::Legacy(o.first)) throw JSONRPCError(RPC_INVALID_PARAMETER, "PSTB sweeps reject new P2PKH outputs");
@@ -342,6 +332,17 @@ CMutableTransaction ReleasePSTB(const uint256& id, const COutPoint& p,
     }
     if (outputs.empty() || outTotal > in) throw JSONRPCError(RPC_INVALID_PARAMETER, "Outputs exceed inputs plus commitment");
     fee = in - outTotal;
+    // Sign every legacy input with SIGHASH_NONE (no ANYONECANPAY). The
+    // signature covers all input outpoints, also the commitment, so nobody
+    // can reuse it with another commitment or another migration key.
+    for (unsigned i = 0; i + 1 < tx.vin.size(); ++i) {
+        const CTxOut spent = view.GetOutputFor(tx.vin[i]);
+        if (!SignSignature(*pwalletMain, spent.scriptPubKey, tx, i, spent.nValue, SIGHASH_NONE))
+            throw JSONRPCError(RPC_WALLET_ERROR, "Legacy signature failed for input " + std::to_string(i));
+        Bytes pk;
+        if (!dip::pstb::LegacyKey(tx.vin[i].scriptSig, pk))
+            throw JSONRPCError(RPC_WALLET_ERROR, "Legacy signature does not have the PSTB form");
+    }
     dip::Buffer release;
     release << Params().GetConsensus(0).hashGenesisBlock << CTransaction(tx).GetHash();
     WriteCompactSize(release, tx.vin.size());
@@ -419,11 +420,11 @@ UniValue pstbprepare(const JSONRPCRequest& request)
     if (request.fHelp || request.params.size() < 2 || request.params.size() > 3)
         throw std::runtime_error(
             "pstbprepare [\"txid:vout\",...] commitment ( {\"refund\":bool,\"stateful\":bool} )\n"
-            "\nSign a PSTB v3 approval (DIP-PSTBv3) for the wallet's own P2PKH coins.\n"
-            "Every legacy input is signed now with SINGLE|ANYONECANPAY, locktime H_S-1 and sequence\n"
-            "0xfffffffe. It approves the migration key only; you choose the payment at release.\n"
-            "The template stays private in wallet.dat. Fund the returned address with exactly\n"
-            "`commitment` DOGE, wait N blocks after H_S or the funding, then pstbrelease.\n"
+            "\nMake a PSTB v3 plan (DIP-PSTBv3) for the wallet's own P2PKH coins.\n"
+            "The plan commits to the coins, their public keys and a new migration key. Nothing is\n"
+            "signed yet: the legacy keys sign at release and their signatures name the funded\n"
+            "commitment. Fund the returned address with exactly `commitment` DOGE (best from P2MR\n"
+            "coins), wait N blocks after H_S or the funding, then pstbrelease.\n"
             "The wallet keeps the inputs locked, also across restarts.\n"
             + HelpRequiringPassphrase() + "\n"
             "\nArguments:\n"
@@ -467,7 +468,8 @@ UniValue pstbrelease(const JSONRPCRequest& request)
     if (request.fHelp || request.params.size() != 3)
         throw std::runtime_error(
             "pstbrelease \"plan\" \"txid:vout\" {\"address\":amount,...}\n"
-            "\nChoose the payment and sign the PSTB v3 sweep for a funded commitment.\n"
+            "\nChoose the payment and sign the PSTB v3 sweep for a funded commitment. The legacy\n"
+            "keys sign now (SIGHASH_NONE, locktime H_S-1), then the migration key signs the payment.\n"
             "The fee is the inputs plus the commitment minus the payments. The transaction is\n"
             "not broadcast. To change the payment or fee, call again: each call uses one more\n"
             "SHRINCS signature. A different funding outpoint needs its own release signature.\n"

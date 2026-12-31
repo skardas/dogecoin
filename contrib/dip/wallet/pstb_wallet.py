@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Core wallet PSTB v3 on regtest: approval, commitment, release and refund.
+"""Core wallet PSTB v3 on regtest: plan, commitment, release and refund.
 
-In v3 the legacy keys approve only the migration key. The recipient and the
-fee are chosen at release.
+In v3 the legacy keys sign at release with SIGHASH_NONE (0x02). The signature
+covers every input outpoint, so it names the funded commitment. The recipient
+and the fee are chosen at release.
 
 Usage: pstb_wallet.py ./src/dogecoind
 Set CORE_SIGNED_OUT=file.json to export releases and refunds for pstb_xverify_test.go."""
@@ -63,12 +64,10 @@ try:
     expect_error(lambda: node.pstbrelease(p1["plan"], commit(p1), {node.getnewaddress(): 1}), "P2PKH")
     expect_error(lambda: node.pstbrelease(p1["plan"], commit(p1), {dest: 14}), "exceed")
 
-    # v3 shape: one 0x83 authorization output per legacy input, then the payment.
+    # v3 shape: 0x02 legacy signatures, no authorization output, only the payment.
     d = node.decoderawtransaction(early["hex"])
-    assert d["locktime"] == 129 and len(d["vout"]) == 3, d
-    assert d["vout"][0]["scriptPubKey"]["hex"] == d["vout"][1]["scriptPubKey"]["hex"]
-    assert d["vout"][0]["scriptPubKey"]["hex"].startswith("6a20") and d["vout"][0]["value"] == 0
-    assert all(v["sequence"] == 0xfffffffe and v["scriptSig"]["asm"].split()[0].endswith("[SINGLE|ANYONECANPAY]")
+    assert d["locktime"] == 129 and len(d["vout"]) == 1, d
+    assert all(v["sequence"] == 0xfffffffe and v["scriptSig"]["asm"].split()[0].endswith("[NONE]")
                for v in d["vin"][:2]), d["vin"]
 
     mine_to(node, 129)  # the last block that may pay a P2PKH coinbase
@@ -80,8 +79,8 @@ try:
     assert r1a["ready"] and r1["ready"] and r3["ready"], (r1a["ready"], r1["ready"], r3["ready"])
     assert r1a["fee"] == Decimal("0.1") and r1["fee"] == Decimal("0.1") and r3["fee"] == Decimal("0.1")
     # A changed payment breaks the migration key's signature.
-    out3 = node.decoderawtransaction(r3["hex"])["vout"][1]["scriptPubKey"]["hex"]
-    swap = node.decoderawtransaction(r1a["hex"])["vout"][2]["scriptPubKey"]["hex"]
+    out3 = node.decoderawtransaction(r3["hex"])["vout"][0]["scriptPubKey"]["hex"]
+    swap = node.decoderawtransaction(r1a["hex"])["vout"][0]["scriptPubKey"]["hex"]
     assert out3 != swap and out3 in r3["hex"]
     expect_error(lambda: node.sendrawtransaction(r3["hex"].replace(out3, swap)), "")
     exports = []
@@ -119,8 +118,8 @@ try:
     assert mine[refund_txid]["purpose"] == "pstb-refund" and mine[refund_txid]["amount"] == Decimal("0.99"), mine
     expect_error(lambda: node.sendrawtransaction(node.pstbrelease(p2["plan"], commit(p2), {dest: 2})["hex"]), "")
 
-    # The refunded output and the sweep payment (after the two authorization outputs) are ordinary wallet P2MR coins.
-    raw = node.createrawtransaction([{"txid": refund_txid, "vout": 0}, {"txid": s1, "vout": 2}],
+    # The refunded output and the sweep payment are ordinary wallet P2MR coins.
+    raw = node.createrawtransaction([{"txid": refund_txid, "vout": 0}, {"txid": s1, "vout": 0}],
                                     {dest: Decimal("13.3")})
     s = node.signrawtransaction(raw)
     assert s["complete"], s

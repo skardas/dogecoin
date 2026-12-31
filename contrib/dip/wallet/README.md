@@ -298,18 +298,17 @@ python3 -B contrib/dip/wallet/seed_wallet.py ./src/dogecoind # mnemonic create a
 ## 13. PSTB migration
 
 Builds of the `pstb-v3` branch protect the wallet's P2PKH coins under
-DIP-PSTB v3 (`DIP-PSTBv3.md`). In v3 the legacy keys approve only a migration
-key. You choose the recipient and the fee at release, and you can change them
-without a new commitment or a new wait. Start the node with `-p2mrheight=117 -pstbcommitheight=118
+DIP-PSTB v3 (`DIP-PSTBv3.md`). In v3 the plan commits to the coins and a
+migration key, and the legacy keys sign at release. You choose the recipient
+and the fee at release, and you can change them without a new commitment or a
+new wait. Start the node with `-p2mrheight=117 -pstbcommitheight=118
 -pstbheight=130` (P2MR, then the commitment height H_C, then the mandatory
 height H_S at least N blocks later). N is 10 on regtest, 144 on testnet and
 1440 on mainnet; the refund delay is 30 N.
 
-1. Prepare a plan between H_C and H_S. The legacy inputs are signed now
-   (SINGLE|ANYONECANPAY, locktime H_S-1, sequence 0xfffffffe). Each signature
-   covers its own input and one authorization output `OP_RETURN <M>`; M holds
-   the migration key. There is no recipient yet. The template stays private
-   in wallet.dat:
+1. Prepare a plan between H_C and H_S. The plan commits to the coins, their
+   public keys and a new migration key. Nothing is signed yet and there is no
+   recipient yet:
 
    ```sh
    dogecoin-cli -regtest pstbprepare '["<txid>:<vout>","<txid>:<vout>"]' 1
@@ -324,7 +323,9 @@ height H_S at least N blocks later). N is 10 on regtest, 144 on testnet and
    locked (`listlockunspent`), also after a restart.
 
 2. Fund the commitment address with exactly the commitment amount (the second
-   argument), from any wallet coins, before H_S:
+   argument) before H_S. Use P2MR coins or a sponsor if you can: funding from
+   a P2PKH address shows that address's public key, and a coin at the same
+   address would lose its protection:
 
    ```sh
    RAW=$(dogecoin-cli -regtest createrawtransaction '[]' '{"dcrt1z...commitment":1}')
@@ -333,7 +334,10 @@ height H_S at least N blocks later). N is 10 on regtest, 144 on testnet and
    ```
 
 3. Release: once H_S is reached and the funding has N confirmations,
-   choose the payments and sign the sweep, then broadcast it. Outputs may be
+   choose the payments and sign the sweep, then broadcast it. The legacy keys
+   sign now with SIGHASH_NONE (0x02, locktime H_S-1, sequence 0xfffffffe).
+   Each signature covers all input outpoints, so it works only with this
+   commitment. Then the migration key signs the payments. Outputs may be
    P2MR or P2SH, not P2PKH. The fee is the legacy coins plus the commitment
    minus the payments. `ready` says whether this node accepts it in the next
    block. To raise the fee or change the recipient, call it again with the
@@ -355,7 +359,8 @@ top line shows the phase and how many blocks are left. Each plan is a row
 with its legacy coins, commitment and status: waiting for funding, funded
 (release from block X), ready to release, refund available, or done. The
 "Pays to" column says "Chosen at release". New plan lists the confirmed
-legacy coins (all ticked) and the commitment; it asks for no recipient. Fund
+legacy coins (all ticked) and the commitment; it asks for no recipient and
+signs nothing. Fund
 commitment pays exactly the commitment from other wallet coins. Release asks
 for the recipient (a new or existing policy B address, or any non-P2PKH
 address), a suggested fee and shows the amount received. Release and Refund
@@ -371,7 +376,7 @@ and refund outputs are ordinary wallet P2MR coins, spendable with
 the commitment), `no refund key` (plan made with `"refund":false`),
 `commitment` (the outpoint is not this plan's commitment) and `Unknown PSTB
 plan`. A mnemonic seed derives the release and refund keys but cannot
-recover the template: back up wallet.dat after `pstbprepare`.
+recover the plan record: back up wallet.dat after `pstbprepare`.
 
 Test and cross-check with DogeGo (`dip-pstb-v3`):
 

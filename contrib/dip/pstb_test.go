@@ -92,10 +92,11 @@ func TestCorePSTBPreparationRefund(t *testing.T) {
 }
 
 // Block validation must use the shared budget even for transactions above
-// the default relay size. With v3 pricing, 1466 legacy inputs fit a
-// stateless release and one more input crosses the transaction limit.
+// the default relay size. Each 0x02 preimage holds every input, so 697
+// legacy inputs fit a stateless release (cost 39,782) and one more input
+// crosses the transaction limit.
 func TestCorePSTBAuxBudget(t *testing.T) {
-	const fit = 1466
+	const fit = 697
 	f := New(t)
 	g := pstbNode(f)
 	g.Start()
@@ -116,7 +117,7 @@ func TestCorePSTBAuxBudget(t *testing.T) {
 	prepareP2MR(t, g, miner)
 	mig, dest := newP2MRAddr(t, g, "B", false), newP2MRAddr(t, g, "D", false)
 	activateMigration(t, g, miner, dest)
-	payments := map[string]any{dest: float64(fit - 6)}
+	payments := map[string]any{dest: float64(fit - 3)}
 	keys := []string{key.WIF}
 	rec := createRecord(t, g, inputs, keys, mig, payments)
 	pub := publishRecord(t, g, 2, miner, rec["scriptPubKey"].(string))
@@ -130,11 +131,11 @@ func TestCorePSTBAuxBudget(t *testing.T) {
 	extra := over.Vin[0]
 	extra.PrevIdx = fit
 	over.Vin = append(over.Vin[:fit], extra, over.Vin[fit])
-	rejectAux(t, g, c, []*wire.Tx{over}, BlockOptions{}, "1467 legacy inputs")
+	rejectAux(t, g, c, []*wire.Tx{over}, BlockOptions{}, "698 legacy inputs")
 	tx := decodeTx(t, raw)
 	block := auxCandidate(t, g, []*wire.Tx{tx}, BlockOptions{})
 	if reason, err := SubmitBlock(c, block); err != nil || reason != "" {
-		t.Fatalf("1466 legacy inputs: %v %s", err, reason)
+		t.Fatalf("697 legacy inputs: %v %s", err, reason)
 	}
 	checkAuxPayment(t, g, c, 141, TxIDHex(tx))
 }
@@ -195,7 +196,7 @@ func TestCorePSTBAnchorBranch(t *testing.T) {
 }
 
 // At 130 ordinary BIP66 is still inactive. The sweep itself must require
-// strict DER and 0x83 before checking a changed record or release signature.
+// strict DER and 0x02 before checking a changed record or release signature.
 func TestCorePSTBAuxDER(t *testing.T) {
 	f, g, c, fx := migrationPeers(t)
 	outputs := map[string]any{fx.destAddr: 109.9}
@@ -281,8 +282,9 @@ func TestCorePSTBAuxCutover(t *testing.T) {
 		change func(*wire.Tx)
 	}{
 		{"wrong payment", func(x *wire.Tx) { x.Vout[len(x.Vout)-1].Value-- }},
-		{"changed authorization output", func(x *wire.Tx) { x.Vout[0].PkScript[5] ^= 1 }},
-		{"missing authorization output", func(x *wire.Tx) { x.Vout = x.Vout[1:] }},
+		{"data output", func(x *wire.Tx) { x.Vout = append(x.Vout, wire.TxOut{PkScript: []byte{0x6a, 1, 1}}) }},
+		{"zero outputs", func(x *wire.Tx) { x.Vout = nil }},
+		{"other commitment outpoint", func(x *wire.Tx) { x.Vin[len(x.Vin)-1].PrevIdx++ }},
 		{"locktime zero", func(x *wire.Tx) { x.LockTime = 0 }},
 		{"wrong relative lock", func(x *wire.Tx) { x.Vin[len(x.Vin)-1].Sequence++ }},
 		{"mixed legacy locks", func(x *wire.Tx) { x.Vin[1].Sequence = wire.SequenceFinal }},
@@ -328,7 +330,7 @@ func TestCorePSTBAuxCPFP(t *testing.T) {
 	sw := mustSweep(t, g, fx.sweepInputs, payments, fx.sweepWIFs, anchor, nil)
 	raw := sw["hex"].(string)
 	parent := decodeTx(t, raw)
-	// v3 puts the authorization outputs first. Find the 1 DOGE payment.
+	// Find the 1 DOGE payment.
 	idx := -1
 	for i, o := range parent.Vout {
 		if o.Value == coin {

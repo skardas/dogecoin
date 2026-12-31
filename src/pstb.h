@@ -45,13 +45,14 @@ inline bool Refund(const CTransaction& tx, const CTxOut& funding, const uint256&
                   Hash256(msg, "DogePQ/PSTB/v3/Refund"));
 }
 
-// Check the exact two direct pushes and SINGLE|ANYONECANPAY. Ordinary Core
+// Check the exact two direct pushes and SIGHASH_NONE without ANYONECANPAY
+// (0x02): the signature covers every input outpoint, so also the commitment. Ordinary Core
 // script validation still verifies the signature and the P2PKH key hash.
 inline bool LegacyKey(const CScript& s, Bytes& pk)
 {
     if (s.empty()) return false;
     const size_t n = s[0];
-    if (n < 9 || n > 73 || s.size() < n + 2 || s[n] != 0x83) return false;
+    if (n < 9 || n > 73 || s.size() < n + 2 || s[n] != 0x02) return false;
     const size_t len = s[n+1];
     if ((len != 33 && len != 65) || s.size() != n + 2 + len) return false;
     // Enforce BIP66 even below the ordinary DER height.
@@ -69,24 +70,20 @@ inline bool Sweep(const CTransaction& tx, const CCoinsViewCache& view, int64_t a
     const auto& w = anchor.scriptWitness.stack;
     const auto& funding = view.GetOutputFor(anchor);
     const int64_t mandatory = PSTBHeight();
-    // Outputs 0..n-1 are the authorization outputs, each signed by the
-    // legacy input with the same index (SIGHASH_SINGLE). Payments follow.
-    if (anchor.nSequence != uint32_t(DipDelay()) || tx.vout.size() < n + 1 ||
+    // v3: each legacy signature (0x02) covers all input outpoints, so it is
+    // bound to this commitment and its migration key. It covers no output;
+    // the release signature fixes the payments.
+    if (anchor.nSequence != uint32_t(DipDelay()) || tx.vout.empty() ||
         int64_t(tx.nLockTime) != mandatory - 1)
         return false;
-    const auto& auth = tx.vout[0];
-    if (auth.nValue != 0 || auth.scriptPubKey.size() != 34 ||
-        auth.scriptPubKey[0] != OP_RETURN || auth.scriptPubKey[1] != 32) return false;
-    for (size_t i = 1; i < n; ++i)
-        if (tx.vout[i] != auth) return false;
-    for (size_t i = n; i < tx.vout.size(); ++i) {
-        const auto& s = tx.vout[i].scriptPubKey;
+    for (const auto& out : tx.vout) {
+        const auto& s = out.scriptPubKey;
         if (!s.empty() && s[0] == OP_RETURN) return false;
     }
 
-    // Bound the legacy hashing work: one 0x83 preimage holds one input,
-    // up to n-1 blanked outputs and one authorization output.
-    const int64_t bytes = 4 + 1 + 41 + 25 + GetSizeOfCompactSize(n) + 9 * (int64_t(n) - 1) + 43 + 4 + 4;
+    // Bound the legacy hashing work: one 0x02 preimage holds all inputs
+    // and no outputs.
+    const int64_t bytes = 4 + GetSizeOfCompactSize(n+1) + 41 * int64_t(n+1) + 25 + 1 + 4 + 4;
     const int64_t chunks = (bytes + 511) / 512;
     if (chunks <= 0 || n > size_t(MAX_TX_COST / chunks) ||
         !Charge(cost, int64_t(n) * chunks, MAX_TX_COST)) return false;
@@ -114,13 +111,10 @@ inline bool Sweep(const CTransaction& tx, const CCoinsViewCache& view, int64_t a
         plan.write(reinterpret_cast<const char*>(&w[2][40]), 32);
         m = Hash256(plan, "DogePQ/PSTB/v3/RefundPlan");
     }
-    if (!Match(m, &auth.scriptPubKey[2])) return false;
-    // T0: the legacy inputs and only the authorization outputs.
-    CMutableTransaction base(tx);
-    base.vin.pop_back();
-    base.vout.resize(n);
+    // C commits to the manifest: the coins, their public keys and the
+    // migration key. The signatures come later and name this commitment.
     Buffer record;
-    record << m << base.GetHash();
+    record << m;
     if (!Match(Hash256(record, "DogePQ/PSTB/v3/Record"), &w[2][8])) return false;
 
     Buffer release;

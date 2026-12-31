@@ -106,9 +106,9 @@ PSTBDialog::PSTBDialog(WalletModel* _model, QWidget* parent) : QDialog(parent), 
     connect(close, SIGNAL(clicked()), this, SLOT(accept()));
     connect(table, SIGNAL(itemSelectionChanged()), this, SLOT(updateButtons()));
 
-    QLabel* help = new QLabel(tr("1. New plan signs your legacy coins now; the approval stays private in wallet.dat. "
-                                 "2. Fund the commitment with exactly its amount. "
-                                 "3. Release once the plan is ready: choose the recipient and fee then. "
+    QLabel* help = new QLabel(tr("1. New plan commits to your legacy coins and a new migration key. "
+                                 "2. Fund the commitment with exactly its amount, best from post-quantum coins. "
+                                 "3. Release once the plan is ready: choose the recipient and fee, then the wallet signs. "
                                  "Or refund the commitment after the refund delay."), this);
     help->setWordWrap(true);
 
@@ -289,12 +289,12 @@ void PSTBDialog::newPlan()
     form->addRow(tr("Commitment:"), commitment);
     form->addRow(QString(), allowRefund);
     form->addRow(QString(), stateful);
-    QLabel* note = new QLabel(tr("The legacy keys approve only a new migration key. You choose the recipient and "
-                                 "the fee later, when you release. The commitment is paid separately and is swept "
-                                 "together with the coins."), &dlg);
+    QLabel* note = new QLabel(tr("The plan names these coins and a new migration key. Nothing is signed yet. You "
+                                 "choose the recipient and the fee later, when you release. The commitment is paid "
+                                 "separately and is swept together with the coins."), &dlg);
     note->setWordWrap(true);
     QDialogButtonBox* box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
-    box->button(QDialogButtonBox::Ok)->setText(tr("&Sign plan"));
+    box->button(QDialogButtonBox::Ok)->setText(tr("&Make plan"));
     QObject::connect(box, SIGNAL(accepted()), &dlg, SLOT(accept()));
     QObject::connect(box, SIGNAL(rejected()), &dlg, SLOT(reject()));
     QVBoxLayout* layout = new QVBoxLayout(&dlg);
@@ -317,7 +317,7 @@ void PSTBDialog::newPlan()
         const dipwallet::PSTBPlanInfo info = dipwallet::PreparePSTB(inputs, commitment->value(),
                                                                      allowRefund->isChecked(), stateful->isChecked());
         QMessageBox::information(this, windowTitle(),
-            tr("Plan signed. Fund the commitment with exactly %1 (Fund commitment), then release when it is ready.<br><br>"
+            tr("Plan made. Fund the commitment with exactly %1 (Fund commitment), then release when it is ready.<br><br>"
                "<b>Back up wallet.dat now.</b> The plan cannot be recovered from the recovery phrase.")
                 .arg(BitcoinUnits::formatWithUnit(unit, info.amount)));
     } catch (const UniValue& e) {
@@ -382,9 +382,9 @@ void PSTBDialog::release()
     dest->setFont(GUIUtil::fixedPitchFont());
     BitcoinAmountField* fee = new BitcoinAmountField(&dlg);
     fee->setDisplayUnit(unit);
-    // Legacy inputs, authorization outputs, one payment and the commitment input with a stateless witness.
+    // Legacy inputs, one payment and the commitment input with a stateless witness.
     const size_t n = r.info.inputs.size();
-    const unsigned int size = 10 + 148 * n + 43 * n + 45 + 41 + 1550;
+    const unsigned int size = 10 + 148 * n + 45 + 41 + 1550;
     fee->setValue(CWallet::GetMinimumFee(CMutableTransaction(), size, nTxConfirmTarget, mempool));
     QLabel* receives = new QLabel(&dlg);
     auto update = [&]() {
@@ -398,7 +398,7 @@ void PSTBDialog::release()
     form->addRow(tr("Send to:"), dest);
     form->addRow(tr("Fee:"), fee);
     form->addRow(tr("Amount received:"), receives);
-    QLabel* note = new QLabel(tr("The migration key signs this payment. If it does not confirm, you can release "
+    QLabel* note = new QLabel(tr("The legacy keys and the migration key sign now. If it does not confirm, you can release "
                                  "again with a higher fee. Each release uses one more signature."), &dlg);
     note->setWordWrap(true);
     QDialogButtonBox* box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);

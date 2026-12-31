@@ -13,7 +13,7 @@ environment. Never broadcast these fixtures on a live network.
 | [PSTB](pstb.json) | dip-pstb | pstb | P2MR 117, commit 118, enforcement 130 | 8 | 431 | 22 |
 
 **PSTB v3** (branches `dip-pstb-v3` and `pstb-v3`) changes the legacy hash
-type to 0x83 and picks the payment at release. `pstb.json` is a PSTB v2
+type to 0x02 and picks the payment at release. `pstb.json` is a PSTB v2
 chain, so a v3 node rejects its sweeps and `replay.py pstb` stops with a
 note on the v3 branches. `audit.py` still checks the v2 data offline. v3
 byte vectors are in DogeGo `core/consensus/pstb/testdata/dip3.txt`, with
