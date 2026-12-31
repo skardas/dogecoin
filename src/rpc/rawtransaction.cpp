@@ -458,7 +458,7 @@ UniValue createrawtransaction(const JSONRPCRequest& request)
                 scriptPubKey = GetScriptForDestination(address.Get());
             } else {
                 LOCK(cs_main);
-                if (chainActive.Height() < GetArg("-p2mrheight", 0))
+                if (chainActive.Height() < P2MRHeight())
                     throw JSONRPCError(RPC_INVALID_PARAMETER, "P2MR is not active yet");
             }
             if (setAddress.count(scriptPubKey))
