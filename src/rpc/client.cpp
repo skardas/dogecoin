@@ -147,6 +147,7 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "listp2mrunspent", 0, "minconf" },
     { "listp2mrunspent", 1, "scan" },
     { "sendp2mr", 0, "outputs" },
+    { "setp2mrseed", 2, "options" },
 };
 
 class CRPCConvertTable
