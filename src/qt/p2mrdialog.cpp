@@ -3,11 +3,15 @@
 
 #include "p2mrdialog.h"
 
+#include "bitcoinamountfield.h"
+#include "bitcoinaddressvalidator.h"
 #include "bitcoinunits.h"
 #include "guiutil.h"
 #include "optionsmodel.h"
 #include "walletmodel.h"
 
+#include "base58.h"
+#include "dipaddress.h"
 #include "validation.h"
 #include "wallet/dipseed.h"
 #include "wallet/dipwallet.h"
@@ -89,11 +93,15 @@ P2MRDialog::P2MRDialog(WalletModel* _model, QWidget* parent)
     QHBoxLayout* bottom = new QHBoxLayout();
     bottom->addWidget(balance);
     bottom->addStretch();
+    sendButton = new QPushButton(tr("&Send from P2MR..."), this);
+    sendButton->setToolTip(tr("Spend confirmed P2MR coins of this wallet"));
+    connect(sendButton, SIGNAL(clicked()), this, SLOT(sendCoins()));
+    bottom->addWidget(sendButton);
     bottom->addWidget(copy);
     bottom->addWidget(close);
 
-    QLabel* help = new QLabel(tr("Coins sent to these addresses are spent with the sendp2mr command in the "
-                                 "debug console. The regular Send tab does not select them."), this);
+    QLabel* help = new QLabel(tr("Coins sent to these addresses are spent with Send from P2MR. The regular Send "
+                                 "tab does not select them."), this);
     help->setWordWrap(true);
 
     QHBoxLayout* seedRow = new QHBoxLayout();
@@ -124,12 +132,14 @@ void P2MRDialog::refresh()
     bool active = false;
     bool haveSeed = false;
     uint32_t account = 0;
+    CAmount confirmed = 0;
     {
         LOCK2(cs_main, pwalletMain->cs_wallet);
         active = dipwallet::P2MRConfirmed();
         haveSeed = dipseed::HaveSeed();
         account = dipseed::Account();
         entries = dipwallet::ListEntries();
+        for (const dipwallet::Unspent& u : dipwallet::ListUnspent(1, false)) confirmed += u.txout.nValue;
         for (const dipwallet::Unspent& u : dipwallet::ListUnspent(0, true)) {
             uint256 root;
             std::copy(u.txout.scriptPubKey.begin() + 2, u.txout.scriptPubKey.end(), root.begin());
@@ -137,6 +147,7 @@ void P2MRDialog::refresh()
         }
     }
     create->setEnabled(active);
+    sendButton->setEnabled(active && confirmed > 0);
     createSeedButton->setEnabled(!haveSeed);
     restoreSeedButton->setEnabled(!haveSeed);
     seedStatus->setText(haveSeed ? tr("New keys are derived from the wallet's recovery phrase (account %1).").arg(account)
@@ -316,5 +327,88 @@ void P2MRDialog::restoreSeed()
     refresh();
     QMessageBox::information(this, windowTitle(),
                              tr("Recovery phrase set. %1 used keys recovered.").arg(result.recovered));
+}
+
+void P2MRDialog::sendCoins()
+{
+    if (!model) return;
+    const int unit = model->getOptionsModel() ? model->getOptionsModel()->getDisplayUnit() : BitcoinUnits::BTC;
+    CAmount available = 0;
+    {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+        for (const dipwallet::Unspent& u : dipwallet::ListUnspent(1, false)) available += u.txout.nValue;
+    }
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("Send from P2MR"));
+    QLineEdit* payTo = new QLineEdit(&dlg);
+    payTo->setPlaceholderText(tr("P2MR or Dogecoin address"));
+    payTo->setValidator(new BitcoinAddressEntryValidator(&dlg));
+    payTo->setFont(GUIUtil::fixedPitchFont());
+    BitcoinAmountField* amount = new BitcoinAmountField(&dlg);
+    amount->setDisplayUnit(unit);
+    QFormLayout* form = new QFormLayout();
+    form->addRow(tr("Pay to:"), payTo);
+    form->addRow(tr("Amount:"), amount);
+    QLabel* note = new QLabel(tr("Available: %1 in confirmed P2MR coins. Change goes to a new policy B address.")
+                                  .arg(BitcoinUnits::formatWithUnit(unit, available)), &dlg);
+    note->setWordWrap(true);
+    QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    buttons->button(QDialogButtonBox::Ok)->setText(tr("&Send"));
+    connect(buttons, SIGNAL(accepted()), &dlg, SLOT(accept()));
+    connect(buttons, SIGNAL(rejected()), &dlg, SLOT(reject()));
+    QVBoxLayout* layout = new QVBoxLayout(&dlg);
+    layout->addLayout(form);
+    layout->addWidget(note);
+    layout->addWidget(buttons);
+    dlg.resize(640, 160);
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    const std::string address = payTo->text().trimmed().toStdString();
+    CScript script;
+    if (!DecodeP2MR(address, script)) {
+        CBitcoinAddress legacy(address);
+        if (!legacy.IsValid()) {
+            QMessageBox::critical(this, windowTitle(), tr("Invalid address"));
+            return;
+        }
+        script = GetScriptForDestination(legacy.Get());
+    }
+    bool valid = false;
+    const CAmount value = amount->value(&valid);
+    if (!valid || value <= 0) {
+        QMessageBox::critical(this, windowTitle(), tr("Invalid amount"));
+        return;
+    }
+    const std::vector<std::pair<CScript, CAmount> > recipients{{script, value}};
+    CMutableTransaction tx;
+    CAmount fee = 0;
+    std::string error;
+    bool ok;
+    {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+        ok = dipwallet::CreateSend(recipients, tx, fee, error, false);
+    }
+    if (!ok) {
+        QMessageBox::critical(this, windowTitle(), QString::fromStdString(error));
+        return;
+    }
+    if (QMessageBox::question(this, tr("Confirm P2MR send"),
+            tr("Send %1 to %2?<br>Fee: %3<br>Total: %4")
+                .arg(BitcoinUnits::formatWithUnit(unit, value), GUIUtil::HtmlEscape(QString::fromStdString(address)),
+                     BitcoinUnits::formatWithUnit(unit, fee), BitcoinUnits::formatWithUnit(unit, value + fee)),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
+        return;
+    WalletModel::UnlockContext ctx(model->requestUnlock());
+    if (!ctx.isValid()) return;
+    {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+        ok = dipwallet::CreateSend(recipients, tx, fee, error) && dipwallet::CommitSend(tx, error);
+    }
+    if (!ok) {
+        QMessageBox::critical(this, windowTitle(), QString::fromStdString(error));
+        return;
+    }
+    refresh();
+    QMessageBox::information(this, windowTitle(), tr("Sent. Transaction id:<br>%1").arg(QString::fromStdString(tx.GetHash().GetHex())));
 }
 

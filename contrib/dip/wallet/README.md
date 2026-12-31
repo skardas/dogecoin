@@ -84,7 +84,7 @@ Use the UTXO-set scan after restoring an old wallet.dat whose transactions
 were never seen, or rescan with `-rescan`.
 
 `sendtoaddress` does not accept P2MR addresses. To pay one from legacy coins,
-use a raw transaction:
+use the GUI Send tab (it accepts P2MR addresses) or a raw transaction:
 
 ```sh
 RAW=$(dogecoin-cli -regtest createrawtransaction '[]' '{"dcrt1z...":10}')
@@ -226,9 +226,16 @@ the seed state in separate records.
 File > Post-quantum addresses lists the P2MR keys with their policy, purpose,
 remaining stateful signatures and unspent amount. Choose a policy, optionally
 allow stateful SHRINCS, and click New address (enabled once P2MR is active).
-Copy address copies the selected address. Spend from the debug console with
-`sendp2mr`; the Send tab does not select P2MR coins. Builds without DIP
-support do not show the menu entry.
+Copy address copies the selected address. Builds without DIP support do not
+show the menu entry.
+
+Paying and spending:
+
+- The Send tab pays P2MR addresses from ordinary coins. P2MR recipients are
+  not added to the address book. The Send tab never selects P2MR coins.
+- **Send from P2MR...** spends the wallet's confirmed P2MR coins, the same as
+  `sendp2mr`. Enter a P2MR or Dogecoin address and an amount; the dialog shows
+  the fee before anything is signed. Change goes to a new policy B key.
 
 The top row of the dialog shows whether the wallet has a recovery phrase.
 Both buttons ask for the wallet passphrase if the wallet is encrypted, and
@@ -275,7 +282,8 @@ python3 -B contrib/dip/wallet/seed_wallet.py ./src/dogecoind # mnemonic create a
 
 - Regtest only. No mainnet or testnet activation height is assigned.
 - `sendtoaddress`, `sendmany` and `fundrawtransaction` neither pay P2MR
-  addresses nor spend P2MR coins; use raw transactions and `sendp2mr`.
+  addresses nor spend P2MR coins; use the GUI, raw transactions and
+  `sendp2mr`.
 - `sendp2mr` has no coin control and always sizes the fee for stateless
   signatures.
 - One signer per key: multi-party P2MR (MuSig-style) signing is not
