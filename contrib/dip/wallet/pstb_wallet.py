@@ -79,7 +79,7 @@ try:
     node.sendrawtransaction(other["hex"])
     assert status(p4) == "pending"
     node.generate(1)
-    assert status(p4) == "cancelled" and status(p1) == "open", node.listpstbplans()
+    assert status(p4) == "cancelled" and status(p1) == "funded", node.listpstbplans()
 
     # Sweep shape: 0x81 legacy signatures made at prepare, and exactly one output
     # that hands all the coins to the plan's migration key.
@@ -124,7 +124,7 @@ try:
     expect_error(lambda: node.pstbrelease(p1["plan"], commit(p1)), "Already sent, waiting for confirmation")
     assert status(p1) == "pending"
     node.generatetoaddress(1, dest)
-    assert status(p1) == "released" and status(p3) == "released" and status(p2) == "open"
+    assert status(p1) == "released" and status(p3) == "released" and status(p2) == "ready"
     assert status(p4) == "cancelled"
     assert node.getblockcount() == 130 and node.getrawmempool() == []
     assert node.getrawtransaction(s1, 1)["confirmations"] == 1
@@ -198,8 +198,10 @@ try:
     sponsor = node.getnewp2mraddress("B")["address"]
     node.stop()
     node.start()
-    node.sendp2mr({sponsor: Decimal("5")})
+    node.sendp2mr({sponsor: Decimal("5"), p6["address"]: Decimal("1")})
     node.generatetoaddress(1, dest)
+    f6 = [x for x in node.listpstbplans() if x["plan"] == p6["plan"]][0]["funding"]
+    assert status(p6) == "funded" and status(p2) == "refunded"
     node.stop()
     node.start(["-wallet=sponsor.dat"])
     paid = node.sendp2mr({p5["address"]: Decimal("1")})["txid"]
@@ -208,9 +210,20 @@ try:
     node.stop()
     node.start()
     plan5 = [x for x in node.listpstbplans() if x["plan"] == p5["plan"]][0]
-    assert plan5["status"] == "open" and plan5["funding"].startswith(paid + ":") and plan5["funding_height"] == funded_at, plan5
+    assert plan5["status"] == "funded" and plan5["funding"].startswith(paid + ":") and plan5["funding_height"] == funded_at, plan5
     assert not node.pstbrelease(p5["plan"], plan5["funding"])["ready"]
     mine_to(node, funded_at + 9, dest)
+    assert status(p5) == "ready" and status(p6) == "ready"
+    # The new plan on the refunded plan's freed coin is released. The refunded
+    # plan stays refunded, with its refund output, while the release waits and
+    # after it confirms.
+    s6 = node.sendrawtransaction(node.pstbrelease(p6["plan"], f6)["hex"])
+    old = lambda: [x for x in node.listpstbplans() if x["plan"] == p2["plan"]][0]
+    assert status(p6) == "pending" and old()["status"] == "refunded", old()
+    node.generatetoaddress(1, dest)
+    assert status(p6) == "released" and node.gettransaction(s6)["confirmations"] == 1
+    assert old()["status"] == "refunded" and old()["refund"] == refund_txid + ":0" and \
+        old()["refund_amount"] == Decimal("1.99"), old()
     r5 = node.pstbrelease(p5["plan"], plan5["funding"])
     assert r5["ready"] and r5["fee"] == Decimal("1"), r5
     s5 = node.sendrawtransaction(r5["hex"])

@@ -23,6 +23,7 @@
 #include "wallet/pstbwallet.h"
 #include "wallet/wallet.h"
 
+#include <algorithm>
 #include <memory>
 #include <set>
 
@@ -245,23 +246,6 @@ std::string NoLegacyInputs(const CScript& script)
     return std::string();
 }
 
-// A confirmed wallet transaction other than the sweep spent a commitment of
-// the plan: the refund.
-bool Refunded(const PSTBPlanInfo& plan)
-{
-    const CScript script = plan.Script();
-    for (const auto& item : pwalletMain->mapWallet) {
-        const CWalletTx& wtx = item.second;
-        if (wtx.GetDepthInMainChain() <= 0 || IsSweep(plan, *wtx.tx)) continue;
-        for (const CTxIn& txin : wtx.tx->vin) {
-            auto prev = pwalletMain->mapWallet.find(txin.prevout.hash);
-            if (prev != pwalletMain->mapWallet.end() && txin.prevout.n < prev->second.tx->vout.size() &&
-                prev->second.tx->vout[txin.prevout.n].scriptPubKey == script)
-                return true;
-        }
-    }
-    return false;
-}
 
 UniValue Signed(const CMutableTransaction& tx, bool ready)
 {
@@ -464,7 +448,7 @@ PSTBState GetPSTBState(const PSTBPlanInfo& plan)
 {
     AssertLockHeld(cs_main);
     AssertLockHeld(pwalletMain->cs_wallet);
-    bool released = false, pending = false;
+    bool released = false, cancelled = false, pending = false;
     for (const COutPoint& p : plan.inputs) {
         const CCoins* coins = pcoinsTip->AccessCoins(p.hash);
         if (coins && coins->IsAvailable(p.n)) {
@@ -479,15 +463,54 @@ PSTBState GetPSTBState(const PSTBPlanInfo& plan)
             for (const CTxIn& txin : wtx.tx->vin)
                 if (txin.prevout == p) sweep = IsSweep(plan, *wtx.tx);
         }
-        if (!sweep) return PSTBState::CANCELLED;
-        released = true;
+        if (sweep) released = true;
+        else cancelled = true;
     }
-    if (released) return PSTBState::RELEASED;
+    if (released && !cancelled) return PSTBState::RELEASED;
+    // A refund ends the plan. Check it before the legacy coins: a new plan may
+    // spend them later, and that must not change what happened to this one.
+    COutPoint funding, refund;
+    int height = 0;
+    CAmount value = 0;
+    if (!FindPSTBFunding(plan, funding, height) && FindPSTBRefund(plan, refund, value)) return PSTBState::REFUNDED;
+    if (cancelled) return PSTBState::CANCELLED;
     if (pending) return PSTBState::PENDING;
+    return PSTBState::OPEN;
+}
+
+bool FindPSTBRefund(const PSTBPlanInfo& plan, COutPoint& refund, CAmount& value)
+{
+    AssertLockHeld(cs_main);
+    AssertLockHeld(pwalletMain->cs_wallet);
+    // A confirmed wallet transaction other than the sweep that spends a
+    // commitment of the plan.
+    const CScript script = plan.Script();
+    for (const auto& item : pwalletMain->mapWallet) {
+        const CWalletTx& wtx = item.second;
+        if (wtx.GetDepthInMainChain() <= 0 || IsSweep(plan, *wtx.tx) || wtx.tx->vout.empty()) continue;
+        for (const CTxIn& txin : wtx.tx->vin) {
+            auto prev = pwalletMain->mapWallet.find(txin.prevout.hash);
+            if (prev != pwalletMain->mapWallet.end() && txin.prevout.n < prev->second.tx->vout.size() &&
+                prev->second.tx->vout[txin.prevout.n].scriptPubKey == script) {
+                refund = COutPoint(item.first, 0);
+                value = wtx.tx->vout[0].nValue;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+std::string PSTBStatus(const PSTBPlanInfo& plan)
+{
+    const PSTBState state = GetPSTBState(plan);
+    if (state != PSTBState::OPEN) return PSTBStateName(state);
     COutPoint funding;
     int height = 0;
-    if (!FindPSTBFunding(plan, funding, height) && Refunded(plan)) return PSTBState::REFUNDED;
-    return PSTBState::OPEN;
+    if (!FindPSTBFunding(plan, funding, height)) return "open";
+    // The same heights as the dialog: release from max(H_S, h + N).
+    const int next = chainActive.Height() + 1;
+    return height > 0 && next >= std::max<int>(PSTBHeight(), height + DipDelay()) ? "ready" : "funded";
 }
 
 const char* PSTBStateName(PSTBState state)
@@ -604,9 +627,11 @@ UniValue listpstbplans(const JSONRPCRequest& request)
             "\nList the wallet's PSTB plans with the funding this wallet knows about.\n"
             "\nResult: [{plan, address, amount, locktime, inputs, input_total, migration_root, stateful,\n"
             "          status, funding, funding_height}]\n"
-            "status: open, pending (a spend of the legacy coins waits in the mempool), released (the\n"
-            "plan's sweep confirmed), cancelled (a legacy coin was spent by another transaction) or\n"
-            "refunded (the commitment went back to the migration key; the legacy coins are unlocked).\n"
+            "status: open (waiting for funding), funded (release not valid yet), ready (the release is\n"
+            "valid in the next block), pending (a spend of the legacy coins waits in the mempool), released\n"
+            "(the plan's sweep confirmed), cancelled (a legacy coin was spent by another transaction) or\n"
+            "refunded (the commitment went back to the migration key; the legacy coins are unlocked;\n"
+            "refund and refund_amount show the refund output).\n"
             "funding is also found when someone else paid the commitment address.\n");
     LOCK2(cs_main, pwalletMain->cs_wallet);
     UniValue result(UniValue::VARR);
@@ -622,12 +647,16 @@ UniValue listpstbplans(const JSONRPCRequest& request)
         o.pushKV("input_total", ValueFromAmount(info.inputTotal));
         o.pushKV("migration_root", HexStr(info.migrationRoot.begin(), info.migrationRoot.end()));
         o.pushKV("stateful", info.stateful);
-        o.pushKV("status", PSTBStateName(GetPSTBState(info)));
-        COutPoint funding;
+        o.pushKV("status", PSTBStatus(info));
+        COutPoint funding, refund;
         int height = 0;
+        CAmount refundValue = 0;
         if (FindPSTBFunding(info, funding, height)) {
             o.pushKV("funding", funding.hash.GetHex() + ":" + std::to_string(funding.n));
             o.pushKV("funding_height", height);
+        } else if (GetPSTBState(info) == PSTBState::REFUNDED && FindPSTBRefund(info, refund, refundValue)) {
+            o.pushKV("refund", refund.hash.GetHex() + ":" + std::to_string(refund.n));
+            o.pushKV("refund_amount", ValueFromAmount(refundValue));
         }
         result.push_back(o);
     }
@@ -645,6 +674,7 @@ const CRPCCommand commands[] = {
 void RegisterPSTBRPCCommands(CRPCTable& t)
 {
     for (const CRPCCommand& c : commands) t.appendCommand(c.name, &c);
+    EnablePSTB();
     AddLoadHook(RelockPSTB);
     AddWatchSource(PlanRoots);
     SetOutputRule(NoLegacyOutputs);

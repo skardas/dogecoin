@@ -54,6 +54,8 @@ struct Row {
     int statefulLeft = -1;    // stateful positions left, -1 if stateless
     int releaseAt = 0; // first block in which the release is valid
     int refundAt = 0;  // first block in which the refund is valid
+    COutPoint refund;  // the refund output of a refunded plan
+    CAmount refundValue = 0;
     bool Open() const { return state == dipwallet::PSTBState::OPEN && !fundingSent; }
 };
 
@@ -110,7 +112,7 @@ PSTBDialog::PSTBDialog(WalletModel* _model, QWidget* parent) : QDialog(parent), 
     details->setReadOnly(true);
     details->setLineWrapMode(QTextEdit::NoWrap);
     details->setPlaceholderText(tr("Select a plan to see its details."));
-    details->setFixedHeight(details->fontMetrics().lineSpacing() * 9 + 12);
+    details->setFixedHeight(details->fontMetrics().lineSpacing() * 10 + 12); // room for every line
 
     newButton = new QPushButton(tr("&New plan..."), this);
     fundButton = new QPushButton(tr("&Fund commitment"), this);
@@ -183,6 +185,7 @@ void PSTBDialog::refresh()
             Row r;
             r.info = info;
             r.state = dipwallet::GetPSTBState(info);
+            if (r.state == dipwallet::PSTBState::REFUNDED) dipwallet::FindPSTBRefund(info, r.refund, r.refundValue);
             dipwallet::Entry migration;
             if (info.stateful && dipwallet::LoadEntry(info.migrationRoot, migration))
                 r.statefulLeft = migration.nextCounter >= 9 ? 0 : 9 - (int)migration.nextCounter;
@@ -301,8 +304,11 @@ void PSTBDialog::showDetails(int i)
     line(tr("Legacy coins:"), coins.join(", "));
     if (!r->funded)
         line(tr("Funding:"), r->state == dipwallet::PSTBState::RELEASED ? tr("spent by the sweep")
-                             : r->state == dipwallet::PSTBState::REFUNDED ? tr("refunded to the migration key; the legacy coins are free for a new plan")
+                             : r->state == dipwallet::PSTBState::REFUNDED ? tr("spent by the refund")
                              : tr("not funded"));
+    if (r->state == dipwallet::PSTBState::REFUNDED)
+        line(tr("Refund:"), tr("%1, %2 to the migration key; the legacy coins are free for a new plan")
+                                .arg(Outpoint(r->refund), BitcoinUnits::formatWithUnit(unit, r->refundValue)));
     else if (r->fundingHeight == 0)
         line(tr("Funding:"), tr("%1, %2, unconfirmed").arg(Outpoint(r->funding), BitcoinUnits::formatWithUnit(unit, r->fundingValue)));
     else

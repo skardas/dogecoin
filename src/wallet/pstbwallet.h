@@ -12,6 +12,7 @@
 #include "script/script.h"
 #include "uint256.h"
 
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -41,12 +42,19 @@ bool FindPSTBFunding(const PSTBPlanInfo& plan, COutPoint& funding, int& height);
 
 // What happened to the plan's legacy coins: OPEN (all unspent), PENDING (a
 // spend waits in the mempool), RELEASED (the plan's sweep confirmed),
-// CANCELLED (a legacy coin was spent by another transaction) or REFUNDED (the
-// legacy coins are unspent, a refund of the commitment confirmed and no other
-// funding is left). ListPSTBPlans unlocks the legacy coins of a refunded plan
-// unless another plan uses them.
+// CANCELLED (a legacy coin was spent by another transaction) or REFUNDED (a
+// refund of the commitment confirmed and no other funding is left; checked
+// before the legacy coins, so a later spend of the freed coins does not change
+// it). ListPSTBPlans unlocks the legacy coins of a refunded plan unless
+// another plan uses them.
 enum class PSTBState { OPEN, PENDING, RELEASED, CANCELLED, REFUNDED };
 PSTBState GetPSTBState(const PSTBPlanInfo& plan);
+// The confirmed refund of the plan's commitment: its output and value.
+bool FindPSTBRefund(const PSTBPlanInfo& plan, COutPoint& refund, CAmount& value);
+// The status word of listpstbplans: open (waiting for funding), funded,
+// ready (the release is valid in the next block), pending, released,
+// cancelled or refunded.
+std::string PSTBStatus(const PSTBPlanInfo& plan);
 const char* PSTBStateName(PSTBState state);
 // True if an unconfirmed transaction in the mempool spends `p`.
 bool SpentInMempool(const COutPoint& p);

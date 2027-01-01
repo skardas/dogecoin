@@ -65,6 +65,7 @@ std::vector<void (*)()>& LoadHooks()
 
 std::string (*outputRule)(const CScript& script) = nullptr;
 std::string (*inputRule)(const CScript& script) = nullptr;
+bool pstbEnabled = false;
 
 class DipDB : public CDB
 {
@@ -300,6 +301,10 @@ void WatchRoot(const uint256& root)
 void AddWatchSource(void (*source)(std::vector<uint256>& roots)) { WatchSources().push_back(source); }
 
 void AddLoadHook(void (*hook)()) { LoadHooks().push_back(hook); }
+
+void EnablePSTB() { pstbEnabled = true; }
+
+bool PSTBEnabled() { return pstbEnabled; }
 
 void SetOutputRule(std::string (*rule)(const CScript& script)) { outputRule = rule; }
 

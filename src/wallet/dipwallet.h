@@ -147,6 +147,11 @@ bool CommitSend(const CMutableTransaction& tx, std::string& error);
 // True once P2MR is enforced at the next block. Requires cs_main.
 bool P2MRConfirmed();
 
+// The PSTB module calls EnablePSTB when it registers, so shared code (seed
+// restore, GUI texts) can tell whether PSTB is built.
+void EnablePSTB();
+bool PSTBEnabled();
+
 // Called once the wallet is loaded. Branch modules add their own hooks.
 void AddLoadHook(void (*hook)());
 void OnWalletLoaded();

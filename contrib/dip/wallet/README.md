@@ -178,9 +178,9 @@ dogecoin-cli -regtest setp2mrseed "word1 ... word12" "passphrase" '{"account":1,
 dogecoin-cli -regtest setp2mrseed "word1 ... word24" "" '{"rescan":false}'
 ```
 
-Recovery derives the receive and change keys of all four policies and the
-policy B PSTB migration keys, rescans the chain and repeats until `gap`
-(default 20) unused keys follow the last used one. `next` reports the next
+Recovery derives the receive and change keys of all four policies (and, in
+PSTB builds, the policy B PSTB migration keys), rescans the chain and
+repeats until `gap` (default 20) unused keys follow the last used one. `next` reports the next
 index for each `policy/purpose`, and later `getnewp2mraddress` calls
 continue from there.
 
@@ -209,8 +209,9 @@ Each key has a `seed_path` in `listp2mraddresses`. Notes:
   look-ahead index. Stateless keys go on from `next` and skip the indexes of
   stateful keys. A later restore may need a larger `gap` to find coins at
   such a stateful key.
-- PSTB migration keys are recovered, so coins moved by a sweep or a refund
-  are found again. The plans themselves live only in wallet.dat.
+- PSTB builds also recover the PSTB migration keys, so coins moved by a
+  sweep or a refund are found again. The plans themselves live only in
+  wallet.dat.
 
 Shared test vector: `abandon abandon abandon abandon abandon abandon abandon
 abandon abandon abandon abandon about`, no passphrase, account 0, the first
@@ -254,8 +255,9 @@ Paying and spending:
 
 - The Send tab pays P2MR addresses from ordinary coins. P2MR recipients are
   not added to the address book. The Send tab never selects P2MR coins. Its
-  balance shows only what it can spend: no P2MR coins and no coins locked
-  in PSTB plans.
+  balance shows only what it can spend: no P2MR coins and no locked coins
+  (in PSTB builds also no coins that the PSTB rules refuse). It updates on
+  every new block.
 - **Send from P2MR...** spends the wallet's confirmed P2MR coins, the same as
   `sendp2mr`. Enter a P2MR or Dogecoin address and an amount; the dialog shows
   the fee before anything is signed. Change goes to a new policy B key. After
@@ -266,13 +268,13 @@ buttons ask for the wallet passphrase if the wallet is encrypted, and both
 are disabled once seed words are set (a wallet takes one set).
 
 - **Create seed...** creates 24 seed words (account 0, no BIP39
-  passphrase) and shows them once. OK is enabled only after you tick "I have
+  passphrase) and shows them once in a numbered grid. OK is enabled only after you tick "I have
   written down the seed words". From then on New address derives keys
   from them. This is `setp2mrseed` without arguments.
 - **Restore from seed...** takes 12 to 24 seed words, an optional ASCII
   passphrase, the account and the gap (default 20), then derives the receive
-  and change keys of every policy and the PSTB migration keys, and rescans
-  the chain. A message reports how many used keys were found. After an
+  and change keys of every policy (in PSTB builds also the PSTB migration
+  keys), and rescans the chain. A message reports how many used keys were found. After an
   error (for example a wrong word) the dialog stays open with your values.
   This is `setp2mrseed "words" "pass" {"account":n,"gap":n,"rescan":true}`.
 
@@ -409,7 +411,11 @@ The RPCs do not broadcast. Each call signs again, so with a stateful release
 key every call uses a new position (check `stateful_remaining`). A call is
 refused (`Already sent`) without signing while a transaction that spends the
 plan's coins is in the wallet or the mempool. `listpstbplans` shows each
-plan's `status`: open, pending, released, cancelled or refunded. The sweep
+plan's `status`, with the same meaning as the dialog: open (waiting for
+funding), funded (the release is not valid yet), ready (the release is valid
+in the next block), pending, released, cancelled or refunded. A refunded plan
+also shows `refund` and `refund_amount`, and it stays refunded even if a new
+plan later spends its freed legacy coins. The sweep
 and refund outputs are ordinary wallet P2MR coins, spendable with
 `sendp2mr`. Errors you may see: `not protected yet` (before H_C),
 `commitment` (the outpoint is not this plan's commitment) and `Unknown PSTB
