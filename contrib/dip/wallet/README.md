@@ -23,6 +23,7 @@ GUI debug console. Amounts are in DOGE.
 11. [Tests](#11-tests)
 12. [Limits](#12-limits)
 13. [PSTB migration](#13-pstb-migration)
+14. [Legacy key migration safety](#14-legacy-key-migration-safety)
 
 ## 1. Build
 
@@ -312,6 +313,9 @@ python3 -B contrib/dip/wallet/p2mr_wallet.py ./src/dogecoind # policies, sendp2m
 python3 -B contrib/dip/wallet/seed_wallet.py ./src/dogecoind # mnemonic create and recover
 python3 -B contrib/dip/wallet/pstb_wallet.py ./src/dogecoind # PSTB plan, release, refund
 python3 -B contrib/dip/wallet/pstb_multi_wallet.py ./src/dogecoind # one key, many commitments
+src/test/test_dogecoin --run_test=lkms_tests                 # coverage rules, shared vectors, batches
+python3 -B contrib/dip/wallet/lkms_wallet.py ./src/dogecoind # legacy key migration safety
+python3 -B wallet-vectors/coverage/coverage.py                # the same vectors, standard library only
 ```
 
 ## 12. Limits
@@ -529,3 +533,57 @@ cp contrib/dip/wallet/pstb_xverify_test.go ../dogego-pstb/core/consensus/pstb/zz
 (cd ../dogego-pstb/core && CORE_SIGNED=/tmp/pstb.json go test -vet=off -run TestCoreWalletSignedReleasesAndRefunds ./consensus/pstb/)
 rm ../dogego-pstb/core/consensus/pstb/zz_core_xverify_test.go
 ```
+
+## 14. Legacy key migration safety
+
+A sweep shows the public key of every legacy key it spends. Both address
+forms of a key (compressed and uncompressed) share that key. Any other coin of
+the key that is not in a migration with an older commitment is then exposed.
+The wallet checks this before the legacy keys or the migration key sign. These
+are wallet rules only: nodes still accept every consensus-valid sweep, and the
+rules cannot stop another wallet that holds the same keys.
+
+```sh
+dogecoin-cli -regtest getlegacymigrationinfo              # all legacy keys of the wallet
+dogecoin-cli -regtest inspectpstbcoverage '["<address or txid:vout>"]'
+dogecoin-cli -regtest preparepstbgroup '["<address>"]' '{"fee_rate":0.01}'
+dogecoin-cli -regtest listpstbgroups
+dogecoin-cli -regtest getpstbgroup <group_id>
+dogecoin-cli -regtest releasepstbgroup <group_id> '{"dry_run":true}'
+dogecoin-cli -regtest releasepstbgroup <group_id>
+dogecoin-cli -regtest cancelpstbgroup <group_id>
+```
+
+- Coverage is `complete`, `incomplete` or `unknown`. It is `unknown` while
+  the node is not synced, after an import without a rescan from the start
+  (`importprivkey`, `importaddress`, `importpubkey`; a restart with `-rescan`
+  clears it), with pruned history, or for a watch-only address without a
+  public key. `importmulti` is not tracked.
+- Exposure is `known_exposed` (a spend in this wallet's history shows the
+  key), `unknown`, or `no_known_exposure`: no known exposure in the history
+  this wallet has.
+- `pstbprepare` adds every other eligible coin of the same keys to the plan by
+  default (result `coverage.added_inputs`). It refuses a plan that would leave
+  a coin uncovered: locked with `lockunspent`, watch-only, unconfirmed. Use
+  `{"allow_incomplete":true}` to keep only the given coins.
+- `pstbrelease` refuses before signing if a coin of the plan's keys is in no
+  active plan, or only in plans without a usable confirmed commitment, or if
+  coverage is unknown. `{"allow_incomplete":true}` signs anyway and the result
+  says so. `{"allow_high_fee":true}` allows a fee above `-maxtxfee`
+  (`pstbrefund` takes the same option as a fourth argument).
+- A group splits many coins into sweeps that fit the standard weight, the
+  verification budget and the sigops limit, in (height, txid, vout) order.
+  Every batch needs its own commitment. `releasepstbgroup` releases only when
+  every batch is ready and stores each signed sweep before it sends any; after
+  a crash the stored sweeps are sent again as they are.
+- Coins of a plan or group are under a migration lock (separate from
+  `lockunspent`, kept across restarts). Other coins of a protected key are
+  listed but not spendable by the normal send functions.
+- The GUI (File > Migrate legacy coins) shows the keys, coins, coverage,
+  exposure, groups, batches, blocks left and the estimated fee. It shows the
+  warning "This migration does not cover all known coins controlled by the same
+  legacy key. Releasing it may expose the remaining coins." An incomplete
+  release needs an explicit "Release anyway". "Release group" stays disabled
+  until the whole group is ready.
+- There is no external signer in this wallet: a watch-only coin is reported as
+  uncovered (`watch_only`).
