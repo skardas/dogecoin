@@ -46,7 +46,7 @@ struct Clause {
 struct Entry {
     int32_t version = 2;
     std::string policy;
-    std::string purpose;        // receive, pmkb, pstb-migration, pstb-refund
+    std::string purpose;        // receive, change, pmkb, pstb-migration
     std::vector<Clause> clauses;
     bool stateful = false;      // SHRINCS stateful signing allowed
     uint32_t nextCounter = 0;   // next unused stateful leaf, persisted before use

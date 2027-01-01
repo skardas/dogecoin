@@ -183,7 +183,7 @@ Derivation path, per clause:
 ```
 m/44'/3'/account'/5'/policy'/purpose'/index'/clause'
 policy:  A=0 B=1 C=2 D=3
-purpose: receive=0 change=1 pmkb=2 pstb-migration=3 pstb-refund=4 (4 is kept for PSTB v2; v3 makes no refund key)
+purpose: receive=0 change=1 pmkb=2 pstb-migration=3 (4 is reserved: an older PSTB draft used it)
 clause:  position in the policy (D: SHRINCS=0, Falcon=1)
 ```
 
@@ -298,7 +298,7 @@ python3 -B contrib/dip/wallet/seed_wallet.py ./src/dogecoind # mnemonic create a
 ## 13. PSTB migration
 
 Builds of the `pstb-v3` branch protect the wallet's P2PKH coins under
-DIP-PSTB v3 (`DIP-PSTBv3.md`). In v3 the legacy keys sign the coins over
+DIP-PSTB (`DIP-PSTB.md`). The legacy keys sign the coins over
 to a new migration key in this wallet. The sweep has one output, at that
 key's P2MR address; you pay on from there with `sendp2mr`. Start the node with `-p2mrheight=117 -pstbcommitheight=118
 -pstbheight=130` (P2MR, then the commitment height H_C, then the mandatory

@@ -34,7 +34,9 @@ const uint32_t COIN_TYPE = 3;
 const uint32_t P2MR_BRANCH = 5;
 const char RECORD[] = "dipseed";
 const char* const POLICIES[] = {"A", "B", "C", "D"};
-const char* const PURPOSES[] = {"receive", "change", "pmkb", "pstb-migration", "pstb-refund"};
+// Index 4 was used by an older PSTB draft for refund keys. Keep it unused so
+// the other indexes do not move.
+const char* const PURPOSES[] = {"receive", "change", "pmkb", "pstb-migration", nullptr};
 
 struct SeedState {
     int32_t version = 1;
@@ -136,7 +138,7 @@ int PolicyCode(const std::string& policy)
 int PurposeCode(const std::string& purpose)
 {
     for (int i = 0; i < 5; ++i)
-        if (purpose == PURPOSES[i]) return i;
+        if (PURPOSES[i] && purpose == PURPOSES[i]) return i;
     return -1;
 }
 

@@ -1,8 +1,7 @@
 # Dogecoin Core and DogeGo interoperability on regtest
 
 This Linux experiment implements [P2MR](https://github.com/skardas/dips/blob/7ea26be/DIP-P2MR.md)
-and PSTB v3 (`DIP-PSTBv3.md`, a draft based on
-[PSTB v2](https://github.com/skardas/dips/blob/7ea26be/DIP-PSTB.md)). In v3
+and [PSTB](https://github.com/skardas/dips/blob/pstb-v3/DIP-PSTB.md). In PSTB
 the legacy keys sign before the commitment with ALL|ANYONECANPAY (0x81).
 The sweep has exactly one output: it pays all the coins to the plan's new
 migration key. The commitment holds the hash of the signed template, so it

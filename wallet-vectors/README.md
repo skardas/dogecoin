@@ -1,8 +1,8 @@
 # Dogecoin wallet migration vectors
 
-Start with [PSTB](pstb.json) and find `cutover-sweep`. It spends three legacy
-coins and the commitment from `fund-40`. Its fee is one koinu. In the same
-block, `cpfp-child` spends a parent output and pays 10,000,000 koinu.
+Start with [PSTB](pstb.json) and find `release-plan-1`. It spends two legacy
+coins and a commitment, and pays all the legacy coins to the plan's
+migration key. Its fee is the commitment value, one DOGE.
 The transactions refer to the bundled chain. Use a fresh isolated regtest
 environment. Never broadcast these fixtures on a live network.
 
@@ -10,14 +10,14 @@ environment. Never broadcast these fixtures on a live network.
 |---|---|---|---|---:|---:|---:|
 | [P2MR](p2mr.json) | dip-p2mr | p2mr | P2MR 120 | 5 | 123 | 18 |
 | [PMKB](pmkb.json) | dip-pmkb | pmkb | P2MR 120, PMKB 140 | 5 | 142 | 16 |
-| [PSTB](pstb.json) | dip-pstb | pstb | P2MR 117, commit 118, enforcement 130 | 8 | 431 | 22 |
+| [PSTB](pstb.json) | dip-pstb-v3 | pstb-v3 | P2MR 117, commit 118, enforcement 130 | 3 | 421 | 0 |
 
-**PSTB v3** (branches `dip-pstb-v3` and `pstb-v3`) changes the legacy hash
-type to 0x02 and picks the payment at release. `pstb.json` is a PSTB v2
-chain, so a v3 node rejects its sweeps and `replay.py pstb` stops with a
-note on the v3 branches. `audit.py` still checks the v2 data offline. v3
-byte vectors are in DogeGo `core/consensus/pstb/testdata/dip3.txt`, with
-an independent standard-library check in `check_v3.py`.
+The PSTB chain was recorded by the Core wallet test. To make it again, run
+`CORE_BLOCKS_OUT=wallet-vectors/pstb.blocks.json.gz contrib/dip/wallet/pstb_wallet.py ./src/dogecoind`
+on a Core build, then `python3 -B wallet-vectors/audit.py --write pstb`.
+Synthetic PSTB byte vectors are in DogeGo
+`core/consensus/pstb/testdata/dip3.txt`, with an independent standard-library
+check in `check_v3.py`.
 
 ## Try one wallet transaction
 
@@ -29,7 +29,7 @@ python3 - <<'PY'
 import json
 with open("wallet-vectors/pstb.json") as f:
     txs = json.load(f)["transactions"]
-t = next(t for t in txs if t["name"] == "cutover-sweep")
+t = next(t for t in txs if t["name"] == "release-plan-1")
 print(t["txid"], t["fee_koinu"], t["pstb"]["release_digest"])
 print(t["raw"])
 PY
@@ -51,10 +51,10 @@ Run each example in its own repository. Replace `pstb` with `p2mr` or
 loopback available, such as a container with `--network none`.
 
 ```sh
-# skardas/dogecoin, branch pstb
+# skardas/dogecoin, branch pstb-v3
 python3 -B wallet-vectors/replay.py pstb core ./src/dogecoind
 
-# skardas/dogego, branch dip-pstb
+# skardas/dogego, branch dip-pstb-v3
 (cd core && go build -o ../vector-node ./cmd/dogego)
 python3 -B wallet-vectors/replay.py pstb go ./vector-node
 ```
@@ -87,14 +87,12 @@ identifies the first failure reported by that engine.
   siblings, Merkle root, migration root R, sorted key list K, approval M,
   joint signature S, record C and payment digest. Negatives include age 9,
   malformed proofs, changed signatures, input ordering and double spending.
-* **PSTB v2** uses a 40-byte body at 119, then a sweep at 130 with locktime
-  129 and legacy sighash 0x81. Compare R, M0, M, the template T0, X, Y,
-  commitment C and release digest. Two 72-byte bodies at 131 exercise
-  release at 141 and refund at 431. Check refund root F and refund digest.
-  Negatives include ages 9 and 299, incorrect sighash, locktime, sequence,
-  changed payment, control data and refund redirection.
+* **PSTB** funds three commitments at 120, sweeps two of them at 130 (two
+  legacy coins and one) with locktime 129 and legacy sighash 0x81, and refunds the third at 420.
+  Compare the body `C || P`, the key P, its root R, the template T0, X, C,
+  Y and the release and refund digests. This chain has no rejected
+  candidates yet; the node tests cover the negative cases.
 
-These are fixed interoperability examples signed using the Go test harness.
-Core independently validates the spends. The CPFP example tests block
-inclusion. It does not measure peer package relay or miner selection. This
+The P2MR and PMKB examples were signed with the Go test harness and the PSTB
+chain with the Core wallet. Both nodes independently validate the spends. This
 suite does not establish exhaustive wallet, network or code coverage.

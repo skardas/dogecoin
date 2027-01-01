@@ -166,28 +166,26 @@ def details(tx, height, label, prev, headers):
                 d = tag('DogePQ/SegWitSign/v1',bytes([suite,j])+k+spend)
                 row['clauses'].append(dict(suite=suite, key=k, pubkey=pub, sign_digest=d))
     if stacks[-1] and stacks[-1][-1] == b'\xd7':
-        pub, sig, body, _ = stacks[-1]
+        # PSTB: the witness is [signature, body, d7] and body = C || P.
+        check(len(stacks[-1]) == 3, 'PSTB witness')
+        sig, body, _ = stacks[-1]
+        check(len(body) == 80, 'PSTB body')
         root = leaf(214,body)
-        check(root == coins[-1][-32:] and body[:8] == b'PSTB'+u32(10),'PSTB program')
-        path = 'DogePQ/PSTB/v2/'
-        data = dict(body=body, C=body[8:40], root=root, Y=y, delay=number(ins[-1][2]),
+        check(root == coins[-1][-32:], 'PSTB program')
+        pub = body[32:]
+        r = policy_b(pub)
+        check(len(outs) == 1 and outs[0][1] == b'\x52\x20'+r, 'PSTB pays the migration key')
+        path = 'DogePQ/PSTB/v3/'
+        data = dict(body=body, C=body[:32], P=pub, R=r, root=root, Y=y, delay=number(ins[-1][2]),
                     mode='stateless' if sig[0]==255 else 'stateful')
         result['pstb'] = data
-        if len(body)==72:
-            data['F'] = body[40:]
         if len(ins)==1:
-            check(body[40:] == policy_b(pub) == outs[0][1][2:], 'refund root')
             data.update(refund_digest=tag(path+'Refund',G+y+coins[0]))
         else:
-            rows = b''.join(p+u32(prev[p][1])+c+vec(k) for (p,_,_),c,k in zip(ins,coins,keys))
-            auth = G+policy_b(pub)+coins[-1][:8]+u32(10)+cs(len(keys))+rows
-            m0 = tag(path+'Authorization',auth)
-            m = tag(path+'RefundPlan',m0+body[40:]) if len(body)==72 else m0
             t0 = ver+cs(len(keys))+b''.join(p+vec(s)+q for p,s,q in ins[:-1])+outvec+lock
             x = txhash(t0)
-            check(outs[-1]==(bytes(8),b'\x6a\x20'+m) and tag(path+'Record',m+x)==body[8:40], 'PSTB binding')
-            data.update(R=policy_b(pub), M0=m0, M=m, T0=t0, X=x,
-                        release_digest=tag(path+'Release',G+y+cs(len(ins))+b''.join(coins)+root))
+            check(tag(path+'Record',G+x)==body[:32], 'PSTB record')
+            data.update(T0=t0, X=x, release_digest=tag(path+'Release',G+y+cs(len(ins))+b''.join(coins)))
     if stacks[0] and stacks[0][0].startswith(b'PMKB'):
         item = stacks[0][0]
         r = Reader(item)
@@ -254,6 +252,11 @@ def document(dip):
 
 
 if __name__ == '__main__':
+    import sys
+    if len(sys.argv) == 3 and sys.argv[1] == '--write':
+        # Make <name>.json from <name>.blocks.json.gz (after a new chain is recorded).
+        (ROOT/(sys.argv[2]+'.json')).write_text(document(sys.argv[2]))
+        raise SystemExit
     for name in SCHEDULE:
         check(document(name)==(ROOT/(name+'.json')).read_text(),name+' wallet fields differ')
         print('PASS',name)

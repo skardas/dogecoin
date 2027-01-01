@@ -139,21 +139,13 @@ try:
             json.dump({"genesis": node.getblockhash(0), "commit": 118, "activation": 130, "delay": 10,
                        "txs": exports}, f)
     if os.environ.get("CORE_BLOCKS_OUT"):
-        # A v3 chain for wallet-vectors/replay.py: every block and the named PSTB transactions.
+        # The chain for wallet-vectors: every block and the names of the PSTB
+        # transactions. Then run: wallet-vectors/audit.py --write pstb
         import gzip, json
-        out = os.environ["CORE_BLOCKS_OUT"]
         blocks = [node.getblock(node.getblockhash(h), False) for h in range(1, node.getblockcount() + 1)]
-        with gzip.open(out + ".blocks.json.gz", "wt") as f:
-            json.dump({"Blocks": blocks, "Invalid": []}, f)
         names = {s1: "release-plan-1", s3: "release-plan-3", refund_txid: "refund-plan-2"}
-        txs = []
-        for txid, name in names.items():
-            t = node.gettransaction(txid)  # wallet transactions; the node has no txindex
-            txs.append({"name": name, "txid": txid, "raw": t["hex"],
-                        "height": node.getblock(t["blockhash"])["height"]})
-        with open(out + ".json", "w") as f:
-            json.dump({"dip": "pstb-v3", "activation": {"p2mrheight": 117, "pstbcommitheight": 118, "pstbheight": 130},
-                       "transactions": txs}, f, indent=1)
+        with gzip.open(os.environ["CORE_BLOCKS_OUT"], "wt") as f:
+            json.dump({"Blocks": blocks, "Names": names, "Invalid": []}, f)
     print("PASS pstb wallet", node.getblockcount())
 finally:
     node.stop()
