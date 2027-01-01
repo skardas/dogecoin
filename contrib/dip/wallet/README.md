@@ -175,10 +175,11 @@ dogecoin-cli -regtest setp2mrseed "word1 ... word12" "passphrase" '{"account":1,
 dogecoin-cli -regtest setp2mrseed "word1 ... word24" "" '{"rescan":false}'
 ```
 
-Recovery derives the receive and change keys of all four policies, rescans
-the chain and repeats until `gap` (default 20) unused keys follow the last
-used one. `next` reports the next index for each `policy/purpose`, and later
-`getnewp2mraddress` calls continue from there.
+Recovery derives the receive and change keys of all four policies and the
+policy B PSTB migration keys, rescans the chain and repeats until `gap`
+(default 20) unused keys follow the last used one. `next` reports the next
+index for each `policy/purpose`, and later `getnewp2mraddress` calls
+continue from there.
 
 Derivation path, per clause:
 
@@ -198,8 +199,15 @@ Each key has a `seed_path` in `listp2mraddresses`. Notes:
 - The account key is stored with the wallet keys, so encryption covers it.
 - Recovered keys are stateless. Stateful positions cannot be recovered from
   a mnemonic.
-- PSTB keys are derived from the seed but not recovered: their
-  records live only in wallet.dat.
+- **Stateful keys are not recovered from the seed.** The old wallet may have
+  signed with a key statefully, even in a transaction that never confirmed.
+  So a restored wallet never makes a recovered or look-ahead key stateful: a
+  new stateful key always gets a new index, past every recovered and
+  look-ahead index. Stateless keys go on from `next` and skip the indexes of
+  stateful keys. A later restore may need a larger `gap` to find coins at
+  such a stateful key.
+- PSTB migration keys are recovered, so coins moved by a sweep or a refund
+  are found again. The plans themselves live only in wallet.dat.
 
 Shared test vector: `abandon abandon abandon abandon abandon abandon abandon
 abandon abandon abandon abandon about`, no passphrase, account 0, the first
@@ -231,33 +239,41 @@ the seed state in separate records.
 
 File > Post-quantum addresses lists the P2MR keys with their policy, purpose,
 remaining stateful signatures and unspent amount. Choose a policy, optionally
-allow stateful SHRINCS, and click New address (enabled once P2MR is active).
-Copy address copies the selected address. Builds without DIP support do not
-show the menu entry.
+allow stateful SHRINCS, and click New address (enabled once P2MR is active;
+before that the dialog shows the start block and how many blocks are left,
+and it updates when blocks arrive). Changing the policy clears the stateful
+tick. Policy A (P-521) is classical, not quantum safe. Copy address copies
+the selected address. After a seed restore the list hides the unused
+look-ahead keys; the wallet still watches them. Builds without DIP support
+do not show the menu entry.
 
 Paying and spending:
 
 - The Send tab pays P2MR addresses from ordinary coins. P2MR recipients are
-  not added to the address book. The Send tab never selects P2MR coins.
+  not added to the address book. The Send tab never selects P2MR coins. Its
+  balance shows only what it can spend: no P2MR coins and no coins locked
+  in PSTB plans.
 - **Send from P2MR...** spends the wallet's confirmed P2MR coins, the same as
   `sendp2mr`. Enter a P2MR or Dogecoin address and an amount; the dialog shows
-  the fee before anything is signed. Change goes to a new policy B key.
+  the fee before anything is signed. Change goes to a new policy B key. After
+  an error the dialog stays open with your values.
 
-The top row of the dialog shows whether the wallet has a recovery phrase.
-Both buttons ask for the wallet passphrase if the wallet is encrypted, and
-both are disabled once a phrase is set (a wallet takes one phrase).
+The top row of the dialog shows whether the wallet has seed words. Both
+buttons ask for the wallet passphrase if the wallet is encrypted, and both
+are disabled once seed words are set (a wallet takes one set).
 
-- **Create seed...** creates a 24-word phrase (account 0, no BIP39
-  passphrase) and shows it once. OK is enabled only after you tick "I have
-  written down the recovery phrase". From then on New address derives keys
-  from the phrase. This is `setp2mrseed` without arguments.
-- **Restore from seed...** takes a 12 to 24 word phrase, an optional ASCII
+- **Create seed...** creates 24 seed words (account 0, no BIP39
+  passphrase) and shows them once. OK is enabled only after you tick "I have
+  written down the seed words". From then on New address derives keys
+  from them. This is `setp2mrseed` without arguments.
+- **Restore from seed...** takes 12 to 24 seed words, an optional ASCII
   passphrase, the account and the gap (default 20), then derives the receive
-  and change keys of every policy and rescans the chain. A message reports
-  how many used keys were recovered. This is `setp2mrseed "words" "pass"
-  {"account":n,"gap":n,"rescan":true}`.
+  and change keys of every policy and the PSTB migration keys, and rescans
+  the chain. A message reports how many used keys were found. After an
+  error (for example a wrong word) the dialog stays open with your values.
+  This is `setp2mrseed "words" "pass" {"account":n,"gap":n,"rescan":true}`.
 
-The phrase is kept in wallet.dat as the account key (encrypted with the
+The seed is kept in wallet.dat as the account key (encrypted with the
 wallet), not as words; it cannot be shown again later.
 
 ## 10. DogeGo interoperability

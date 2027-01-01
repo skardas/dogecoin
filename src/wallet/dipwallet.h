@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+class CCoinControl;
 class CCoinsViewCache;
 class CMutableTransaction;
 class CRPCTable;
@@ -99,9 +100,15 @@ bool SignP2MRInput(CMutableTransaction& tx, const CCoinsViewCache& view, unsigne
 UniValue EntryToJSON(const Entry& entry);
 void RegisterRPCCommands(CRPCTable& t);
 
-// True for a P2MR output paying one of this wallet's keys. Used by
-// CWallet::IsMine so balances and history include P2MR coins.
+// True for a P2MR output paying one of this wallet's keys or a watched root.
+// Used by CWallet::IsMine so balances and history include P2MR coins.
 bool IsMineScript(const CScript& script);
+// Track outputs that pay `root` although it is not a key of this wallet (PSTB
+// commitments), so the wallet also sees a funding made by someone else.
+// ListUnspent and CreateSend skip them. Branch modules add a source that
+// lists such roots when the wallet reads its P2MR records.
+void WatchRoot(const uint256& root);
+void AddWatchSource(void (*source)(std::vector<uint256>& roots));
 
 struct Unspent {
     COutPoint outpoint;
@@ -118,6 +125,17 @@ std::vector<Unspent> ListUnspent(int minconf, bool includeLocked);
 // Requires cs_main.
 void SetOutputRule(std::string (*rule)(const CScript& script));
 std::string CheckOutput(const CScript& script);
+// The same for coins spent by the legacy coin selection (PSTB: P2PKH coins
+// move only by a sweep from H_S). Requires cs_main.
+void SetInputRule(std::string (*rule)(const CScript& script));
+std::string CheckInput(const CScript& script);
+// What the legacy coin selection (the Send tab) can spend now: no P2MR coins,
+// no locked coins and no coins that the input rule refuses. `refused` gets
+// the rule's message if it refused a coin. Requires cs_main and cs_wallet.
+CAmount LegacySpendable(const CCoinControl* coinControl, std::string& refused);
+// The first input or output of a legacy wallet transaction that the rules
+// refuse, as a message, or "". Requires cs_main and cs_wallet.
+std::string CheckLegacyTx(const CTransaction& tx);
 
 // Build and sign a payment from wallet P2MR coins only. Change goes to a new
 // policy B key. The legacy coin selection is not used. Outputs, amounts and

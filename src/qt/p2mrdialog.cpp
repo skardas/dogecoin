@@ -12,6 +12,7 @@
 
 #include "base58.h"
 #include "dipaddress.h"
+#include "dipflags.h"
 #include "validation.h"
 #include "wallet/dipseed.h"
 #include "wallet/dipwallet.h"
@@ -34,13 +35,14 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QTableWidget>
+#include <QTimer>
 #include <QVBoxLayout>
 
 namespace {
 enum Column { ADDRESS, POLICY, PURPOSE, STATEFUL, AMOUNT, COLUMNS };
 
 const char* POLICY_NAMES[] = {
-    QT_TRANSLATE_NOOP("P2MRDialog", "A: P-521"),
+    QT_TRANSLATE_NOOP("P2MRDialog", "A: P-521 (classical, not quantum safe)"),
     QT_TRANSLATE_NOOP("P2MRDialog", "B: SHRINCS"),
     QT_TRANSLATE_NOOP("P2MRDialog", "C: Falcon-1024"),
     QT_TRANSLATE_NOOP("P2MRDialog", "D: SHRINCS and Falcon-1024"),
@@ -67,6 +69,11 @@ QString RootHex(const uint256& root)
     // Same byte order as listp2mraddresses.
     return QString::fromStdString(HexStr(root.begin(), root.end()));
 }
+
+QString Blocks(int n)
+{
+    return n == 1 ? QObject::tr("1 block") : QObject::tr("%1 blocks").arg(n);
+}
 } // namespace
 
 P2MRDialog::P2MRDialog(WalletModel* _model, QWidget* parent)
@@ -91,9 +98,9 @@ P2MRDialog::P2MRDialog(WalletModel* _model, QWidget* parent)
     seedStatus = new QLabel(this);
     seedStatus->setWordWrap(true);
     createSeedButton = new QPushButton(tr("Create &seed..."), this);
-    createSeedButton->setToolTip(tr("Create a 24-word recovery phrase; new P2MR keys are derived from it."));
+    createSeedButton->setToolTip(tr("Create 24 seed words; new P2MR keys come from them."));
     restoreSeedButton = new QPushButton(tr("&Restore from seed..."), this);
-    restoreSeedButton->setToolTip(tr("Enter an existing recovery phrase and recover its P2MR keys and coins."));
+    restoreSeedButton->setToolTip(tr("Enter your seed words to find their P2MR keys and coins again."));
 
     table = new QTableWidget(0, COLUMNS, this);
     table->setHorizontalHeaderLabels(QStringList() << tr("Address") << tr("Policy") << tr("Purpose")
@@ -150,22 +157,42 @@ P2MRDialog::P2MRDialog(WalletModel* _model, QWidget* parent)
     connect(createSeedButton, SIGNAL(clicked()), this, SLOT(createSeed()));
     connect(restoreSeedButton, SIGNAL(clicked()), this, SLOT(restoreSeed()));
     connect(close, SIGNAL(clicked()), this, SLOT(accept()));
+    // Follow new blocks (activation) and new payments while the dialog is open.
+    timer = new QTimer(this);
+    connect(timer, SIGNAL(timeout()), this, SLOT(pollTip()));
+    timer->start(1000);
+    if (model)
+        connect(model, SIGNAL(balanceChanged(CAmount,CAmount,CAmount,CAmount,CAmount,CAmount)), this, SLOT(refresh()));
     refresh();
+}
+
+void P2MRDialog::pollTip()
+{
+    int height;
+    {
+        LOCK(cs_main);
+        height = chainActive.Height();
+    }
+    if (height != shownHeight) refresh();
 }
 
 void P2MRDialog::refresh()
 {
     std::vector<dipwallet::Entry> entries;
     std::map<uint256, CAmount> unspent;
+    std::map<std::string, uint32_t> next;
     bool active = false;
     bool haveSeed = false;
     uint32_t account = 0;
     CAmount confirmed = 0;
+    int height = 0;
     {
         LOCK2(cs_main, pwalletMain->cs_wallet);
+        height = chainActive.Height();
         active = dipwallet::P2MRConfirmed();
         haveSeed = dipseed::HaveSeed();
         account = dipseed::Account();
+        next = dipseed::NextIndexes();
         entries = dipwallet::ListEntries();
         std::sort(entries.begin(), entries.end(), RowOrder);
         for (const dipwallet::Unspent& u : dipwallet::ListUnspent(1, false)) confirmed += u.txout.nValue;
@@ -179,23 +206,39 @@ void P2MRDialog::refresh()
     sendButton->setEnabled(active && confirmed > 0);
     createSeedButton->setEnabled(!haveSeed);
     restoreSeedButton->setEnabled(!haveSeed);
-    seedStatus->setText(haveSeed ? tr("New keys are derived from the wallet's recovery phrase (account %1).").arg(account)
-                                 : tr("No recovery phrase: new keys come from the wallet's key pool. Back up wallet.dat."));
-    status->setText(active ? QString()
-                           : tr("P2MR is not active on this network. New addresses are disabled until activation."));
+    shownHeight = height;
+    seedStatus->setText(haveSeed ? tr("New keys come from the wallet's seed words (account %1).").arg(account)
+                                 : tr("No seed words: new keys come from the wallet's key pool. Back up wallet.dat."));
+    const int64_t start = P2MRHeight();
+    if (active)
+        status->clear();
+    else if (start <= 0)
+        status->setText(tr("P2MR has no activation height on this network. New addresses are disabled."));
+    else
+        status->setText(tr("P2MR starts at block %1 (%2 from now). New addresses are disabled until then.")
+                            .arg(start).arg(Blocks(start - height)));
 
     const int unit = model && model->getOptionsModel() ? model->getOptionsModel()->getDisplayUnit() : BitcoinUnits::BTC;
     CAmount total = 0;
     const QString selected = selectedRoot();
     table->setRowCount(0);
+    int hidden = 0;
     for (const dipwallet::Entry& e : entries) {
         const uint256 root = e.Root();
+        const CAmount amount = unspent.count(root) ? unspent[root] : 0;
+        total += amount;
+        // Keys that a seed restore derived ahead and that were never handed
+        // out or paid stay hidden. The wallet still watches them.
+        const auto it = next.find(e.policy + "/" + e.purpose);
+        if (e.seedIndex >= 0 && !e.UsesStateful() && amount == 0 &&
+            (it == next.end() || (uint32_t)e.seedIndex >= it->second)) {
+            ++hidden;
+            continue;
+        }
         const int row = table->rowCount();
         table->insertRow(row);
         const QString address = e.purpose == "receive" ? QString::fromStdString(dipwallet::EncodeAddress(root))
                                                        : RootHex(root);
-        const CAmount amount = unspent.count(root) ? unspent[root] : 0;
-        total += amount;
         QString left = "-";
         if (e.UsesStateful()) left = QString::number(e.nextCounter >= 9 ? 0 : 9 - (int)e.nextCounter);
         QTableWidgetItem* item = new QTableWidgetItem(address);
@@ -208,6 +251,8 @@ void P2MRDialog::refresh()
         table->setItem(row, AMOUNT, new QTableWidgetItem(BitcoinUnits::formatWithUnit(unit, amount)));
     }
     balance->setText(tr("P2MR unspent: %1").arg(BitcoinUnits::formatWithUnit(unit, total)));
+    balance->setToolTip(hidden ? tr("%1 unused keys from the seed restore are not shown. The wallet still watches them.").arg(hidden)
+                               : QString());
     selectRoot(selected);
 }
 
@@ -234,8 +279,9 @@ void P2MRDialog::selectRoot(const QString& root)
 
 void P2MRDialog::updateStateful(int index)
 {
+    // Stateful is a choice for one address: clear it on every policy change.
     const bool supported = index == 1 || index == 3; // B or D
-    if (!supported) stateful->setChecked(false);
+    stateful->setChecked(false);
     stateful->setEnabled(supported);
 }
 
@@ -248,8 +294,10 @@ void P2MRDialog::newAddress()
     const std::string chosen(1, policies[policy->currentIndex()]);
     dipwallet::Entry entry;
     std::string error;
+    bool haveSeed = false;
     {
         LOCK2(cs_main, pwalletMain->cs_wallet);
+        haveSeed = dipseed::HaveSeed();
         if (!dipwallet::P2MRConfirmed()) error = "P2MR is not active on this network.";
         else dipwallet::NewEntry(chosen, "receive", stateful->isChecked(), entry, error);
     }
@@ -259,9 +307,14 @@ void P2MRDialog::newAddress()
     }
     refresh();
     selectRoot(RootHex(entry.Root()));
-    QMessageBox::information(this, windowTitle(),
-                             tr("New address created. Back up your wallet: the post-quantum keys are derived "
-                                "from new wallet keys."));
+    QString text = haveSeed ? tr("New address created. Its keys come from your seed words, so the seed words can "
+                                 "restore it.")
+                            : tr("New address created. Back up your wallet: the post-quantum keys come from new "
+                                 "wallet keys, not from seed words.");
+    if (entry.UsesStateful())
+        text += " " + tr("A wallet restored from the seed words uses this key only in the stateless way "
+                         "(safe, but with bigger signatures).");
+    QMessageBox::information(this, windowTitle(), text);
 }
 
 void P2MRDialog::copyAddress()
@@ -273,22 +326,29 @@ void P2MRDialog::copyAddress()
 }
 
 namespace {
-// Shows a new phrase once and asks the user to confirm it was written down.
+bool HaveSeedNow()
+{
+    LOCK(pwalletMain->cs_wallet);
+    return dipseed::HaveSeed();
+}
+
+// Shows new seed words once and asks the user to confirm they were written down.
 void ShowMnemonic(QWidget* parent, const QString& words)
 {
     QDialog dlg(parent);
-    dlg.setWindowTitle(QObject::tr("Your recovery phrase"));
+    dlg.setWindowTitle(QObject::tr("Your seed words"));
     QStringList list = words.split(' ');
     QString numbered;
+    // Fixed columns: a BIP39 word has at most 8 letters.
     for (int i = 0; i < list.size(); ++i)
-        numbered += QString("%1. %2%3").arg(i + 1, 2).arg(list[i]).arg(i % 4 == 3 ? "\n" : "    ");
+        numbered += QString("%1. %2%3").arg(i + 1, 2).arg(list[i], -8).arg(i % 4 == 3 ? "\n" : "   ");
     QLabel* warn = new QLabel(QObject::tr("Write these 24 words down in order and keep them offline. Anyone with them "
                                           "can spend your P2MR coins. They are not shown again."), &dlg);
     warn->setWordWrap(true);
     QPlainTextEdit* text = new QPlainTextEdit(numbered, &dlg);
     text->setReadOnly(true);
     text->setFont(GUIUtil::fixedPitchFont());
-    QCheckBox* done = new QCheckBox(QObject::tr("I have written down the recovery phrase"), &dlg);
+    QCheckBox* done = new QCheckBox(QObject::tr("I have written down the seed words"), &dlg);
     QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Ok, &dlg);
     buttons->button(QDialogButtonBox::Ok)->setEnabled(false);
     QObject::connect(done, SIGNAL(toggled(bool)), buttons->button(QDialogButtonBox::Ok), SLOT(setEnabled(bool)));
@@ -307,9 +367,9 @@ void ShowMnemonic(QWidget* parent, const QString& words)
 void P2MRDialog::createSeed()
 {
     if (!model) return;
-    if (QMessageBox::question(this, tr("Create recovery phrase"),
-            tr("Create a new 24-word recovery phrase for this wallet's P2MR keys? A wallet takes one phrase. "
-               "Keys created before stay valid but cannot be recovered from it."),
+    if (QMessageBox::question(this, tr("Create seed words"),
+            tr("Create 24 new seed words for this wallet's P2MR keys? A wallet can have only one set of seed words. "
+               "Keys created before stay valid but cannot be restored from them."),
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
         return;
     WalletModel::UnlockContext ctx(model->requestUnlock());
@@ -334,7 +394,7 @@ void P2MRDialog::restoreSeed()
 {
     if (!model) return;
     QDialog dlg(this);
-    dlg.setWindowTitle(tr("Restore from recovery phrase"));
+    dlg.setWindowTitle(tr("Restore from seed words"));
     QPlainTextEdit* words = new QPlainTextEdit(&dlg);
     words->setPlaceholderText(tr("12 to 24 words separated by spaces"));
     QLineEdit* passphrase = new QLineEdit(&dlg);
@@ -347,12 +407,13 @@ void P2MRDialog::restoreSeed()
     gap->setValue(20);
     gap->setToolTip(tr("How many unused keys to look past the last used one"));
     QFormLayout* form = new QFormLayout();
-    form->addRow(tr("Recovery phrase:"), words);
+    form->addRow(tr("Seed words:"), words);
     form->addRow(tr("Passphrase:"), passphrase);
     form->addRow(tr("Account:"), account);
     form->addRow(tr("Gap:"), gap);
-    QLabel* note = new QLabel(tr("The wallet derives the receive and change keys of every policy and rescans the "
-                                 "chain. This can take a while."), &dlg);
+    QLabel* note = new QLabel(tr("The wallet derives the receive and change keys of every policy and the PSTB "
+                                 "migration keys, and rescans the chain. This can take a while. Stateful keys "
+                                 "come back as stateless keys; new stateful keys get new indexes."), &dlg);
     note->setWordWrap(true);
     QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
     buttons->button(QDialogButtonBox::Ok)->setText(tr("&Restore"));
@@ -363,33 +424,40 @@ void P2MRDialog::restoreSeed()
     layout->addWidget(note);
     layout->addWidget(buttons);
     dlg.resize(560, 320);
-    if (dlg.exec() != QDialog::Accepted) return;
 
-    std::string phrase = words->toPlainText().toStdString();
-    std::string pass = passphrase->text().toStdString();
+    dipseed::SetupResult result;
+    // After an error the dialog opens again with the entered values.
+    while (true) {
+        if (dlg.exec() != QDialog::Accepted) break;
+        std::string phrase = words->toPlainText().toStdString();
+        std::string pass = passphrase->text().toStdString();
+        if (phrase.find_first_not_of(" \t\n") == std::string::npos) continue;
+        WalletModel::UnlockContext ctx(model->requestUnlock());
+        if (!ctx.isValid()) continue;
+        std::string error;
+        bool ok;
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        {
+            LOCK2(cs_main, pwalletMain->cs_wallet);
+            ok = dipseed::Setup(phrase, pass, account->value(), gap->value(), true, result, error);
+        }
+        QApplication::restoreOverrideCursor();
+        phrase.assign(phrase.size(), 0);
+        pass.assign(pass.size(), 0);
+        if (ok) {
+            words->clear();
+            passphrase->clear();
+            refresh();
+            QMessageBox::information(this, windowTitle(),
+                                     tr("Seed words set. %1 used keys found.").arg(result.recovered));
+            return;
+        }
+        QMessageBox::critical(this, windowTitle(), QString::fromStdString(error));
+        if (HaveSeedNow()) break; // the seed is set; nothing to try again
+    }
     words->clear();
     passphrase->clear();
-    if (phrase.find_first_not_of(" \t\n") == std::string::npos) return;
-    WalletModel::UnlockContext ctx(model->requestUnlock());
-    if (!ctx.isValid()) return;
-    dipseed::SetupResult result;
-    std::string error;
-    bool ok;
-    QApplication::setOverrideCursor(Qt::WaitCursor);
-    {
-        LOCK2(cs_main, pwalletMain->cs_wallet);
-        ok = dipseed::Setup(phrase, pass, account->value(), gap->value(), true, result, error);
-    }
-    QApplication::restoreOverrideCursor();
-    phrase.assign(phrase.size(), 0);
-    pass.assign(pass.size(), 0);
-    if (!ok) {
-        QMessageBox::critical(this, windowTitle(), QString::fromStdString(error));
-        return;
-    }
     refresh();
-    QMessageBox::information(this, windowTitle(),
-                             tr("Recovery phrase set. %1 used keys recovered.").arg(result.recovered));
 }
 
 void P2MRDialog::sendCoins()
@@ -428,52 +496,54 @@ void P2MRDialog::sendCoins()
     layout->addWidget(note);
     layout->addWidget(buttons);
     dlg.resize(640, 160);
-    if (dlg.exec() != QDialog::Accepted) return;
 
-    const std::string address = payTo->text().trimmed().toStdString();
-    CScript script;
-    if (!DecodeP2MR(address, script)) {
-        CBitcoinAddress legacy(address);
-        if (!legacy.IsValid()) {
-            QMessageBox::critical(this, windowTitle(), tr("Invalid address"));
-            return;
-        }
-        script = GetScriptForDestination(legacy.Get());
-    }
-    bool valid = false;
-    const CAmount value = amount->value(&valid);
-    if (!valid || value <= 0) {
-        QMessageBox::critical(this, windowTitle(), tr("Invalid amount"));
-        return;
-    }
-    const std::vector<std::pair<CScript, CAmount> > recipients{{script, value}};
     CMutableTransaction tx;
-    CAmount fee = 0;
-    std::string error;
-    bool ok;
-    {
-        LOCK2(cs_main, pwalletMain->cs_wallet);
-        ok = dipwallet::CreateSend(recipients, tx, fee, error, false);
-    }
-    if (!ok) {
+    // After an error or a cancel at the last question the dialog opens again
+    // with the entered values.
+    while (true) {
+        if (dlg.exec() != QDialog::Accepted) return;
+        const std::string address = payTo->text().trimmed().toStdString();
+        CScript script;
+        if (!DecodeP2MR(address, script)) {
+            CBitcoinAddress legacy(address);
+            if (!legacy.IsValid()) {
+                QMessageBox::critical(this, windowTitle(), tr("Invalid address"));
+                continue;
+            }
+            script = GetScriptForDestination(legacy.Get());
+        }
+        bool valid = false;
+        const CAmount value = amount->value(&valid);
+        if (!valid || value <= 0) {
+            QMessageBox::critical(this, windowTitle(), tr("Invalid amount"));
+            continue;
+        }
+        const std::vector<std::pair<CScript, CAmount> > recipients{{script, value}};
+        CAmount fee = 0;
+        std::string error;
+        bool ok;
+        {
+            LOCK2(cs_main, pwalletMain->cs_wallet);
+            ok = dipwallet::CreateSend(recipients, tx, fee, error, false);
+        }
+        if (!ok) {
+            QMessageBox::critical(this, windowTitle(), QString::fromStdString(error));
+            continue;
+        }
+        if (QMessageBox::question(this, tr("Confirm P2MR send"),
+                tr("Send %1 to %2?<br>Fee: %3<br>Total: %4")
+                    .arg(BitcoinUnits::formatWithUnit(unit, value), GUIUtil::HtmlEscape(QString::fromStdString(address)),
+                         BitcoinUnits::formatWithUnit(unit, fee), BitcoinUnits::formatWithUnit(unit, value + fee)),
+                QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
+            continue;
+        WalletModel::UnlockContext ctx(model->requestUnlock());
+        if (!ctx.isValid()) continue;
+        {
+            LOCK2(cs_main, pwalletMain->cs_wallet);
+            ok = dipwallet::CreateSend(recipients, tx, fee, error) && dipwallet::CommitSend(tx, error);
+        }
+        if (ok) break;
         QMessageBox::critical(this, windowTitle(), QString::fromStdString(error));
-        return;
-    }
-    if (QMessageBox::question(this, tr("Confirm P2MR send"),
-            tr("Send %1 to %2?<br>Fee: %3<br>Total: %4")
-                .arg(BitcoinUnits::formatWithUnit(unit, value), GUIUtil::HtmlEscape(QString::fromStdString(address)),
-                     BitcoinUnits::formatWithUnit(unit, fee), BitcoinUnits::formatWithUnit(unit, value + fee)),
-            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
-        return;
-    WalletModel::UnlockContext ctx(model->requestUnlock());
-    if (!ctx.isValid()) return;
-    {
-        LOCK2(cs_main, pwalletMain->cs_wallet);
-        ok = dipwallet::CreateSend(recipients, tx, fee, error) && dipwallet::CommitSend(tx, error);
-    }
-    if (!ok) {
-        QMessageBox::critical(this, windowTitle(), QString::fromStdString(error));
-        return;
     }
     refresh();
     QMessageBox::information(this, windowTitle(), tr("Sent. Transaction id:<br>%1").arg(QString::fromStdString(tx.GetHash().GetHex())));

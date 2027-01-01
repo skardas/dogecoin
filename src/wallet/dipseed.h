@@ -41,6 +41,9 @@ int PurposeCode(const std::string& purpose); // -1 if unknown
 // Wallet state (wallet.dat record "dipseed"). Require cs_wallet.
 bool HaveSeed();
 uint32_t Account();
+// "policy/purpose" -> the next index that a new key of that kind gets.
+// Restore look-ahead keys have an index at or past it.
+std::map<std::string, uint32_t> NextIndexes();
 // Reserve the next index of policy/purpose. False with an empty error if the
 // wallet has no seed.
 bool Reserve(const std::string& policy, const std::string& purpose, uint32_t& index, std::string& error);

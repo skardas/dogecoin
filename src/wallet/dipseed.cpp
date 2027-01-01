@@ -152,7 +152,7 @@ bool NormalizeMnemonic(const std::string& words, std::string& normalized, std::s
         for (char& c : w) c = tolower((unsigned char)c);
         const int i = WordIndex(w);
         if (i < 0) {
-            error = "Unknown mnemonic word: " + w;
+            error = "Unknown seed word: " + w;
             return false;
         }
         idx.push_back(i);
@@ -160,7 +160,7 @@ bool NormalizeMnemonic(const std::string& words, std::string& normalized, std::s
         normalized += w;
     }
     if (idx.size() < 12 || idx.size() > 24 || idx.size() % 3 != 0) {
-        error = "A mnemonic has 12, 15, 18, 21 or 24 words";
+        error = "Seed words: use 12, 15, 18, 21 or 24 words";
         return false;
     }
     const size_t totalBits = idx.size() * 11, checkBits = totalBits / 33, entBytes = (totalBits - checkBits) / 8;
@@ -169,7 +169,7 @@ bool NormalizeMnemonic(const std::string& words, std::string& normalized, std::s
         if ((idx[b / 11] >> (10 - b % 11)) & 1) ent[b / 8] |= 0x80 >> (b % 8);
     const bool ok = Encode(ent.data(), ent.size()) == normalized;
     memory_cleanse(ent.data(), ent.size());
-    if (!ok) error = "Mnemonic checksum mismatch";
+    if (!ok) error = "The seed words are not right (checksum mismatch). Check each word and the order.";
     return ok;
 }
 
@@ -186,7 +186,7 @@ bool MnemonicToSeed(const std::string& normalized, const std::string& passphrase
 {
     for (unsigned char c : passphrase) {
         if (c >= 0x80) {
-            error = "The mnemonic passphrase must be ASCII";
+            error = "The seed passphrase must use ASCII characters only";
             return false;
         }
     }
@@ -243,6 +243,12 @@ uint32_t Account()
     return Load(state) ? state.account : 0;
 }
 
+std::map<std::string, uint32_t> NextIndexes()
+{
+    SeedState state;
+    return Load(state) ? state.next : std::map<std::string, uint32_t>();
+}
+
 bool Reserve(const std::string& policy, const std::string& purpose, uint32_t& index, std::string& error)
 {
     error.clear();
@@ -290,7 +296,18 @@ std::string Path(uint32_t account, const std::string& policy, const std::string&
 }
 
 namespace {
-// Seed-derived receive and change entries with a wallet transaction output.
+// Keys that a restore derives: receive and change of every policy, and the
+// PSTB migration keys (policy B), so coins moved by a sweep are found again.
+std::vector<std::pair<std::string, std::string> > RecoveredKinds()
+{
+    std::vector<std::pair<std::string, std::string> > kinds;
+    for (const char* policy : POLICIES)
+        for (const char* purpose : {"receive", "change"}) kinds.emplace_back(policy, purpose);
+    kinds.emplace_back("B", "pstb-migration");
+    return kinds;
+}
+
+// Seed-derived entries with a wallet transaction output.
 std::map<std::string, int64_t> UsedIndexes()
 {
     std::map<uint256, dipwallet::Entry> byRoot;
@@ -359,17 +376,15 @@ bool Setup(const std::string& words, const std::string& passphrase, uint32_t acc
         while (true) {
             const std::map<std::string, int64_t> used = UsedIndexes();
             bool more = false;
-            for (const char* policy : POLICIES) {
-                for (const char* purpose : {"receive", "change"}) {
-                    const std::string k = std::string(policy) + "/" + purpose;
-                    const int64_t want = (used.count(k) ? used.at(k) + 1 : 0) + gap;
-                    for (int64_t i = derived[k]; i < want; ++i) {
-                        dipwallet::Entry e;
-                        if (!dipwallet::NewSeedEntry(policy, purpose, false, (uint32_t)i, e, error)) return false;
-                        more = true;
-                    }
-                    derived[k] = std::max(derived[k], want);
+            for (const auto& kind : RecoveredKinds()) {
+                const std::string k = kind.first + "/" + kind.second;
+                const int64_t want = (used.count(k) ? used.at(k) + 1 : 0) + gap;
+                for (int64_t i = derived[k]; i < want; ++i) {
+                    dipwallet::Entry e;
+                    if (!dipwallet::NewSeedEntry(kind.first, kind.second, false, (uint32_t)i, e, error)) return false;
+                    more = true;
                 }
+                derived[k] = std::max(derived[k], want);
             }
             if (!more) break;
             pwalletMain->ScanForWalletTransactions(chainActive.Genesis(), true);
