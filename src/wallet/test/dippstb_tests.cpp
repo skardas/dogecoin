@@ -38,9 +38,9 @@ BOOST_AUTO_TEST_CASE(pstb_parameters)
     ForceSetArg("-pstbheight", "");
 }
 
-BOOST_AUTO_TEST_CASE(pstb_v3_legacy_hash_type)
+BOOST_AUTO_TEST_CASE(pstb_legacy_hash_type)
 {
-    // v3 accepts only ALL|ANYONECANPAY (0x81) in a sweep.
+    // A sweep accepts only ALL|ANYONECANPAY (0x81) in a sweep.
     CKey key;
     key.MakeNewKey(true);
     const CPubKey pub = key.GetPubKey();
@@ -98,7 +98,7 @@ struct Fixture {
 };
 }
 
-BOOST_AUTO_TEST_CASE(pstb_v3_body_c_p)
+BOOST_AUTO_TEST_CASE(pstb_body_c_p)
 {
     SelectParams(CBaseChainParams::REGTEST);
     ForceSetArg("-p2mrheight", "117");

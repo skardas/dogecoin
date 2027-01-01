@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// DIP-PSTB v3 (handover to the migration key). Regtest validation using Core's candidate UTXO view.
+// DIP-PSTB (handover to the migration key). Regtest validation using Core's candidate UTXO view.
 // Included after the common P2MR helpers in dip.h.
 #ifndef DOGECOIN_PSTB_H
 #define DOGECOIN_PSTB_H
@@ -46,7 +46,7 @@ inline bool Refund(const CTransaction& tx, const CTxOut& funding, const uint256&
     Buffer msg;
     msg << genesis << tx.GetHash() << funding;
     return Verify(4, BodyKey(w[1]), 48, w[0].data(), w[0].size(),
-                  Hash256(msg, "DogePQ/PSTB/v3/Refund"));
+                  Hash256(msg, "DogePQ/PSTB/Refund"));
 }
 
 // Check the exact two direct pushes and ALL|ANYONECANPAY (0x81): the
@@ -72,7 +72,7 @@ inline bool Sweep(const CTransaction& tx, const CCoinsViewCache& view, int64_t a
     const auto& anchor = tx.vin.back();
     const auto& w = anchor.scriptWitness.stack;
     const int64_t mandatory = PSTBHeight();
-    // v3: the legacy keys hand the coins to the migration key. The sweep
+    // The legacy keys hand the coins to the migration key. The sweep
     // has exactly one output and it pays to that key's own root.
     if (anchor.nSequence != uint32_t(DipDelay()) || tx.vout.size() != 1 ||
         int64_t(tx.nLockTime) != mandatory - 1)
@@ -109,12 +109,12 @@ inline bool Sweep(const CTransaction& tx, const CCoinsViewCache& view, int64_t a
     base.vin.pop_back();
     Buffer record;
     record << genesis << base.GetHash();
-    if (!Match(Hash256(record, "DogePQ/PSTB/v3/Record"), w[1].data())) return false;
+    if (!Match(Hash256(record, "DogePQ/PSTB/Record"), w[1].data())) return false;
 
     // The funding coin holds 52 20 root, so D needs no separate root.
     release << funding;
     return Verify(4, BodyKey(w[1]), 48, w[0].data(), w[0].size(),
-                  Hash256(release, "DogePQ/PSTB/v3/Release"));
+                  Hash256(release, "DogePQ/PSTB/Release"));
 }
 
 // Called for every mandatory legacy spend and every protected d6 spend.

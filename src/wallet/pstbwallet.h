@@ -1,7 +1,7 @@
 // Copyright (c) 2026 The Dogecoin Core developers
 // Distributed under the MIT software license, see COPYING.
 //
-// DIP-PSTB v3 wallet steps shared by the RPCs and the GUI. Every function
+// DIP-PSTB wallet steps shared by the RPCs and the GUI. Every function
 // needs cs_main and cs_wallet; signing ones need an unlocked wallet. On
 // failure they throw the same JSONRPCError objects as the RPCs.
 #ifndef DOGECOIN_WALLET_PSTBWALLET_H
@@ -27,7 +27,7 @@ struct PSTBPlanInfo {
 };
 
 std::vector<PSTBPlanInfo> ListPSTBPlans();
-// v3: the legacy keys sign now. The one output pays to the new migration key.
+// The legacy keys sign now. The one output pays to the new migration key.
 PSTBPlanInfo PreparePSTB(const std::vector<COutPoint>& inputs, CAmount amount, bool stateful);
 // Sign a release or refund. `ready` says whether this node accepts it in the next block.
 // The release adds the commitment; fee = the commitment value.

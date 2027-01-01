@@ -16,8 +16,8 @@ The PSTB chain was recorded by the Core wallet test. To make it again, run
 `CORE_BLOCKS_OUT=wallet-vectors/pstb.blocks.json.gz contrib/dip/wallet/pstb_wallet.py ./src/dogecoind`
 on a Core build, then `python3 -B wallet-vectors/audit.py --write pstb`.
 Synthetic PSTB byte vectors are in DogeGo
-`core/consensus/pstb/testdata/dip3.txt`, with an independent standard-library
-check in `check_v3.py`.
+`core/consensus/pstb/testdata/dip.txt`, with an independent standard-library
+check in `check.py`.
 
 ## Try one wallet transaction
 

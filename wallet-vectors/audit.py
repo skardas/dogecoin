@@ -175,7 +175,7 @@ def details(tx, height, label, prev, headers):
         pub = body[32:]
         r = policy_b(pub)
         check(len(outs) == 1 and outs[0][1] == b'\x52\x20'+r, 'PSTB pays the migration key')
-        path = 'DogePQ/PSTB/v3/'
+        path = 'DogePQ/PSTB/'
         data = dict(body=body, C=body[:32], P=pub, R=r, root=root, Y=y, delay=number(ins[-1][2]),
                     mode='stateless' if sig[0]==255 else 'stateful')
         result['pstb'] = data

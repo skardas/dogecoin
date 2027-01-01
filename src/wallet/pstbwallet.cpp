@@ -1,7 +1,7 @@
 // Copyright (c) 2026 The Dogecoin Core developers
 // Distributed under the MIT software license, see COPYING.
 //
-// DIP-PSTB v3 wallet: the signed approval template, the commitment, the release and
+// DIP-PSTB wallet: the signed approval template, the commitment, the release and
 // the refund. Validation stays in pstb.h; this file only signs.
 #include "base58.h"
 #include "chain.h"
@@ -42,7 +42,7 @@ const char RECORD[] = "dippstb";
 // The plan holds the signed template (t0), the migration key's root and the
 // commitment body.
 struct Plan {
-    int32_t version = 5; // PSTB v3 with body C || P; 3 and 4 were earlier draft layouts
+    int32_t version = 6; // plan layout; 3 to 5 were earlier draft layouts
     CMutableTransaction t0;
     uint256 migrationRoot;
     int64_t amount = 0;
@@ -86,7 +86,7 @@ public:
             if (type != RECORD) continue;
             Plan p;
             value >> p;
-            if (p.version == 5) out.push_back(p); // skip plans of other PSTB versions
+            if (p.version == 6) out.push_back(p); // skip plans of other PSTB versions
         }
         cursor->close();
         return out;
@@ -130,7 +130,7 @@ Plan LoadPlan(const uint256& c)
 {
     Plan plan;
     PlanDB db;
-    if (!db.Get(c, plan) || plan.version != 5) throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown PSTB plan");
+    if (!db.Get(c, plan) || plan.version != 6) throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown PSTB plan");
     return plan;
 }
 
@@ -266,7 +266,7 @@ PSTBPlanInfo PreparePSTB(const std::vector<COutPoint>& inputs, CAmount amount, b
     }
     dip::Buffer record;
     record << Params().GetConsensus(0).hashGenesisBlock << CTransaction(t0).GetHash();
-    const uint256 c = dip::Hash256(record, "DogePQ/PSTB/v3/Record");
+    const uint256 c = dip::Hash256(record, "DogePQ/PSTB/Record");
     // body = C || P: the commitment names the migration key itself.
     const Bytes& pub = migration.clauses[0].pub;
     if (pub.size() != 48) throw JSONRPCError(RPC_WALLET_ERROR, "Migration key has the wrong size");
@@ -308,7 +308,7 @@ CMutableTransaction ReleasePSTB(const uint256& id, const COutPoint& p, CAmount& 
     for (const CTxIn& txin : tx.vin) release << view.GetOutputFor(txin);
     Bytes sig;
     std::string error;
-    if (!SignClause(migration, 0, dip::Hash256(release, "DogePQ/PSTB/v3/Release"), sig, error))
+    if (!SignClause(migration, 0, dip::Hash256(release, "DogePQ/PSTB/Release"), sig, error))
         throw JSONRPCError(RPC_WALLET_ERROR, error);
     tx.vin.back().scriptWitness.stack = {sig, plan.body, Bytes{0xd7}};
     ready = Ready(tx);
@@ -334,7 +334,7 @@ CMutableTransaction RefundPSTB(const uint256& id, const COutPoint& p, CAmount fe
     msg << Params().GetConsensus(0).hashGenesisBlock << CTransaction(tx).GetHash() << funding;
     Bytes sig;
     std::string error;
-    if (!SignClause(refundKey, 0, dip::Hash256(msg, "DogePQ/PSTB/v3/Refund"), sig, error))
+    if (!SignClause(refundKey, 0, dip::Hash256(msg, "DogePQ/PSTB/Refund"), sig, error))
         throw JSONRPCError(RPC_WALLET_ERROR, error);
     tx.vin[0].scriptWitness.stack = {sig, plan.body, Bytes{0xd7}};
     ready = Ready(tx);
@@ -377,7 +377,7 @@ UniValue pstbprepare(const JSONRPCRequest& request)
     if (request.fHelp || request.params.size() < 2 || request.params.size() > 3)
         throw std::runtime_error(
             "pstbprepare [\"txid:vout\",...] commitment ( {\"stateful\":bool} )\n"
-            "\nMake a PSTB v3 plan (DIP-PSTBv3) for the wallet's own P2PKH coins.\n"
+            "\nMake a PSTB plan (DIP-PSTB) for the wallet's own P2PKH coins.\n"
             "The legacy keys sign now (ALL|ANYONECANPAY, locktime H_S-1): one output hands all the\n"
             "coins to a new migration key. The commitment holds the hash of this signed template.\n"
             "Fund the returned address with `commitment` DOGE (best from P2MR coins), wait until\n"
@@ -424,7 +424,7 @@ UniValue pstbrelease(const JSONRPCRequest& request)
     if (request.fHelp || request.params.size() != 2)
         throw std::runtime_error(
             "pstbrelease \"plan\" \"txid:vout\"\n"
-            "\nFinish the PSTB v3 sweep for a funded commitment: add the commitment input to the\n"
+            "\nFinish the PSTB sweep for a funded commitment: add the commitment input to the\n"
             "signed template, then the migration key signs. The one output pays all the legacy\n"
             "coins to the migration key's own P2MR address; spend them from there with sendp2mr.\n"
             "The fee is the commitment value. The transaction is not broadcast. Each call uses\n"

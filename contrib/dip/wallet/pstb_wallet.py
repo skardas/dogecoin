@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Core wallet PSTB v3 on regtest: plan, commitment, release and refund.
+"""Core wallet PSTB on regtest: plan, commitment, release and refund.
 
-In v3 the legacy keys sign at release with SIGHASH_NONE (0x02). The signature
-covers every input outpoint, so it names the funded commitment. The recipient
-and the fee are chosen at release.
+The legacy keys sign at prepare with ALL|ANYONECANPAY (0x81). The one output
+pays all the coins to a new migration key in this wallet. The commitment holds
+the hash of the signed template; its value is the fee of the sweep.
 
 Usage: pstb_wallet.py ./src/dogecoind
 Set CORE_SIGNED_OUT=file.json to export releases and refunds for pstb_xverify_test.go."""
@@ -63,7 +63,7 @@ try:
     expect_error(lambda: node.pstbrelease("00" * 32, commit(p1)), "Unknown PSTB plan")
     expect_error(lambda: node.pstbrelease(p1["plan"], commit(p1), {dest: 1}), "")  # no chosen outputs
 
-    # v3 shape: 0x81 legacy signatures made at prepare, and exactly one output
+    # Sweep shape: 0x81 legacy signatures made at prepare, and exactly one output
     # that hands all the coins to the plan's migration key.
     d = node.decoderawtransaction(early["hex"])
     assert d["locktime"] == 129 and len(d["vout"]) == 1, d
