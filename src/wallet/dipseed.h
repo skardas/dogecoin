@@ -5,8 +5,8 @@
 //
 //   seed   = BIP39(mnemonic, passphrase)                 (PBKDF2-HMAC-SHA512, 2048)
 //   anchor = BIP32(seed) at m/44'/3'/account'/5'/policy'/purpose'/index'/clause'
-//            policy A..D = 0..3; purpose receive 0, change 1, pmkb 2,
-//            pstb-migration 3, pstb-refund 4; clause = position in the policy
+//            policy A..D = 0..3; purpose receive 0, change 1,
+//            pstb-migration 3 (2 and 4 are reserved)
 //   keys   = the wallet's usual derivation from the anchor private key
 //
 // The same mnemonic gives the same P2MR addresses in Core and DogeGo.

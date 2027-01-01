@@ -182,7 +182,7 @@ Derivation path, per clause:
 ```
 m/44'/3'/account'/5'/policy'/purpose'/index'/clause'
 policy:  A=0 B=1 C=2 D=3
-purpose: receive=0 change=1 pmkb=2 pstb-migration=3 pstb-refund=4
+purpose: receive=0 change=1 pstb-migration=3 (2 and 4 are reserved: older drafts used them)
 clause:  position in the policy (D: SHRINCS=0, Falcon=1)
 ```
 
@@ -195,7 +195,7 @@ Each key has a `seed_path` in `listp2mraddresses`. Notes:
 - The account key is stored with the wallet keys, so encryption covers it.
 - Recovered keys are stateless. Stateful positions cannot be recovered from
   a mnemonic.
-- PMKB and PSTB keys are derived from the seed but not recovered: their
+- PSTB keys are derived from the seed but not recovered: their
   records live only in wallet.dat.
 
 Shared test vector: `abandon abandon abandon abandon abandon abandon abandon

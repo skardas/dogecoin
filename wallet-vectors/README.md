@@ -1,16 +1,22 @@
 # Dogecoin wallet migration vectors
 
-Start with [PSTB](pstb.json) and find `cutover-sweep`. It spends three legacy
-coins and the commitment from `fund-40`. Its fee is one koinu. In the same
-block, `cpfp-child` spends a parent output and pays 10,000,000 koinu.
+Start with [PSTB](pstb.json) and find `release-plan-1`. It spends two legacy
+coins and a commitment, and pays all the legacy coins to the plan's
+migration key. Its fee is the commitment value, one DOGE.
 The transactions refer to the bundled chain. Use a fresh isolated regtest
 environment. Never broadcast these fixtures on a live network.
 
 | File | DogeGo branch | Core branch | Activation heights | Named transactions | Accepted blocks | Rejected candidates |
 |---|---|---|---|---:|---:|---:|
 | [P2MR](p2mr.json) | dip-p2mr | p2mr | P2MR 120 | 5 | 123 | 18 |
-| [PMKB](pmkb.json) | dip-pmkb | pmkb | P2MR 120, PMKB 140 | 5 | 142 | 16 |
-| [PSTB](pstb.json) | dip-pstb | pstb | P2MR 117, commit 118, enforcement 130 | 8 | 431 | 22 |
+| [PSTB](pstb.json) | dip-pstb | pstb | P2MR 117, commit 118, enforcement 130 | 3 | 421 | 0 |
+
+The PSTB chain was recorded by the Core wallet test. To make it again, run
+`CORE_BLOCKS_OUT=wallet-vectors/pstb.blocks.json.gz contrib/dip/wallet/pstb_wallet.py ./src/dogecoind`
+on a Core build, then `python3 -B wallet-vectors/audit.py --write pstb`.
+Synthetic PSTB byte vectors are in DogeGo
+`core/consensus/pstb/testdata/dip.txt`, with an independent standard-library
+check in `check.py`.
 
 ## Try one wallet transaction
 
@@ -22,7 +28,7 @@ python3 - <<'PY'
 import json
 with open("wallet-vectors/pstb.json") as f:
     txs = json.load(f)["transactions"]
-t = next(t for t in txs if t["name"] == "cutover-sweep")
+t = next(t for t in txs if t["name"] == "release-plan-1")
 print(t["txid"], t["fee_koinu"], t["pstb"]["release_digest"])
 print(t["raw"])
 PY
@@ -39,8 +45,8 @@ digests and bindings. Run the node tests for signature and consensus checks.
 
 Use the matching branch above. For Core, build with `--enable-dip-regtest`
 as described in `contrib/dip/README.md`. For DogeGo, build from `core`.
-Run each example in its own repository. Replace `pstb` with `p2mr` or
-`pmkb` for the other branches. Use a network-isolated environment with
+Run each example in its own repository. Replace `pstb` with `p2mr` for the
+P2MR branches. Use a network-isolated environment with
 loopback available, such as a container with `--network none`.
 
 ```sh
@@ -55,9 +61,7 @@ python3 -B wallet-vectors/replay.py pstb go ./vector-node
 The runner starts a temporary node, checks genesis, sets mock time, submits
 each candidate to its intended parent and checks the exact rejection and
 unchanged tip. It checks every accepted block hash, then disconnects and
-reconsiders the tip. PMKB also checks proof selection by vout and record,
-mempool admission of both sweeps, and proof availability before, during
-and after disconnecting the carrier block. A successful run prints PASS
+reconsiders the tip. A successful run prints PASS
 and the expected tip. Each `*.blocks.json.gz` contains full block hex in
 height order starting at 1, a txid-to-name map and invalid alternatives.
 
@@ -74,20 +78,12 @@ identifies the first failure reported by that engine.
 * **P2MR** covers A (P-521), B (SHRINCS), C (Falcon) and D (SHRINCS plus
   Falcon). Compare key commitments, root, spend digest and clause digests.
   Negatives change signatures, amounts, leaf data and control bytes.
-* **PMKB** publishes at 131 and 132 through a normal transaction and a
-  coinbase. Sweeps at 141 and 142 exercise multiple keys, repeated keys,
-  and stateful and stateless signatures. Compare the carrier, proof,
-  siblings, Merkle root, migration root R, sorted key list K, approval M,
-  joint signature S, record C and payment digest. Negatives include age 9,
-  malformed proofs, changed signatures, input ordering and double spending.
-* **PSTB v2** uses a 40-byte body at 119, then a sweep at 130 with locktime
-  129 and legacy sighash 0x81. Compare R, M0, M, the template T0, X, Y,
-  commitment C and release digest. Two 72-byte bodies at 131 exercise
-  release at 141 and refund at 431. Check refund root F and refund digest.
-  Negatives include ages 9 and 299, incorrect sighash, locktime, sequence,
-  changed payment, control data and refund redirection.
+* **PSTB** funds three commitments at 120, sweeps two of them at 130 (two
+  legacy coins and one) with locktime 129 and legacy sighash 0x81, and refunds the third at 420.
+  Compare the body `C || P`, the key P, its root R, the template T0, X, C,
+  Y and the release and refund digests. This chain has no rejected
+  candidates yet; the node tests cover the negative cases.
 
-These are fixed interoperability examples signed using the Go test harness.
-Core independently validates the spends. The CPFP example tests block
-inclusion. It does not measure peer package relay or miner selection. This
+The P2MR examples were signed with the Go test harness and the PSTB
+chain with the Core wallet. Both nodes independently validate the spends. This
 suite does not establish exhaustive wallet, network or code coverage.
