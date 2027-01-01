@@ -22,6 +22,7 @@
 #include "wallet/db.h"
 #include "wallet/dipsign.h"
 #include "wallet/dipwallet.h"
+#include "wallet/lkmswallet.h"
 #include "wallet/pstbwallet.h"
 #include "wallet/wallet.h"
 
@@ -120,7 +121,7 @@ void RelockPSTB()
         plans = db.All();
     }
     for (const Plan& plan : plans) {
-        if (GetPSTBState(Info(plan)) == PSTBState::REFUNDED) continue;
+        if (GetPSTBState(Info(plan)) == PSTBState::REFUNDED || lkmswallet::IsPlanCancelled(plan.C())) continue;
         for (const CTxIn& txin : plan.t0.vin) {
             const CCoins* coins = pcoinsTip->AccessCoins(txin.prevout.hash);
             if (coins && coins->IsAvailable(txin.prevout.n)) pwalletMain->LockCoin(txin.prevout);
@@ -285,6 +286,9 @@ std::string NoLegacyInputs(const CScript& script)
     if (dip::Legacy(script) && PSTBPhaseAt(chainActive.Height() + 1) == PSTBPhase::MANDATORY)
         return strprintf("From block %d legacy (P2PKH) coins can move only with a PSTB plan. "
                          "Use File > Migrate legacy coins (PSTB).", PSTBHeight());
+    // A normal spend of another coin of a key that a migration protects
+    // would show that key (Legacy Key Migration Safety).
+    if (pwalletMain) return lkmswallet::ProtectedKeyMessage(script);
     return std::string();
 }
 
@@ -300,7 +304,7 @@ UniValue Signed(const CMutableTransaction& tx, bool ready)
 
 } // namespace
 
-std::vector<PSTBPlanInfo> ListPSTBPlans()
+std::vector<PSTBPlanInfo> LoadPSTBPlans()
 {
     AssertLockHeld(cs_main);
     AssertLockHeld(pwalletMain->cs_wallet);
@@ -311,12 +315,20 @@ std::vector<PSTBPlanInfo> ListPSTBPlans()
     }
     std::vector<PSTBPlanInfo> out;
     for (const Plan& plan : plans) out.push_back(Info(plan));
-    // A refunded plan is over: free its legacy coins for a new plan, unless
-    // another plan uses them.
+    return out;
+}
+
+std::vector<PSTBPlanInfo> ListPSTBPlans()
+{
+    AssertLockHeld(cs_main);
+    AssertLockHeld(pwalletMain->cs_wallet);
+    std::vector<PSTBPlanInfo> out = LoadPSTBPlans();
+    // A refunded or cancelled plan is over: free its legacy coins for a new
+    // plan, unless another plan uses them.
     std::set<COutPoint> keep, release;
     for (const PSTBPlanInfo& info : out) {
-        const bool refunded = GetPSTBState(info) == PSTBState::REFUNDED;
-        for (const COutPoint& p : info.inputs) (refunded ? release : keep).insert(p);
+        const bool over = GetPSTBState(info) == PSTBState::REFUNDED || lkmswallet::IsPlanCancelled(info.id);
+        for (const COutPoint& p : info.inputs) (over ? release : keep).insert(p);
     }
     for (const COutPoint& p : release)
         if (!keep.count(p)) pwalletMain->UnlockCoin(p);
@@ -415,12 +427,28 @@ PSTBPlanInfo PreparePSTB(const std::vector<COutPoint>& inputs, CAmount amount, c
                 throw JSONRPCError(RPC_WALLET_ERROR, "This wallet cannot sign for the migration address");
     }
 
+    // Legacy Key Migration Safety: by default every other eligible coin of
+    // the same legacy keys joins the plan, before any key signs.
+    std::vector<COutPoint> all = inputs;
+    CAmount outputValue = options.outputValue;
+    if (!options.allowIncomplete || options.coverage) {
+        std::vector<COutPoint> added;
+        all = lkmswallet::ExpandPlanInputs(inputs, options.allowIncomplete, added, options.coverage);
+        // A given output value keeps the fee the caller meant for the given coins.
+        if (outputValue) {
+            for (const COutPoint& p : added) {
+                const CCoins* coins = pcoinsTip->AccessCoins(p.hash);
+                if (coins && coins->IsAvailable(p.n)) outputValue += coins->vout[p.n].nValue;
+            }
+        }
+    }
+
     CMutableTransaction t0;
     t0.nVersion = 2;
     t0.nLockTime = hs - 1;
     std::vector<CTxOut> spent;
     std::set<COutPoint> seen;
-    for (const COutPoint& p : inputs) {
+    for (const COutPoint& p : all) {
         if (!seen.insert(p).second) throw JSONRPCError(RPC_INVALID_PARAMETER, "Duplicate input " + p.ToString());
         const CCoins* coins = pcoinsTip->AccessCoins(p.hash);
         if (!coins || !coins->IsAvailable(p.n) || !coins->nHeight)
@@ -439,7 +467,7 @@ PSTBPlanInfo PreparePSTB(const std::vector<COutPoint>& inputs, CAmount amount, c
     // at release. A smaller output value adds the rest to the fee.
     CAmount total = 0;
     for (const CTxOut& out : spent) total += out.nValue;
-    const CAmount value = options.outputValue ? options.outputValue : total;
+    const CAmount value = outputValue ? outputValue : total;
     if (value <= 0 || value > total)
         throw JSONRPCError(RPC_INVALID_PARAMETER, "The output value must be positive and at most the sum of the coins (" +
                                                       FormatMoney(total) + " DOGE)");
@@ -478,6 +506,7 @@ PSTBPlanInfo PreparePSTB(const std::vector<COutPoint>& inputs, CAmount amount, c
         if (existing) *existing = known;
         if (known && old.body != plan.body) throw JSONRPCError(RPC_WALLET_ERROR, "A stored plan with this id differs");
         if (!db.Put(plan)) throw JSONRPCError(RPC_WALLET_ERROR, "Could not write wallet.dat");
+        lkmswallet::Invalidate();
     }
     for (const CTxIn& txin : t0.vin) pwalletMain->LockCoin(txin.prevout);
     WatchRoot(plan.Root());
@@ -485,7 +514,8 @@ PSTBPlanInfo PreparePSTB(const std::vector<COutPoint>& inputs, CAmount amount, c
     return Info(plan);
 }
 
-CMutableTransaction ReleasePSTB(const uint256& id, const COutPoint& p, CAmount& fee, bool& ready, bool replace)
+CMutableTransaction ReleasePSTB(const uint256& id, const COutPoint& p, CAmount& fee, bool& ready, bool replace,
+                                bool allowIncomplete, bool allowHighFee, UniValue* coverage)
 {
     AssertLockHeld(cs_main);
     AssertLockHeld(pwalletMain->cs_wallet);
@@ -521,6 +551,8 @@ CMutableTransaction ReleasePSTB(const uint256& id, const COutPoint& p, CAmount& 
     if (replace && chainActive.Height() + 1 < PSTBReleaseHeight(h, PSTBHeight(), DipDelay()))
         throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("A replacement must be valid now. This commitment can release from block %d.",
                                                             PSTBReleaseHeight(h, PSTBHeight(), DipDelay())));
+    // Wallet checks before the migration key signs (Legacy Key Migration Safety).
+    lkmswallet::CheckReleaseSafety(info, fee, allowIncomplete, allowHighFee, coverage);
     dip::Buffer release;
     release << Params().GetConsensus(0).hashGenesisBlock << CTransaction(tx).GetHash();
     WriteCompactSize(release, tx.vin.size());
@@ -534,13 +566,14 @@ CMutableTransaction ReleasePSTB(const uint256& id, const COutPoint& p, CAmount& 
     return tx;
 }
 
-CMutableTransaction RefundPSTB(const uint256& id, const COutPoint& p, CAmount fee, bool& ready)
+CMutableTransaction RefundPSTB(const uint256& id, const COutPoint& p, CAmount fee, bool& ready, bool allowHighFee)
 {
     AssertLockHeld(cs_main);
     AssertLockHeld(pwalletMain->cs_wallet);
     const Plan plan = LoadPlan(id);
     const CTxOut funding = Commitment(plan, p);
     if (fee < 0 || fee >= funding.nValue) throw JSONRPCError(RPC_INVALID_PARAMETER, "Fee must leave a positive refund");
+    lkmswallet::CheckRefundSafety(fee, allowHighFee);
     const int h = pcoinsTip->AccessCoins(p.hash)->nHeight;
     if (h < PSTBCommitHeight())
         throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("This commitment was confirmed in block %d, before block %d. "
@@ -705,6 +738,8 @@ PSTBState GetPSTBState(const PSTBPlanInfo& plan)
     CAmount value = 0;
     if (!FindPSTBFunding(plan, funding, height) && FindPSTBRefund(plan, refund, value)) return PSTBState::REFUNDED;
     if (cancelled) return PSTBState::CANCELLED;
+    // Cancelled by the user (cancelpstbgroup): the plan is no longer active.
+    if (lkmswallet::IsPlanCancelled(plan.id)) return PSTBState::CANCELLED;
     if (pending) return PSTBState::PENDING;
     return PSTBState::OPEN;
 }
@@ -804,7 +839,7 @@ UniValue pstbprepare(const JSONRPCRequest& request)
     if (!EnsureWalletIsAvailable(request.fHelp)) return NullUniValue;
     if (request.fHelp || request.params.size() < 2 || request.params.size() > 4)
         throw std::runtime_error(
-            "pstbprepare [\"txid:vout\",...] commitment ( {\"stateful\":bool,\"migration_address\":\"addr\",\"output_value\":n} \"migration_address\" )\n"
+            "pstbprepare [\"txid:vout\",...] commitment ( {\"stateful\":bool,\"migration_address\":\"addr\",\"output_value\":n,\"allow_incomplete\":bool} \"migration_address\" )\n"
             "\nMake a PSTB plan (DIP-PSTB) for the wallet's own P2PKH coins.\n"
             "The legacy keys sign now (ALL|ANYONECANPAY, locktime H_S-1): one output hands the coins to a\n"
             "migration key. The commitment holds the hash of this signed template.\n"
@@ -812,6 +847,10 @@ UniValue pstbprepare(const JSONRPCRequest& request)
             "both H_S and N blocks after the funding, then pstbrelease. The commitment is the sweep's fee.\n"
             "The address can be funded more than once; each funding has its own wait and refund.\n"
             "The wallet keeps the inputs locked, also across restarts.\n"
+            "Migration safety: by default the plan also takes every other eligible coin of the same legacy\n"
+            "keys (both address forms), and is refused if a coin of those keys would stay uncovered (locked\n"
+            "with lockunspent, watch-only, unconfirmed) or if the wallet cannot tell (not synced, import\n"
+            "without rescan). Use allow_incomplete to keep only the given coins; the result says so.\n"
             + HelpRequiringPassphrase() + "\n"
             "\nArguments:\n"
             "1. inputs      (array, required) P2PKH coins in signing order\n"
@@ -824,19 +863,26 @@ UniValue pstbprepare(const JSONRPCRequest& request)
             "               plans links them. A stateful key shares its signatures between all its plans.\n"
             "   \"output_value\": the value of the one output (default: the sum of the coins). A smaller value\n"
             "               adds the rest to the sweep fee and makes another template for the same coins.\n"
+            "               Coins the wallet adds are added to this value too.\n"
+            "   \"allow_incomplete\": bool, default false. Use only the given coins, even if other coins of the\n"
+            "               same legacy keys stay uncovered.\n"
             "4. migration_address (string, optional) the same as the option\n"
             "\nResult: {plan, address, scriptPubKey, amount, locktime, input_total, output_value, migration_root,\n"
             "         migration_address, stateful, stateful_remaining (stateful keys), existing (true if this\n"
-            "         template with this key was already a plan: the same commitment address)}\n");
+            "         template with this key was already a plan: the same commitment address), coverage\n"
+            "         {coverage_status, exposure_status, added_inputs, keys, allow_incomplete}}\n");
     LOCK2(cs_main, pwalletMain->cs_wallet);
     EnsureWalletIsUnlocked();
     PSTBPrepareOptions options;
+    UniValue coverage(UniValue::VOBJ);
+    options.coverage = &coverage;
     std::string address;
     if (request.params.size() > 2 && !request.params[2].isNull()) {
         const UniValue& o = request.params[2].get_obj();
         for (const std::string& k : o.getKeys())
-            if (k != "stateful" && k != "migration_address" && k != "output_value")
+            if (k != "stateful" && k != "migration_address" && k != "output_value" && k != "allow_incomplete")
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown option: " + k);
+        options.allowIncomplete = find_value(o, "allow_incomplete").isTrue();
         if (!find_value(o, "stateful").isNull()) options.stateful = find_value(o, "stateful").get_bool() ? 1 : 0;
         if (!find_value(o, "migration_address").isNull()) address = find_value(o, "migration_address").get_str();
         if (!find_value(o, "output_value").isNull()) {
@@ -876,6 +922,7 @@ UniValue pstbprepare(const JSONRPCRequest& request)
     Entry migration;
     if (info.stateful && LoadEntry(info.migrationRoot, migration)) out.pushKV("stateful_remaining", StatefulRemaining(migration));
     out.pushKV("existing", existing);
+    out.pushKV("coverage", coverage);
     return out;
 }
 
@@ -897,7 +944,7 @@ UniValue pstbrelease(const JSONRPCRequest& request)
     if (!EnsureWalletIsAvailable(request.fHelp)) return NullUniValue;
     if (request.fHelp || request.params.size() < 1 || request.params.size() > 3)
         throw std::runtime_error(
-            "pstbrelease \"plan\" ( \"txid:vout\" {\"replace\":bool} )\n"
+            "pstbrelease \"plan\" ( \"txid:vout\" {\"replace\":bool,\"allow_incomplete\":bool,\"allow_high_fee\":bool} )\n"
             "\nFinish the PSTB sweep for a funded commitment: add the commitment input to the\n"
             "signed template, then the migration key signs. The one output pays the legacy\n"
             "coins to the migration key's own P2MR address; spend them from there with sendp2mr.\n"
@@ -913,33 +960,45 @@ UniValue pstbrelease(const JSONRPCRequest& request)
             "3. options    (object, optional)\n"
             "   \"replace\": bool, default false. Replace a waiting sweep of this plan that uses another,\n"
             "              smaller commitment: the new sweep pays a higher fee. It must be valid now.\n"
-            "\nResult: {hex, txid, fee, funding, ready (valid for the next block on this chain)}\n");
+            "   \"allow_incomplete\": bool, default false. Sign although other coins of the same legacy keys\n"
+            "              are not covered by a funded plan, or the wallet cannot tell. The sweep shows the key.\n"
+            "   \"allow_high_fee\": bool, default false. Allow a fee above -maxtxfee.\n"
+            "Migration safety (default): refused before signing if a coin of the plan's legacy keys is in no\n"
+            "active plan, is only in plans without a confirmed commitment, or coverage is unknown.\n"
+            "\nResult: {hex, txid, fee, funding, ready (valid for the next block on this chain), coverage,\n"
+            "         allow_incomplete}\n");
     LOCK2(cs_main, pwalletMain->cs_wallet);
     EnsureWalletIsUnlocked();
-    bool replace = false;
+    bool replace = false, allowIncomplete = false, allowHighFee = false;
     if (request.params.size() > 2 && !request.params[2].isNull()) {
         const UniValue& o = request.params[2].get_obj();
         for (const std::string& k : o.getKeys())
-            if (k != "replace") throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown option: " + k);
+            if (k != "replace" && k != "allow_incomplete" && k != "allow_high_fee")
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown option: " + k);
         if (!find_value(o, "replace").isNull()) replace = find_value(o, "replace").get_bool();
+        allowIncomplete = find_value(o, "allow_incomplete").isTrue();
+        allowHighFee = find_value(o, "allow_high_fee").isTrue();
     }
     const uint256 id = ParsePlanId(request.params[0]);
     const COutPoint p = FundingParam(request, 1, id, false);
     bool ready = false;
     CAmount fee = 0;
-    const CMutableTransaction tx = ReleasePSTB(id, p, fee, ready, replace);
+    UniValue coverage(UniValue::VOBJ);
+    const CMutableTransaction tx = ReleasePSTB(id, p, fee, ready, replace, allowIncomplete, allowHighFee, &coverage);
     UniValue out = Signed(tx, ready);
     out.pushKV("fee", ValueFromAmount(fee));
     out.pushKV("funding", Text(p));
+    out.pushKV("coverage", coverage);
+    out.pushKV("allow_incomplete", allowIncomplete);
     return out;
 }
 
 UniValue pstbrefund(const JSONRPCRequest& request)
 {
     if (!EnsureWalletIsAvailable(request.fHelp)) return NullUniValue;
-    if (request.fHelp || request.params.size() != 3)
+    if (request.fHelp || request.params.size() < 3 || request.params.size() > 4)
         throw std::runtime_error(
-            "pstbrefund \"plan\" \"txid:vout\"|null fee\n"
+            "pstbrefund \"plan\" \"txid:vout\"|null fee ( {\"allow_high_fee\":bool} )\n"
             "\nSign the delayed refund of an unused PSTB commitment with the plan's migration key.\n"
             "The refund pays to that key's own P2MR address. Not broadcast. Each commitment has its\n"
             "own refund height (height + 30 N); a sweep with one commitment does not end the refund\n"
@@ -949,14 +1008,21 @@ UniValue pstbrefund(const JSONRPCRequest& request)
             "1. plan       (string, required) plan id\n"
             "2. outpoint   (string or null, required) the commitment \"txid:vout\"; null: the oldest\n"
             "              refundable one, else the oldest confirmed unspent one\n"
-            "3. fee        (numeric, required)\n"
+            "3. fee        (numeric, required) at most -maxtxfee unless allow_high_fee\n"
+            "4. options    (object, optional) allow_high_fee: allow a fee above -maxtxfee\n"
             "\nResult: {hex, txid, funding, ready (valid for the next block on this chain)}\n");
     LOCK2(cs_main, pwalletMain->cs_wallet);
     EnsureWalletIsUnlocked();
-    bool ready = false;
+    bool ready = false, allowHighFee = false;
+    if (request.params.size() > 3 && !request.params[3].isNull()) {
+        const UniValue& o = request.params[3].get_obj();
+        for (const std::string& k : o.getKeys())
+            if (k != "allow_high_fee") throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown option: " + k);
+        allowHighFee = find_value(o, "allow_high_fee").isTrue();
+    }
     const uint256 id = ParsePlanId(request.params[0]);
     const COutPoint p = FundingParam(request, 1, id, true);
-    const CMutableTransaction tx = RefundPSTB(id, p, AmountFromValue(request.params[2]), ready);
+    const CMutableTransaction tx = RefundPSTB(id, p, AmountFromValue(request.params[2]), ready, allowHighFee);
     UniValue out = Signed(tx, ready);
     out.pushKV("funding", Text(p));
     return out;
@@ -1018,7 +1084,7 @@ UniValue listpstbplans(const JSONRPCRequest& request)
 const CRPCCommand commands[] = {
     {"wallet", "pstbprepare", &pstbprepare, false, {"inputs", "commitment", "options", "migration_address"}},
     {"wallet", "pstbrelease", &pstbrelease, false, {"plan", "outpoint", "options"}},
-    {"wallet", "pstbrefund", &pstbrefund, false, {"plan", "outpoint", "fee"}},
+    {"wallet", "pstbrefund", &pstbrefund, false, {"plan", "outpoint", "fee", "options"}},
     {"wallet", "listpstbplans", &listpstbplans, false, {}},
 };
 } // namespace
@@ -1031,5 +1097,6 @@ void RegisterPSTBRPCCommands(CRPCTable& t)
     AddWatchSource(PlanRoots);
     SetOutputRule(NoLegacyOutputs);
     SetInputRule(NoLegacyInputs);
+    lkmswallet::RegisterLKMSRPCCommands(t);
 }
 } // namespace dipwallet

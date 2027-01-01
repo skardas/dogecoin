@@ -65,6 +65,9 @@ std::vector<void (*)()>& LoadHooks()
 }
 
 std::string (*outputRule)(const CScript& script) = nullptr;
+int (*coinFilter)(const COutPoint& p, const CScript& script) = nullptr;
+void (*importHook)(const CScript& script, bool rescanned) = nullptr;
+void (*rescanHook)() = nullptr;
 std::string (*inputRule)(const CScript& script) = nullptr;
 bool pstbEnabled = false;
 
@@ -330,6 +333,26 @@ std::string CheckOutput(const CScript& script)
 }
 
 void SetInputRule(std::string (*rule)(const CScript& script)) { inputRule = rule; }
+
+void SetCoinFilter(int (*filter)(const COutPoint& p, const CScript& script)) { coinFilter = filter; }
+
+int CoinFilter(const COutPoint& p, const CScript& script) { return coinFilter ? coinFilter(p, script) : 0; }
+
+void SetImportHooks(void (*onImport)(const CScript& script, bool rescanned), void (*onFullRescan)())
+{
+    importHook = onImport;
+    rescanHook = onFullRescan;
+}
+
+void NoteImport(const CScript& script, bool rescanned)
+{
+    if (importHook) importHook(script, rescanned);
+}
+
+void NoteFullRescan()
+{
+    if (rescanHook) rescanHook();
+}
 
 std::string CheckInput(const CScript& script)
 {

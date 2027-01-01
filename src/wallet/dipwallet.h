@@ -132,6 +132,18 @@ std::string CheckOutput(const CScript& script);
 // move only by a sweep from H_S). Requires cs_main.
 void SetInputRule(std::string (*rule)(const CScript& script));
 std::string CheckInput(const CScript& script);
+// A branch module may keep some wallet coins out of the legacy coin selection
+// (PSTB migration locks). The filter returns 0 (no change), 1 (listed but not
+// spendable) or 2 (skipped). Called from CWallet::AvailableCoins with cs_main
+// and cs_wallet held.
+void SetCoinFilter(int (*filter)(const COutPoint& p, const CScript& script));
+int CoinFilter(const COutPoint& p, const CScript& script);
+// Imports without a rescan leave the key's history unknown; a rescan from the
+// genesis block makes it known again. Called by the import RPCs and
+// CWallet::ScanForWalletTransactions.
+void SetImportHooks(void (*onImport)(const CScript& script, bool rescanned), void (*onFullRescan)());
+void NoteImport(const CScript& script, bool rescanned);
+void NoteFullRescan();
 // What the legacy coin selection (the Send tab) can spend now: no P2MR coins,
 // no locked coins and no coins that the input rule refuses. `refused` gets
 // the rule's message if it refused a coin. Requires cs_main and cs_wallet.

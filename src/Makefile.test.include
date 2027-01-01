@@ -150,7 +150,9 @@ BITCOIN_TESTS += \
   wallet/test/wallet_tests.cpp \
   wallet/test/crypto_tests.cpp
 if ENABLE_DIP_REGTEST
-BITCOIN_TESTS += wallet/test/dipsign_tests.cpp wallet/test/dippstb_tests.cpp
+BITCOIN_TESTS += wallet/test/dipsign_tests.cpp wallet/test/dippstb_tests.cpp wallet/test/lkms_tests.cpp
+LKMS_TEST_FILES = wallet/test/data/pstb_coverage.json.h
+GENERATED_TEST_FILES += $(LKMS_TEST_FILES)
 endif
 endif
 
@@ -221,6 +223,17 @@ endif
 	@{ \
 	 echo "namespace json_tests{" && \
 	 echo "static unsigned const char $(*F)[] = {" && \
+	 $(HEXDUMP) -v -e '8/1 "0x%02x, "' -e '"\n"' $< | $(SED) -e 's/0x  ,//g' && \
+	 echo "};};"; \
+	} > "$@.new" && mv -f "$@.new" "$@"
+	@echo "Generated $@"
+
+# The LKMS fixture lives in wallet-vectors/coverage, shared with DogeGo and coverage.py.
+wallet/test/data/pstb_coverage.json.h: $(top_srcdir)/wallet-vectors/coverage/pstb-coverage.json
+	@$(MKDIR_P) $(@D)
+	@{ \
+	 echo "namespace json_tests{" && \
+	 echo "static unsigned const char pstb_coverage[] = {" && \
 	 $(HEXDUMP) -v -e '8/1 "0x%02x, "' -e '"\n"' $< | $(SED) -e 's/0x  ,//g' && \
 	 echo "};};"; \
 	} > "$@.new" && mv -f "$@.new" "$@"

@@ -16,6 +16,8 @@
 #include <utility>
 #include <vector>
 
+class UniValue;
+
 namespace dipwallet {
 struct Entry;
 
@@ -38,9 +40,18 @@ struct PSTBPrepareOptions {
     bool reuse = false;         // use the existing wallet key migrationRoot
     uint256 migrationRoot;
     CAmount outputValue = 0;    // V; 0 means the sum of the legacy coins
+    // Legacy Key Migration Safety (lkmswallet.h): by default the plan gets
+    // every other eligible coin of its legacy keys too, and is refused if a
+    // coin of those keys would stay uncovered. allowIncomplete keeps the given
+    // coins only. `coverage` (optional) gets the coverage report.
+    bool allowIncomplete = false;
+    UniValue* coverage = nullptr;
 };
 
 std::vector<PSTBPlanInfo> ListPSTBPlans();
+// The same without side effects (ListPSTBPlans also unlocks the coins of
+// refunded and cancelled plans).
+std::vector<PSTBPlanInfo> LoadPSTBPlans();
 // The legacy keys sign now. The one output pays to the migration key: a new
 // one by default (best for privacy), or an existing policy B key of this
 // wallet. The same template with the same key gives the same plan again;
@@ -58,10 +69,15 @@ inline PSTBPlanInfo PreparePSTB(const std::vector<COutPoint>& inputs, CAmount am
 // the coins that the template leaves out. Both refuse before signing while a
 // transaction that spends one of the inputs waits in the mempool. With
 // `replace`, a release may replace a waiting sweep of the same plan that
-// used another, smaller commitment (a higher fee).
+// used another, smaller commitment (a higher fee). Before the migration key
+// signs, the release runs the wallet's migration safety checks
+// (lkmswallet::CheckReleaseSafety) unless allowIncomplete; a fee above
+// -maxtxfee needs allowHighFee.
 CMutableTransaction ReleasePSTB(const uint256& id, const COutPoint& funding, CAmount& fee, bool& ready,
-                                bool replace = false);
-CMutableTransaction RefundPSTB(const uint256& id, const COutPoint& funding, CAmount fee, bool& ready);
+                                bool replace = false, bool allowIncomplete = false, bool allowHighFee = false,
+                                UniValue* coverage = nullptr);
+CMutableTransaction RefundPSTB(const uint256& id, const COutPoint& funding, CAmount fee, bool& ready,
+                               bool allowHighFee = false);
 // An unspent output paying the plan's commitment that this wallet knows
 // about; height is 0 while it is unconfirmed. The oldest confirmed one wins.
 bool FindPSTBFunding(const PSTBPlanInfo& plan, COutPoint& funding, int& height);

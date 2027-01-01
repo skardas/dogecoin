@@ -268,7 +268,7 @@ if ENABLE_DIP_REGTEST
 libdogecoin_wallet_a_SOURCES += wallet/dipseed.cpp wallet/dipseed.h wallet/bip39_english.h
 endif
 if ENABLE_DIP_REGTEST
-libdogecoin_wallet_a_SOURCES += wallet/dipsign.cpp wallet/dipsign.h wallet/dipwallet.cpp wallet/dipwallet.h wallet/pstbwallet.cpp wallet/pstbwallet.h
+libdogecoin_wallet_a_SOURCES += wallet/dipsign.cpp wallet/dipsign.h wallet/dipwallet.cpp wallet/dipwallet.h wallet/pstbwallet.cpp wallet/pstbwallet.h wallet/lkms.cpp wallet/lkms.h wallet/lkmswallet.cpp wallet/lkmswallet.h
 endif
 
 # crypto primitives library

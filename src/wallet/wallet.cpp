@@ -1534,6 +1534,11 @@ void CWalletTx::GetAccountAmounts(const string& strAccount, CAmount& nReceived,
  */
 CBlockIndex* CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, bool fUpdate)
 {
+#ifdef ENABLE_DIP_REGTEST
+    // A rescan from the start: the history of imported keys is known again.
+    if (this == pwalletMain && pindexStart && pindexStart->nHeight <= 1)
+        dipwallet::NoteFullRescan();
+#endif
     CBlockIndex* ret = nullptr;
     int64_t nNow = GetTime();
     const CChainParams& chainParams = Params();
@@ -2089,9 +2094,18 @@ void CWallet::AvailableCoins(vector<COutput> &vCoins, bool fOnlyConfirmed, const
                 // P2MR coins are spent with sendp2mr, not the legacy selection.
                 if (IsP2MROutput(pcoin->tx->vout[i].scriptPubKey))
                     continue;
+                // PSTB migration locks: skip locked coins; other coins of a
+                // protected legacy key are listed but not spendable.
+                const int dipFilter = dipwallet::CoinFilter(COutPoint(wtxid, i), pcoin->tx->vout[i].scriptPubKey);
+                if (dipFilter == 2)
+                    continue;
 #endif
 
                 bool fSpendableIn = ((mine & ISMINE_SPENDABLE) != ISMINE_NO) || (coinControl && coinControl->fAllowWatchOnly && (mine & ISMINE_WATCH_SOLVABLE) != ISMINE_NO);
+#ifdef ENABLE_DIP_REGTEST
+                if (dipFilter == 1)
+                    fSpendableIn = false;
+#endif
                 bool fSolvableIn = (mine & (ISMINE_SPENDABLE | ISMINE_WATCH_SOLVABLE)) != ISMINE_NO;
 
                 vCoins.push_back(COutput(pcoin, i, nDepth, fSpendableIn, fSolvableIn));

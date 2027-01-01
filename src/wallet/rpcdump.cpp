@@ -16,6 +16,9 @@
 #include "utiltime.h"
 #include "wallet.h"
 #include "wallet/rpcutil.h"
+#ifdef ENABLE_DIP_REGTEST
+#include "wallet/dipwallet.h"
+#endif
 #include "merkleblock.h"
 #include "core_io.h"
 
@@ -152,8 +155,12 @@ UniValue importprivkey(const JSONRPCRequest& request)
         if (!pwalletMain->AddKeyPubKey(key, pubkey))
             throw JSONRPCError(RPC_WALLET_ERROR, "Error adding key to wallet");
 
+        const uint32_t nHeight = fRescan ? getHeightParamFromRequest(request, 3) : 0;
+#ifdef ENABLE_DIP_REGTEST
+        // Without a rescan from the start, the key's history is unknown to the wallet.
+        dipwallet::NoteImport(GetScriptForDestination(vchAddress), fRescan && nHeight <= 1);
+#endif
         if (fRescan) {
-            const uint32_t nHeight = getHeightParamFromRequest(request, 3);
             attemptRescanFromHeight(nHeight);
         }
     }
@@ -282,8 +289,12 @@ UniValue importaddress(const JSONRPCRequest& request)
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid Dogecoin address or script");
     }
 
+    const uint32_t nHeight = fRescan ? getHeightParamFromRequest(request, 4) : 0;
+#ifdef ENABLE_DIP_REGTEST
+    if (address.IsValid())
+        dipwallet::NoteImport(GetScriptForDestination(address.Get()), fRescan && nHeight <= 1);
+#endif
     if (fRescan) {
-        const uint32_t nHeight = getHeightParamFromRequest(request, 4);
         attemptRescanFromHeight(nHeight);
     }
 
@@ -436,8 +447,11 @@ UniValue importpubkey(const JSONRPCRequest& request)
     ImportAddress(CBitcoinAddress(pubKey.GetID()), strLabel);
     ImportScript(GetScriptForRawPubKey(pubKey), strLabel, false);
 
+    const uint32_t nHeight = fRescan ? getHeightParamFromRequest(request, 3) : 0;
+#ifdef ENABLE_DIP_REGTEST
+    dipwallet::NoteImport(GetScriptForDestination(pubKey.GetID()), fRescan && nHeight <= 1);
+#endif
     if (fRescan) {
-        const uint32_t nHeight = getHeightParamFromRequest(request, 3);
         attemptRescanFromHeight(nHeight);
     }
 
