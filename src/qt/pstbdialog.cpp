@@ -469,9 +469,11 @@ void PSTBDialog::showDetails(int i)
     if (r->state == dipwallet::PSTBState::REFUNDED)
         line(tr("Refund:"), tr("%1, %2 to the migration key; the legacy coins are free for a new plan")
                                 .arg(Outpoint(r->refund), BitcoinUnits::formatWithUnit(unit, r->refundValue)));
-    else if (r->fundingHeight == 0)
+    // Without an open funding (released, refunded, not funded) the line above
+    // says so; the commitments below show the one the sweep or refund used.
+    else if (r->funded && r->fundingHeight == 0)
         line(tr("Funding:"), tr("%1, %2, unconfirmed").arg(Outpoint(r->funding), BitcoinUnits::formatWithUnit(unit, r->fundingValue)));
-    else
+    else if (r->funded)
         line(tr("Funding:"), tr("%1, %2, block %3").arg(Outpoint(r->funding), BitcoinUnits::formatWithUnit(unit, r->fundingValue)).arg(r->fundingHeight));
     for (size_t k = 0; k < r->fundings.size(); ++k)
         line(tr("Commitment %1:").arg(k + 1), FundingText(r->fundings[k], unit));
