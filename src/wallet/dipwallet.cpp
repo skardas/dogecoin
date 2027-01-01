@@ -55,6 +55,8 @@ std::vector<void (*)()>& LoadHooks()
     return hooks;
 }
 
+std::string (*outputRule)(const CScript& script) = nullptr;
+
 class DipDB : public CDB
 {
 public:
@@ -250,6 +252,14 @@ bool IsMineScript(const CScript& script)
 }
 
 void AddLoadHook(void (*hook)()) { LoadHooks().push_back(hook); }
+
+void SetOutputRule(std::string (*rule)(const CScript& script)) { outputRule = rule; }
+
+std::string CheckOutput(const CScript& script)
+{
+    AssertLockHeld(cs_main);
+    return outputRule ? outputRule(script) : std::string();
+}
 
 void OnWalletLoaded()
 {
@@ -477,13 +487,25 @@ bool CreateSend(const std::vector<std::pair<CScript, CAmount> >& recipients,
     AssertLockHeld(pwalletMain->cs_wallet);
     CAmount target = 0;
     tx = CMutableTransaction();
+    // Cheap checks first: a transaction the node would reject must not use
+    // a change key or a stateful SHRINCS position.
     for (const auto& r : recipients) {
         if (r.second <= 0 || !MoneyRange(r.second)) {
             error = "Invalid amount";
             return false;
         }
+        error = CheckOutput(r.first);
+        if (!error.empty()) return false;
         tx.vout.push_back(CTxOut(r.second, r.first));
+        if (tx.vout.back().IsDust(nHardDustLimit)) {
+            error = "Amount is too small (dust)";
+            return false;
+        }
         target += r.second;
+        if (!MoneyRange(target)) {
+            error = "Invalid amount";
+            return false;
+        }
     }
     if (tx.vout.empty()) {
         error = "No recipients";
@@ -516,6 +538,10 @@ bool CreateSend(const std::vector<std::pair<CScript, CAmount> >& recipients,
         return false;
     }
     const CAmount change = selected - target - fee;
+    if (maxTxFee > 0 && fee + (change <= nDustLimit ? change : 0) > maxTxFee) {
+        error = "The fee is higher than the maximum fee (-maxtxfee)";
+        return false;
+    }
     if (!sign) {
         // Fee preview: reserve no change key and use no signature position.
         if (change <= nDustLimit) fee += change;

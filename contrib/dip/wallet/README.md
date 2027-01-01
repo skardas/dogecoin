@@ -113,6 +113,9 @@ It selects the largest coins first, sizes the fee for the stateless witness
 - `Insufficient P2MR funds`: the confirmed P2MR coins do not cover the
   amount and fee.
 - `walletpassphrase`: an encrypted wallet must be unlocked.
+- `dust` or `-maxtxfee`: an amount is too small, or the fee is too high.
+
+These checks run before a change key or a stateful position is used.
 
 ## 5. Spending with raw transactions
 

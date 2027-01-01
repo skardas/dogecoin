@@ -113,8 +113,15 @@ struct Unspent {
 // confirmations. Requires cs_main and cs_wallet.
 std::vector<Unspent> ListUnspent(int minconf, bool includeLocked);
 
+// A branch module may forbid some outputs in the next block (PSTB: no new
+// P2PKH outputs from H_S). The rule returns an error, or "" if allowed.
+// Requires cs_main.
+void SetOutputRule(std::string (*rule)(const CScript& script));
+std::string CheckOutput(const CScript& script);
+
 // Build and sign a payment from wallet P2MR coins only. Change goes to a new
-// policy B key. The legacy coin selection is not used.
+// policy B key. The legacy coin selection is not used. Outputs, amounts and
+// the fee are checked before a change key or a signature position is used.
 bool CreateSend(const std::vector<std::pair<CScript, CAmount> >& recipients,
                 CMutableTransaction& tx, CAmount& fee, std::string& error, bool sign = true);
 bool CommitSend(const CMutableTransaction& tx, std::string& error);
