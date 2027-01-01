@@ -34,9 +34,9 @@ const uint32_t COIN_TYPE = 3;
 const uint32_t P2MR_BRANCH = 5;
 const char RECORD[] = "dipseed";
 const char* const POLICIES[] = {"A", "B", "C", "D"};
-// Index 4 was used by an older PSTB draft for refund keys. Keep it unused so
-// the other indexes do not move.
-const char* const PURPOSES[] = {"receive", "change", "pmkb", "pstb-migration", nullptr};
+// Index 2 and index 4 were used by older drafts. Keep them unused so the
+// other indexes do not move.
+const char* const PURPOSES[] = {"receive", "change", nullptr, "pstb-migration", nullptr};
 
 struct SeedState {
     int32_t version = 1;

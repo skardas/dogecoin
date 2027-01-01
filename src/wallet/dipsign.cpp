@@ -491,19 +491,6 @@ bool FalconSign(const Bytes& sk, const uint256& msg, Bytes& sig)
     return len == 1280;
 }
 
-// ---- BIP340 helpers over secp256k1 ----
-
-uint256 Tagged(const char* tag, const std::vector<const Bytes*>& parts)
-{
-    unsigned char t[32];
-    CSHA256().Write((const unsigned char*)tag, strlen(tag)).Finalize(t);
-    CSHA256 h;
-    h.Write(t, 32).Write(t, 32);
-    for (const Bytes* p : parts) h.Write(p->data(), p->size());
-    uint256 out;
-    h.Finalize(out.begin());
-    return out;
-}
 } // namespace
 
 bool DerivePublicKey(Suite suite, const unsigned char secret[32], Bytes& pub)
@@ -555,75 +542,4 @@ bool Sign(Suite suite, const unsigned char secret[32], const Bytes& pub,
     return !sig.empty() && dip::Verify(suite, pub.data(), pub.size(), sig.data(), sig.size(), msg);
 }
 
-bool JointSign(const std::vector<std::vector<unsigned char> >& keys, const uint256& msg, unsigned char out[64])
-{
-    typedef std::unique_ptr<EC_POINT, decltype(&EC_POINT_free)> Point;
-    std::unique_ptr<EC_GROUP, decltype(&EC_GROUP_free)> group(EC_GROUP_new_by_curve_name(NID_secp256k1), EC_GROUP_free);
-    std::unique_ptr<BN_CTX, decltype(&BN_CTX_free)> ctx(BN_CTX_new(), BN_CTX_free);
-    if (!group || !ctx || keys.empty()) return false;
-    const EC_GROUP* g = group.get();
-    BN_CTX* c = ctx.get();
-    const BIGNUM* n = EC_GROUP_get0_order(g);
-
-    // Signer list: compressed points, sorted, unique (BIP327 KeyAgg input).
-    std::map<Bytes, Big> signers;
-    for (const auto& k : keys) {
-        Big x(BN_bin2bn(k.data(), k.size(), nullptr), BN_clear_free);
-        Point p(EC_POINT_new(g), EC_POINT_free);
-        Bytes compressed(33);
-        if (k.size() != 32 || !x || !p || BN_is_zero(x.get()) || BN_cmp(x.get(), n) >= 0) return false;
-        BN_set_flags(x.get(), BN_FLG_CONSTTIME);
-        if (!EC_POINT_mul(g, p.get(), x.get(), nullptr, nullptr, c) ||
-            EC_POINT_point2oct(g, p.get(), POINT_CONVERSION_COMPRESSED, compressed.data(), 33, c) != 33)
-            return false;
-        if (!signers.count(compressed)) signers.emplace(compressed, std::move(x));
-    }
-    Bytes list;
-    for (const auto& s : signers) list.insert(list.end(), s.first.begin(), s.first.end());
-    const uint256 l = Tagged("KeyAgg list", {&list});
-    const Bytes lb(l.begin(), l.end());
-
-    Big d(BN_new(), BN_clear_free), a(BN_new(), BN_clear_free), term(BN_new(), BN_clear_free);
-    if (!d || !a || !term) return false;
-    BN_zero(d.get());
-    unsigned index = 0;
-    for (const auto& s : signers) {
-        if (index++ == 1) {
-            BN_one(a.get());
-        } else {
-            const uint256 h = Tagged("KeyAgg coefficient", {&lb, &s.first});
-            if (!BN_bin2bn(h.begin(), 32, a.get())) return false;
-        }
-        if (!BN_mod_mul(term.get(), a.get(), s.second.get(), n, c) ||
-            !BN_mod_add(d.get(), d.get(), term.get(), n, c)) return false;
-    }
-    BN_set_flags(d.get(), BN_FLG_CONSTTIME);
-    Point q(EC_POINT_new(g), EC_POINT_free), r(EC_POINT_new(g), EC_POINT_free);
-    unsigned char qc[33], rc[33];
-    if (!q || !r || BN_is_zero(d.get()) || !EC_POINT_mul(g, q.get(), d.get(), nullptr, nullptr, c) ||
-        EC_POINT_point2oct(g, q.get(), POINT_CONVERSION_COMPRESSED, qc, 33, c) != 33) return false;
-    if (qc[0] == 3 && !BN_sub(d.get(), n, d.get())) return false;
-
-    // BIP340 signing with auxiliary randomness.
-    Bytes aux(32), t(32), qx(qc + 1, qc + 33), m(msg.begin(), msg.end());
-    GetStrongRandBytes(aux.data(), 32);
-    const uint256 auxHash = Tagged("BIP0340/aux", {&aux});
-    if (BN_bn2binpad(d.get(), t.data(), 32) != 32) return false;
-    for (int i = 0; i < 32; ++i) t[i] ^= auxHash.begin()[i];
-    const uint256 nonce = Tagged("BIP0340/nonce", {&t, &qx, &m});
-    memory_cleanse(t.data(), t.size());
-    Big k(BN_bin2bn(nonce.begin(), 32, nullptr), BN_clear_free), e(BN_new(), BN_clear_free), s(BN_new(), BN_clear_free);
-    if (!k || !e || !s || !BN_nnmod(k.get(), k.get(), n, c) || BN_is_zero(k.get())) return false;
-    BN_set_flags(k.get(), BN_FLG_CONSTTIME);
-    if (!EC_POINT_mul(g, r.get(), k.get(), nullptr, nullptr, c) ||
-        EC_POINT_point2oct(g, r.get(), POINT_CONVERSION_COMPRESSED, rc, 33, c) != 33) return false;
-    if (rc[0] == 3 && !BN_sub(k.get(), n, k.get())) return false;
-    Bytes rx(rc + 1, rc + 33);
-    const uint256 challenge = Tagged("BIP0340/challenge", {&rx, &qx, &m});
-    if (!BN_bin2bn(challenge.begin(), 32, e.get()) || !BN_nnmod(e.get(), e.get(), n, c) ||
-        !BN_mod_mul(s.get(), e.get(), d.get(), n, c) || !BN_mod_add(s.get(), s.get(), k.get(), n, c))
-        return false;
-    memcpy(out, rx.data(), 32);
-    return BN_bn2binpad(s.get(), out + 32, 32) == 32;
-}
 } // namespace dipsign

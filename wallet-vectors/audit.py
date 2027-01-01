@@ -186,33 +186,6 @@ def details(tx, height, label, prev, headers):
             x = txhash(t0)
             check(tag(path+'Record',G+x)==body[:32], 'PSTB record')
             data.update(T0=t0, X=x, release_digest=tag(path+'Release',G+y+cs(len(ins))+b''.join(coins)))
-    if stacks[0] and stacks[0][0].startswith(b'PMKB'):
-        item = stacks[0][0]
-        r = Reader(item)
-        r.read(4)
-        pub = r.read(48)
-        h,pos,vout = [number(r.read(4)) for _ in range(3)]
-        carrier = r.blob()
-        siblings = [r.read(32) for _ in range(r.read(1)[0])]
-        joint = r.read(64)
-        prefix = item[:r.i]
-        merkle = txhash(carrier)
-        for i,other in enumerate(siblings):
-            merkle = txhash(other+merkle if (pos>>i)&1 else merkle+other)
-        check(merkle == headers[h][36:68], 'PMKB branch')
-        unique = sorted(set(keys))
-        keylist = cs(len(unique))+b''.join(map(vec,unique))
-        first = ins[0][0]
-        m = tag('DogePQ/PMKB/Authorization',G+policy_b(pub)+first+u32(prev[first][1])+keylist)
-        c = tag('DogePQ/PMKB/Record',m+joint)
-        check(Reader(carrier).tx()[2][vout][1] == b'\x6a\x24PMKB'+c, 'PMKB binding')
-        inputs = b''.join(p+a+s for (p,_,s),a in zip(ins,coins))
-        pay = tag('DogePQ/PMKB2/Authorize',G+ver+lock+cs(len(ins))+inputs+outvec+vec(prefix))
-        result['pmkb'] = dict(carrier_txid=txhash(carrier)[::-1],proof=item[52:r.i-64],
-                              record_height=h,position=pos,vout=vout,carrier=carrier,
-                              siblings=siblings,merkle_root=merkle,public_key=pub,R=policy_b(pub),
-                              K=unique,M=m,S=joint,C=c,payment_digest=pay,
-                              mode='stateless' if item[r.i]==255 else 'stateful')
     return result
 
 

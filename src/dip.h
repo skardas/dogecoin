@@ -182,24 +182,16 @@ inline bool Check(const CTransaction& tx, const CCoinsViewCache& view, int heigh
     }
     int64_t cost = 0;
     Digests hashes;
-    bool allLegacy = true, reserved = false;
     for (unsigned i=0; i<tx.vin.size(); ++i) {
         const auto& in = tx.vin[i];
         const auto& script = view.GetOutputFor(in).scriptPubKey;
         const auto& w = in.scriptWitness.stack;
         if (Legacy(script)) {
-            if (w.empty()) continue;
-            if (relay || i || w.size() != 1 || w[0].size() < 4 || w[0].size() > 8192 ||
-                memcmp(w[0].data(),"PMKB",4)) return false;
-            reserved = true;
-        } else {
-            allLegacy = false;
-            if (IsRoot(script)) {
-                if (!Native(tx,view,i,hashes,cost,verify,relay)) return false;
-            }
+            if (!w.empty()) return false; // a P2PKH input has no witness
+        } else if (IsRoot(script)) {
+            if (!Native(tx,view,i,hashes,cost,verify,relay)) return false;
         }
     }
-    if (reserved && !allLegacy) return false;
     return Charge(budget, cost, MAX_BLOCK_COST);
 }
 } // namespace dip

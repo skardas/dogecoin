@@ -907,7 +907,7 @@ bool CWalletDB::Recover(CDBEnv& dbenv, const std::string& filename, bool fOnlyKe
                 fReadOK = ReadKeyValue(&dummyWallet, ssKey, ssValue,
                                         wss, strType, strErr);
             }
-            // Keep DIP P2MR/PMKB/PSTB records: their keys are useless without them.
+            // Keep DIP P2MR/PSTB records: their keys are useless without them.
             if (!IsKeyType(strType) && strType != "hdchain" && strType.compare(0, 3, "dip") != 0)
                 continue;
             if (!fReadOK)

@@ -16,7 +16,7 @@ import time
 
 ROOT = Path(__file__).resolve().parent
 GENESIS = '3d2160a3b5dc4a9d62e7e66a295f70313ac808440ef7400d6c0772171ce973a5'
-SCHEDULE = {'p2mr': {'p2mrheight':120}, 'pmkb': {'p2mrheight':120, 'pmkbheight':140},
+SCHEDULE = {'p2mr': {'p2mrheight':120},
             'pstb': {'p2mrheight':117, 'pstbcommitheight':118, 'pstbheight':130}}
 
 
@@ -111,19 +111,6 @@ def run(args, directory):
                         raise ValueError((case['name'],case['reason'][args.engine],reason))
                     print(h,case['name'],reason,flush=True)
                     count += 1
-                for tx in wallet['transactions']:
-                    if tx['height'] != h or 'pmkb' not in tx:
-                        continue
-                    record = tx['pmkb']
-                    proof = call('getpmkbproof', record['carrier_txid'])
-                    for selector in ({'vout':record['vout']}, {'record':record['C']}):
-                        if call('getpmkbproof', record['carrier_txid'],selector) != proof:
-                            raise ValueError('PMKB record selection failed')
-                    if (proof['proof'] != record['proof'] or proof['record'] != record['C']
-                            or proof['matures_at'] != h):
-                        raise ValueError(('PMKB proof differs',tx['name']))
-                    if call('sendrawtransaction',tx['raw']) != tx['txid'] or tx['txid'] not in call('getrawmempool'):
-                        raise ValueError(('PMKB relay failed',tx['name']))
                 reply = call('submitblock',raw)
                 tip = blockid(raw)
                 if reply is not None or call('getbestblockhash') != tip:
@@ -136,25 +123,6 @@ def run(args, directory):
             call('reconsiderblock',tip)
             if call('getbestblockhash') != tip:
                 raise ValueError('reconsider failed')
-            if args.dip == 'pmkb':
-                sweep = next(t for t in wallet['transactions'] if 'pmkb' in t)
-                record = sweep['pmkb']
-                anchor = blockid(corpus['Blocks'][record['record_height']-1])
-                call('invalidateblock',anchor)
-                if call('getbestblockhash') != blockid(corpus['Blocks'][record['record_height']-2]):
-                    raise ValueError('carrier disconnect failed')
-                try:
-                    call('getpmkbproof',record['carrier_txid'])
-                except RPCError as err:
-                    if err.args[0]['code'] != -5:
-                        raise
-                else:
-                    raise ValueError('proof served for disconnected carrier')
-                call('reconsiderblock',anchor)
-                if call('getbestblockhash') != tip:
-                    raise ValueError('carrier reconsider failed')
-                if call('getpmkbproof',record['carrier_txid'])['proof'] != record['proof']:
-                    raise ValueError('proof unavailable after reconnect')
             print('PASS',args.dip,args.engine,h,'blocks',count,'rejects, reorg',tip)
         finally:
             if proc.poll() is None:

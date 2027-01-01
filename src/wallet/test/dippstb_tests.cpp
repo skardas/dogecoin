@@ -149,4 +149,29 @@ BOOST_AUTO_TEST_CASE(pstb_body_c_p)
     SelectParams(CBaseChainParams::MAIN);
 }
 
+BOOST_AUTO_TEST_CASE(p2pkh_witness_rejected)
+{
+    // After P2MR a P2PKH input must have an empty witness.
+    SelectParams(CBaseChainParams::REGTEST);
+    ForceSetArg("-p2mrheight", "117");
+    ForceSetArg("-pstbcommitheight", "900");
+    ForceSetArg("-pstbheight", "1000");
+    CCoinsView base;
+    CCoinsViewCache view(&base);
+    uint256 hash;
+    WriteLE32(hash.begin(), 1);
+    view.ModifyNewCoins(hash, false)->vout.emplace_back(5, CScript() << OP_DUP << OP_HASH160 << dip::Bytes(20, 1) << OP_EQUALVERIFY << OP_CHECKSIG);
+    CMutableTransaction tx;
+    tx.vin.emplace_back(COutPoint(hash, 0));
+    tx.vout.emplace_back(1, CScript() << OP_2 << dip::Bytes(32, 1));
+    int64_t budget = 0;
+    BOOST_CHECK(dip::Check(CTransaction(tx), view, 420, budget, false, false));
+    tx.vin[0].scriptWitness.stack = {dip::Bytes{'P', 'M', 'K', 'B', 0}};
+    BOOST_CHECK(!dip::Check(CTransaction(tx), view, 420, budget, false, false));
+    ForceSetArg("-p2mrheight", "");
+    ForceSetArg("-pstbcommitheight", "");
+    ForceSetArg("-pstbheight", "");
+    SelectParams(CBaseChainParams::MAIN);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

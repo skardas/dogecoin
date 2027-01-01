@@ -31,10 +31,6 @@ bool DerivePublicKey(Suite suite, const unsigned char secret[32], Bytes& pub);
 bool Sign(Suite suite, const unsigned char secret[32], const Bytes& pub,
           const uint256& msg, int counter, Bytes& sig);
 
-// BIP327 untweaked KeyAgg + BIP340 signature for PMKB when the wallet holds
-// every legacy key. `keys` are 32-byte secp256k1 secret keys.
-bool JointSign(const std::vector<std::vector<unsigned char> >& keys, const uint256& msg,
-               unsigned char sig[64]);
 }
 
 #endif

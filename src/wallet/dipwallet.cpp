@@ -631,7 +631,7 @@ UniValue listp2mraddresses(const JSONRPCRequest& request)
     if (request.fHelp || request.params.size() != 0)
         throw std::runtime_error(
             "listp2mraddresses\n"
-            "\nList the wallet's P2MR keys, including PMKB and PSTB migration and refund keys.\n");
+            "\nList the wallet's P2MR keys, including PSTB migration keys.\n");
     LOCK(pwalletMain->cs_wallet);
     UniValue out(UniValue::VARR);
     for (const Entry& e : ListEntries()) out.push_back(EntryToJSON(e));
