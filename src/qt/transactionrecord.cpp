@@ -11,26 +11,12 @@
 #include "timedata.h"
 #include "wallet/wallet.h"
 #ifdef ENABLE_DIP_REGTEST
-#include "dipflags.h"
-#include "wallet/dipwallet.h"
+#include "dipgui.h"
 #endif
 
 #include <stdint.h>
 
 #include <boost/foreach.hpp>
-
-#ifdef ENABLE_DIP_REGTEST
-namespace {
-// The P2MR address of a native P2MR output, or "".
-std::string P2MRAddress(const CScript& script)
-{
-    if (!IsP2MROutput(script)) return std::string();
-    uint256 root;
-    std::copy(script.begin() + 2, script.end(), root.begin());
-    return dipwallet::EncodeAddress(root);
-}
-} // namespace
-#endif
 
 /* Return positive answer if transaction should be shown in list.
  */
@@ -83,11 +69,11 @@ QList<TransactionRecord> TransactionRecord::decomposeTransaction(const CWallet *
                     sub.address = CBitcoinAddress(address).ToString();
                 }
 #ifdef ENABLE_DIP_REGTEST
-                else if (!P2MRAddress(txout.scriptPubKey).empty())
+                else if (!dipgui::P2MRAddress(txout.scriptPubKey).empty())
                 {
                     // Received with a P2MR address (or a watched PSTB commitment)
                     sub.type = TransactionRecord::RecvWithAddress;
-                    sub.address = P2MRAddress(txout.scriptPubKey);
+                    sub.address = dipgui::P2MRAddress(txout.scriptPubKey);
                 }
 #endif
                 else
@@ -130,15 +116,12 @@ QList<TransactionRecord> TransactionRecord::decomposeTransaction(const CWallet *
             // Payment to self
             CAmount nChange = wtx.GetChange();
 
-            std::string to;
-#ifdef ENABLE_DIP_REGTEST
-            // A PSTB sweep or refund, or a payment to an own P2MR address:
-            // name the first P2MR output.
-            for (const CTxOut& txout : wtx.tx->vout)
-                if (to.empty()) to = P2MRAddress(txout.scriptPubKey);
-#endif
-            parts.append(TransactionRecord(hash, nTime, TransactionRecord::SendToSelf, to,
+            parts.append(TransactionRecord(hash, nTime, TransactionRecord::SendToSelf, "",
                             -(nDebit - nChange), nCredit - nChange));
+#ifdef ENABLE_DIP_REGTEST
+            // A PSTB sweep or refund, or a payment to an own P2MR address.
+            parts.last().address = dipgui::FirstP2MRAddress(*wtx.tx);
+#endif
             parts.last().involvesWatchAddress = involvesWatchAddress;   // maybe pass to TransactionRecord as constructor argument
         }
         else if (fAllFromMe)
@@ -175,7 +158,7 @@ QList<TransactionRecord> TransactionRecord::decomposeTransaction(const CWallet *
                     sub.type = TransactionRecord::SendToOther;
                     sub.address = mapValue["to"];
 #ifdef ENABLE_DIP_REGTEST
-                    if (sub.address.empty()) sub.address = P2MRAddress(txout.scriptPubKey);
+                    if (sub.address.empty()) sub.address = dipgui::P2MRAddress(txout.scriptPubKey);
 #endif
                 }
 

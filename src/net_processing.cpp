@@ -4,8 +4,11 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include "dipflags.h"
 #include "net_processing.h"
+#ifdef ENABLE_DIP_REGTEST
+#include "dipflags.h"
+#include "pstbrelay.h"
+#endif
 
 #include "addrman.h"
 #include "arith_uint256.h"
@@ -321,6 +324,9 @@ void FinalizeNode(NodeId nodeid, bool& fUpdateConnectionTime) {
         mapBlocksInFlight.erase(entry.hash);
     }
     EraseOrphansFor(nodeid);
+#ifdef ENABLE_DIP_REGTEST
+    pstbrelay::ForgetPeer(nodeid);
+#endif
     g_txrequest.DisconnectedPeer(nodeid);
 
     nPreferredDownload -= state->fPreferredDownload;
@@ -929,6 +935,9 @@ void PeerLogicValidation::UpdatedBlockTip(const CBlockIndex *pindexNew, const CB
     }
 
     nTimeBestReceived = GetTime();
+#ifdef ENABLE_DIP_REGTEST
+    pstbrelay::BlockConnected();
+#endif
 }
 
 void PeerLogicValidation::BlockChecked(const CBlock& block, const CValidationState& state) {
@@ -990,6 +999,10 @@ bool static AlreadyHave(const CInv& inv) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
 
             // Use pcoinsTip->HaveCoinsInCache as a quick approximation to exclude
             // requesting or processing some txs which have already been included in a block
+#ifdef ENABLE_DIP_REGTEST
+            if (pstbrelay::HaveLowFeeParent(inv.hash))
+                return true;
+#endif
             return recentRejects->contains(inv.hash) ||
                    mempool.exists(inv.hash) ||
                    mapOrphanTransactions.count(inv.hash) ||
@@ -1198,6 +1211,18 @@ void static ProcessGetData(CNode* pfrom, const Consensus::Params& consensusParam
                         push = true;
                     }
                 }
+#ifdef ENABLE_DIP_REGTEST
+                // DIP-PSTB CPFP: serve the sweep parent of a child sent to this peer.
+                if (!push) {
+                    CTransactionRef pstbParent = pstbrelay::RequestableParent(pfrom->GetId(), inv.hash);
+                    if (pstbParent) {
+                        connman.PushMessage(pfrom, msgMaker.Make(nSendFlags, NetMsgType::TX, *pstbParent));
+                        push = true;
+                    }
+                }
+                if (push)
+                    pstbrelay::TxSent(pfrom->GetId(), inv.hash);
+#endif
                 if (!push) {
                     vNotFound.push_back(inv);
                 }
@@ -1685,9 +1710,11 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
         bool fAnnounceUsingCMPCTBLOCK = false;
         uint64_t nCMPCTBLOCKVersion = 0;
         vRecv >> fAnnounceUsingCMPCTBLOCK >> nCMPCTBLOCKVersion;
+#ifdef ENABLE_DIP_REGTEST
         // In the regtest profile use headers and full witness blocks while
         // compact AuxPoW reconstruction is not interoperable across clients.
         if (P2MRScheduled()) return true;
+#endif
         if (nCMPCTBLOCKVersion == 1 || ((pfrom->GetLocalServices() & NODE_WITNESS) && nCMPCTBLOCKVersion == 2)) {
             LOCK(cs_main);
             // fProvidesHeaderAndIDs is used to "lock in" version of compact blocks we send (fWantsCmpctWitness)
@@ -2009,6 +2036,17 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
 
         std::list<CTransactionRef> lRemovedTxn;
 
+#ifdef ENABLE_DIP_REGTEST
+        // DIP-PSTB CPFP, parent first: a child of a kept low-fee sweep.
+        CTransactionRef pstbParent;
+        if (pstbrelay::ProcessChild(pfrom->GetId(), ptx, pstbParent)) {
+            if (pstbParent) {
+                RelayTransaction(*pstbParent, connman);
+                RelayTransaction(tx, connman);
+            }
+            return true;
+        }
+#endif
         if (!AlreadyHave(inv) && AcceptToMemoryPool(mempool, state, ptx, true, &fMissingInputs, &lRemovedTxn)) {
             mempool.check(pcoinsTip);
 
@@ -2075,6 +2113,26 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
                 g_txrequest.ForgetTxHash(tx.GetHash());
             }
         } else {
+#ifdef ENABLE_DIP_REGTEST
+            // DIP-PSTB CPFP, child first: a sweep refused only for its fee,
+            // tried with the orphans that spend it; else kept for a child.
+            std::vector<std::pair<CTransactionRef, NodeId> > pstbOrphans;
+            auto itPstb = mapOrphanTransactionsByPrev.find(COutPoint(tx.GetHash(), 0));
+            if (itPstb != mapOrphanTransactionsByPrev.end())
+                for (const auto& elem : itPstb->second)
+                    pstbOrphans.emplace_back(elem->second.tx, elem->second.fromPeer);
+            CTransactionRef pstbChild;
+            std::vector<uint256> pstbErase;
+            const bool fPstbAccepted = pstbrelay::ProcessParent(pfrom->GetId(), state, ptx, pstbOrphans, pstbChild, pstbErase);
+            for (const uint256& hash : pstbErase)
+                EraseOrphanTx(hash);
+            if (fPstbAccepted) {
+                EraseOrphanTx(pstbChild->GetHash());
+                RelayTransaction(tx, connman);
+                RelayTransaction(*pstbChild, connman);
+                return true;
+            }
+#endif
             if (!tx.HasWitness() && !state.CorruptionPossible()) {
                 // Do not use rejection cache for witness transactions or
                 // witness-stripped transactions, as they can have been malleated.
@@ -3289,6 +3347,10 @@ bool SendMessages(CNode* pto, CConnman& connman, const std::atomic<bool>& interr
                     CInv inv(MSG_TX, hash);
                     pto->setInventoryTxToSend.erase(hash);
                     if (filterrate) {
+#ifdef ENABLE_DIP_REGTEST
+                        // DIP-PSTB CPFP: a sweep is announced by its package fee rate.
+                        if (!pstbrelay::PackageMeetsFilter(hash, filterrate))
+#endif
                         if (txinfo.feeRate.GetFeePerK() < filterrate)
                             continue;
                     }
@@ -3343,6 +3405,10 @@ bool SendMessages(CNode* pto, CConnman& connman, const std::atomic<bool>& interr
                     if (!txinfo.tx) {
                         continue;
                     }
+#ifdef ENABLE_DIP_REGTEST
+                    // DIP-PSTB CPFP: a sweep is announced by its package fee rate.
+                    if (!filterrate || !pstbrelay::PackageMeetsFilter(hash, filterrate))
+#endif
                     if (filterrate && txinfo.feeRate.GetFeePerK() < filterrate) {
                         continue;
                     }

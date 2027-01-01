@@ -20,10 +20,9 @@
 #include "util.h"
 #include "utilmoneystr.h"
 #include "wallet.h"
-#include "dipflags.h"
 #ifdef ENABLE_DIP_REGTEST
+#include "dipflags.h"
 #include "wallet/dipwallet.h"
-namespace dipwallet { void RegisterPSTBRPCCommands(CRPCTable& t); }
 #endif
 #include "wallet/rpcutil.h"
 #include "walletdb.h"
@@ -2862,9 +2861,10 @@ UniValue fundrawtransaction(const JSONRPCRequest& request)
     if (!DecodeHexTx(tx, request.params[0].get_str(), true))
         throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "TX decode failed");
 
+#ifdef ENABLE_DIP_REGTEST
     if (HasPrematureP2MRPayment(tx))
         throw JSONRPCError(RPC_INVALID_PARAMETER, "P2MR is not active yet");
-
+#endif
     if (tx.vout.size() == 0)
         throw JSONRPCError(RPC_INVALID_PARAMETER, "TX must have at least one output");
 
@@ -3291,6 +3291,5 @@ void RegisterWalletRPCCommands(CRPCTable &t)
         t.appendCommand(commands[vcidx].name, &commands[vcidx]);
 #ifdef ENABLE_DIP_REGTEST
     dipwallet::RegisterRPCCommands(t);
-    dipwallet::RegisterPSTBRPCCommands(t);
 #endif
 }

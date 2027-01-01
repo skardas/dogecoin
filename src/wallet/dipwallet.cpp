@@ -336,7 +336,12 @@ void SetInputRule(std::string (*rule)(const CScript& script)) { inputRule = rule
 
 void SetCoinFilter(int (*filter)(const COutPoint& p, const CScript& script)) { coinFilter = filter; }
 
-int CoinFilter(const COutPoint& p, const CScript& script) { return coinFilter ? coinFilter(p, script) : 0; }
+int CoinFilter(const COutPoint& p, const CScript& script)
+{
+    // No DIP records or locks where no DIP is scheduled.
+    if (!P2MRScheduled()) return 0;
+    return coinFilter ? coinFilter(p, script) : 0;
+}
 
 void SetImportHooks(void (*onImport)(const CScript& script, bool rescanned), void (*onFullRescan)())
 {
@@ -346,11 +351,41 @@ void SetImportHooks(void (*onImport)(const CScript& script, bool rescanned), voi
 
 void NoteImport(const CScript& script, bool rescanned)
 {
+    if (!P2MRScheduled()) return;
     if (importHook) importHook(script, rescanned);
+}
+
+void CollectImportedKeys(const UniValue& data, const UniValue& result, std::vector<CScript>& scripts)
+{
+    if (!result["success"].get_bool()) return;
+    std::vector<CKeyID> ids;
+    const UniValue& spk = data["scriptPubKey"];
+    CTxDestination dest;
+    if (spk.isStr()) {
+        const std::vector<unsigned char> raw(ParseHex(spk.get_str()));
+        if (ExtractDestination(CScript(raw.begin(), raw.end()), dest) && boost::get<CKeyID>(&dest)) ids.push_back(boost::get<CKeyID>(dest));
+    } else if (spk.isObject() && spk.exists("address")) {
+        CBitcoinAddress a(spk["address"].get_str());
+        CKeyID id;
+        if (a.IsValid() && a.GetKeyID(id)) ids.push_back(id);
+    }
+    if (data.exists("pubkeys"))
+        for (const UniValue& pk : data["pubkeys"].getValues()) {
+            const std::vector<unsigned char> raw(ParseHex(pk.get_str()));
+            CPubKey pub(raw.begin(), raw.end());
+            if (pub.IsFullyValid()) ids.push_back(pub.GetID());
+        }
+    if (data.exists("keys"))
+        for (const UniValue& k : data["keys"].getValues()) {
+            CBitcoinSecret secret;
+            if (secret.SetString(k.get_str()) && secret.GetKey().IsValid()) ids.push_back(secret.GetKey().GetPubKey().GetID());
+        }
+    for (const CKeyID& id : ids) scripts.push_back(GetScriptForDestination(id));
 }
 
 void NoteFullRescan()
 {
+    if (!P2MRScheduled()) return;
     if (rescanHook) rescanHook();
 }
 
@@ -445,9 +480,24 @@ int StatefulRemaining(const Entry& entry)
     return (int)(dipsign::SHRINCS_STATEFUL_CAPACITY - std::min(entry.nextCounter, dipsign::SHRINCS_STATEFUL_CAPACITY));
 }
 
+bool SalvageAggressive(CDBEnv& dbenv, const std::string& filename)
+{
+    if (!P2MRScheduled()) return true;
+    bool intact;
+    {
+        LOCK(dbenv.cs_db);
+        Db db(dbenv.dbenv, 0);
+        intact = db.verify(filename.c_str(), NULL, NULL, 0) == 0;
+    }
+    if (intact) LogPrintf("DIP regtest: %s verifies, normal salvage\n", filename);
+    return !intact;
+}
+
 void OnWalletLoaded()
 {
-    if (!pwalletMain) return;
+    // Nothing to load where no DIP is scheduled (main, testnet, plain regtest):
+    // no state home record, no shrincs-wallets folder, no rescans.
+    if (!pwalletMain || !P2MRScheduled()) return;
     CheckStateHome();
     CScript probe = CScript() << OP_2 << std::vector<unsigned char>(32, 0);
     IsMineScript(probe); // load the root set
@@ -962,9 +1012,15 @@ const CRPCCommand commands[] = {
 };
 } // namespace
 
+void RegisterPSTBRPCCommands(CRPCTable& t); // pstbwallet.cpp
+
 void RegisterRPCCommands(CRPCTable& t)
 {
+    // The DIP RPCs exist only where a DIP is scheduled (a regtest with
+    // -p2mrheight; PSTB needs P2MR). Main and testnet never see them.
+    if (!P2MRScheduled()) return;
     for (const CRPCCommand& c : commands) t.appendCommand(c.name, &c);
     dipseed::RegisterRPCCommands(t);
+    RegisterPSTBRPCCommands(t);
 }
 } // namespace dipwallet

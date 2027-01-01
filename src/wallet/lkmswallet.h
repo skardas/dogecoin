@@ -94,6 +94,10 @@ struct GroupView {
 std::vector<GroupView> ListGroups();
 // The group of a plan, or "".
 std::string GroupOfPlan(const uint256& planId);
+// The highest total fee a migration of this plan may pay: the group's own
+// max_fee (if the plan is in a group) and -maxtxfee unless allowHighFee.
+// MAX_MONEY if neither applies. Used by createpstbcpfp for the package fee.
+CAmount PlanMaxFee(const uint256& planId, bool allowHighFee);
 // The warning shown when a migration leaves coins of its key uncovered.
 extern const char* INCOMPLETE_WARNING;
 

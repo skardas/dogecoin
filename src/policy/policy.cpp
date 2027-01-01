@@ -7,6 +7,9 @@
 // NOTE: This file is intended to be customised by the end user, and includes only local node policy logic
 
 #include "policy/policy.h"
+#ifdef ENABLE_DIP_REGTEST
+#include "dipflags.h"
+#endif
 
 #include "validation.h"
 #include "tinyformat.h"
@@ -35,10 +38,12 @@
 bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, const bool witnessEnabled)
 {
     std::vector<std::vector<unsigned char> > vSolutions;
+#ifdef ENABLE_DIP_REGTEST
     if (witnessEnabled && scriptPubKey.size() == 34 && scriptPubKey[0] == OP_2 && scriptPubKey[1] == 32) {
         whichType = TX_NONSTANDARD; // no legacy destination encoding
         return true;
     }
+#endif
     if (!Solver(scriptPubKey, whichType, vSolutions))
         return false;
 
@@ -138,8 +143,12 @@ bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
         txnouttype whichType;
         // get the scriptPubKey corresponding to this input:
         const CScript& prevScript = prev.scriptPubKey;
+#ifdef ENABLE_DIP_REGTEST
+        // A P2MR spend is checked by dip::Check, only where P2MR is scheduled.
+        // P2MRScheduled() is tested last: it needs selected chain params.
         if (prevScript.size() == 34 && prevScript[0] == OP_2 && prevScript[1] == 32 &&
-            !tx.vin[i].scriptWitness.stack.empty()) continue;
+            !tx.vin[i].scriptWitness.stack.empty() && P2MRScheduled()) continue;
+#endif
         if (!Solver(prevScript, whichType, vSolutions))
             return false;
 

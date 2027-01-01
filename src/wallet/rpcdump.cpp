@@ -155,12 +155,12 @@ UniValue importprivkey(const JSONRPCRequest& request)
         if (!pwalletMain->AddKeyPubKey(key, pubkey))
             throw JSONRPCError(RPC_WALLET_ERROR, "Error adding key to wallet");
 
-        const uint32_t nHeight = fRescan ? getHeightParamFromRequest(request, 3) : 0;
 #ifdef ENABLE_DIP_REGTEST
         // Without a rescan from the start, the key's history is unknown to the wallet.
-        dipwallet::NoteImport(GetScriptForDestination(vchAddress), fRescan && nHeight <= 1);
+        dipwallet::NoteImport(GetScriptForDestination(vchAddress), fRescan && getHeightParamFromRequest(request, 3) <= 1);
 #endif
         if (fRescan) {
+            const uint32_t nHeight = getHeightParamFromRequest(request, 3);
             attemptRescanFromHeight(nHeight);
         }
     }
@@ -289,12 +289,12 @@ UniValue importaddress(const JSONRPCRequest& request)
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid Dogecoin address or script");
     }
 
-    const uint32_t nHeight = fRescan ? getHeightParamFromRequest(request, 4) : 0;
 #ifdef ENABLE_DIP_REGTEST
     if (address.IsValid())
-        dipwallet::NoteImport(GetScriptForDestination(address.Get()), fRescan && nHeight <= 1);
+        dipwallet::NoteImport(GetScriptForDestination(address.Get()), fRescan && getHeightParamFromRequest(request, 4) <= 1);
 #endif
     if (fRescan) {
+        const uint32_t nHeight = getHeightParamFromRequest(request, 4);
         attemptRescanFromHeight(nHeight);
     }
 
@@ -447,11 +447,11 @@ UniValue importpubkey(const JSONRPCRequest& request)
     ImportAddress(CBitcoinAddress(pubKey.GetID()), strLabel);
     ImportScript(GetScriptForRawPubKey(pubKey), strLabel, false);
 
-    const uint32_t nHeight = fRescan ? getHeightParamFromRequest(request, 3) : 0;
 #ifdef ENABLE_DIP_REGTEST
-    dipwallet::NoteImport(GetScriptForDestination(pubKey.GetID()), fRescan && nHeight <= 1);
+    dipwallet::NoteImport(GetScriptForDestination(pubKey.GetID()), fRescan && getHeightParamFromRequest(request, 3) <= 1);
 #endif
     if (fRescan) {
+        const uint32_t nHeight = getHeightParamFromRequest(request, 3);
         attemptRescanFromHeight(nHeight);
     }
 
@@ -1113,7 +1113,8 @@ UniValue importmulti(const JSONRPCRequest& mainRequest)
 #ifdef ENABLE_DIP_REGTEST
     // P2PKH keys of the successful requests: their history is unknown unless
     // the scan below starts at the beginning of the chain.
-    std::vector<CScript> importedKeys;
+    std::vector<CScript> dipImported;
+    bool dipFullScan = false;
 #endif
 
     BOOST_FOREACH (const UniValue& data, requests.getValues()) {
@@ -1121,31 +1122,7 @@ UniValue importmulti(const JSONRPCRequest& mainRequest)
         const UniValue result = ProcessImport(data, timestamp);
         response.push_back(result);
 #ifdef ENABLE_DIP_REGTEST
-        if (result["success"].get_bool()) {
-            std::vector<CKeyID> ids;
-            const UniValue& spk = data["scriptPubKey"];
-            CTxDestination dest;
-            if (spk.isStr()) {
-                const std::vector<unsigned char> raw(ParseHex(spk.get_str()));
-                if (ExtractDestination(CScript(raw.begin(), raw.end()), dest) && boost::get<CKeyID>(&dest)) ids.push_back(boost::get<CKeyID>(dest));
-            } else if (spk.isObject() && spk.exists("address")) {
-                CBitcoinAddress a(spk["address"].get_str());
-                CKeyID id;
-                if (a.IsValid() && a.GetKeyID(id)) ids.push_back(id);
-            }
-            if (data.exists("pubkeys"))
-                for (const UniValue& pk : data["pubkeys"].getValues()) {
-                    const std::vector<unsigned char> raw(ParseHex(pk.get_str()));
-                    CPubKey pub(raw.begin(), raw.end());
-                    if (pub.IsFullyValid()) ids.push_back(pub.GetID());
-                }
-            if (data.exists("keys"))
-                for (const UniValue& k : data["keys"].getValues()) {
-                    CBitcoinSecret secret;
-                    if (secret.SetString(k.get_str()) && secret.GetKey().IsValid()) ids.push_back(secret.GetKey().GetPubKey().GetID());
-                }
-            for (const CKeyID& id : ids) importedKeys.push_back(GetScriptForDestination(id));
-        }
+        dipwallet::CollectImportedKeys(data, result, dipImported);
 #endif
 
         if (!fRescan) {
@@ -1163,9 +1140,6 @@ UniValue importmulti(const JSONRPCRequest& mainRequest)
         }
     }
 
-#ifdef ENABLE_DIP_REGTEST
-    bool fullScan = false;
-#endif
     if (fRescan && fRunScan && requests.size()) {
         CBlockIndex* pindex = nLowestTimestamp > minimumTimestamp ? chainActive.FindEarliestAtLeast(std::max<int64_t>(nLowestTimestamp - 7200, 0)) : chainActive.Genesis();
         CBlockIndex* scannedRange = nullptr;
@@ -1174,7 +1148,7 @@ UniValue importmulti(const JSONRPCRequest& mainRequest)
             pwalletMain->ReacceptWalletTransactions();
         }
 #ifdef ENABLE_DIP_REGTEST
-        fullScan = pindex && pindex->nHeight <= 1 && scannedRange && scannedRange->nHeight <= pindex->nHeight;
+        dipFullScan = pindex && pindex->nHeight <= 1 && scannedRange && scannedRange->nHeight <= pindex->nHeight;
 #endif
 
         if (!scannedRange || scannedRange->nHeight > pindex->nHeight) {
@@ -1200,7 +1174,7 @@ UniValue importmulti(const JSONRPCRequest& mainRequest)
         }
     }
 #ifdef ENABLE_DIP_REGTEST
-    for (const CScript& script : importedKeys) dipwallet::NoteImport(script, fullScan);
+    for (const CScript& script : dipImported) dipwallet::NoteImport(script, dipFullScan);
 #endif
 
     return response;

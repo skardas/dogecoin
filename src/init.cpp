@@ -9,14 +9,12 @@
 #endif
 
 #include "init.h"
-#include "dipflags.h"
 #ifdef ENABLE_DIP_REGTEST
-#include "script/dipverify.h"
+#include "dipinit.h"
 #ifdef ENABLE_WALLET
 #include "wallet/dipwallet.h"
 #endif
 #endif
-#include "utilstrencodings.h"
 
 #include "addrman.h"
 #include "amount.h"
@@ -1173,47 +1171,6 @@ bool AppInitParameterInteraction()
     return true;
 }
 
-// Called under the process lock before opening the block index. Replaying a
-// chain with a different deployment can change the meaning of spent outputs.
-static bool CheckDipSchedule()
-{
-    int32_t hp = 0;
-    if (IsArgSet("-p2mrheight") &&
-        (!ParseInt32(GetArg("-p2mrheight", ""), &hp) || hp <= 0 || !P2MRScheduled()))
-        return InitError("P2MR requires a DIP regtest build and positive -p2mrheight");
-    int32_t hc = 0, hs = 0;
-    if (IsArgSet("-pstbcommitheight") || IsArgSet("-pstbheight")) {
-        if (!hp || !ParseInt32(GetArg("-pstbcommitheight", ""), &hc) ||
-            !ParseInt32(GetArg("-pstbheight", ""), &hs) ||
-            hc <= hp || hs <= hc || hs - hc < DipDelay() || hs > int32_t(LOCKTIME_THRESHOLD))
-            return InitError("PSTB requires regtest P2MR, then -pstbcommitheight, then -pstbheight at least 10 blocks later (maximum 500000000)");
-    }
-    if (Params().NetworkIDString() != "regtest") return true;
-
-#ifdef ENABLE_DIP_REGTEST
-    if (hp && !dip::VerifyBackendSelfTest())
-        return InitError("Native P2MR verifier self-test failed");
-#endif
-    const fs::path path = GetDataDir() / "dip-heights";
-    std::string schedule = strprintf("p2mr=%d", hp);
-    if (hs) schedule += strprintf(" pstbcommit=%d pstb=%d", hc, hs);
-    if (fs::exists(path)) {
-        fs::ifstream file(path);
-        std::string saved;
-        if (!std::getline(file, saved) || saved != schedule || file.peek() != EOF || file.bad())
-            return InitError("DIP heights changed or missing. Restore the original flags or use a fresh regtest directory.");
-    } else if (hp) {
-        if (fs::exists(GetDataDir() / "blocks" / "index"))
-            return InitError("Use a fresh regtest directory for DIP activation");
-        const fs::path tmp = GetDataDir() / "dip-heights.tmp";
-        fs::ofstream file(tmp);
-        file << schedule << '\n';
-        file.close();
-        if (!file || !RenameOver(tmp, path)) return InitError("Could not save DIP heights");
-    }
-    return true;
-}
-
 static bool LockDataDirectory(bool probeOnly)
 {
     std::string strDataDir = GetDataDir().string();
@@ -1266,8 +1223,9 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
         return false;
     }
 
-    if (!CheckDipSchedule()) return false;
-
+#ifdef ENABLE_DIP_REGTEST
+    if (!dipinit::CheckSchedule()) return false;
+#endif
 #ifndef WIN32
     CreatePidFile(GetPidFile(), getpid());
 #endif
@@ -1689,18 +1647,20 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
         }
     }
 
-    if (P2MRScheduled() || chainparams.GetConsensus(0).vDeployments[Consensus::DEPLOYMENT_SEGWIT].nTimeout != 0) {
+    if (chainparams.GetConsensus(0).vDeployments[Consensus::DEPLOYMENT_SEGWIT].nTimeout != 0) {
         // Only advertise witness capabilities if they have a reasonable start time.
         // This allows us to have the code merged without a defined softfork, by setting its
         // end time to 0.
         // Note that setting NODE_WITNESS is never required: the only downside from not
         // doing so is that after activation, no upgraded nodes will fetch from you.
         nLocalServices = ServiceFlags(nLocalServices | NODE_WITNESS);
-        if (PSTBHeight() > 0) nLocalServices = ServiceFlags(nLocalServices | NODE_PSTB);
         // Only care about others providing witness capabilities if there is a softfork
         // defined.
         nRelevantServices = ServiceFlags(nRelevantServices | NODE_WITNESS);
     }
+#ifdef ENABLE_DIP_REGTEST
+    dipinit::AddLocalServices(nLocalServices);
+#endif
 
     // ********************************************************* Step 10: import blocks
 

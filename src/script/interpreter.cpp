@@ -3,8 +3,10 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include "dipflags.h"
 #include "interpreter.h"
+#ifdef ENABLE_DIP_REGTEST
+#include "dipflags.h"
+#endif
 
 #include "primitives/transaction.h"
 #include "crypto/ripemd160.h"
@@ -1359,6 +1361,7 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
     vector<vector<unsigned char> > stack;
     CScript scriptPubKey;
 
+#ifdef ENABLE_DIP_REGTEST
     if (flags & SCRIPT_VERIFY_P2MR) {
         if (witversion == 0) return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_WRONG_LENGTH);
         if (witversion == 2) {
@@ -1366,6 +1369,7 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
             return set_success(serror); // full transaction already checked by dip::Check
         }
     }
+#endif
     if (witversion == 0) {
         if (program.size() == 32) {
             // Version 0 segregated witness program: SHA256(CScript) inside the program, CScript + inputs in witness
@@ -1491,8 +1495,10 @@ bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, const C
         // P2SH witness program
         if (flags & SCRIPT_VERIFY_WITNESS) {
             if (pubKey2.IsWitnessProgram(witnessversion, witnessprogram)) {
+#ifdef ENABLE_DIP_REGTEST
                 if ((flags & SCRIPT_VERIFY_P2MR) && witnessversion == 2)
                     return set_error(serror, SCRIPT_ERR_WITNESS_MALLEATED_P2SH);
+#endif
                 hadWitness = true;
                 if (scriptSig != CScript() << std::vector<unsigned char>(pubKey2.begin(), pubKey2.end())) {
                     // The scriptSig must be _exactly_ a single push of the redeemScript. Otherwise we

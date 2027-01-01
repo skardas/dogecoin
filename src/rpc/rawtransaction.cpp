@@ -4,8 +4,10 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include "dipaddress.h"
 #include "base58.h"
+#ifdef ENABLE_DIP_REGTEST
+#include "dipchain.h"
+#endif
 #include "chain.h"
 #include "coins.h"
 #include "consensus/validation.h"
@@ -439,7 +441,7 @@ UniValue createrawtransaction(const JSONRPCRequest& request)
         rawTx.vin.push_back(in);
     }
 
-    set<CScript> setAddress;
+    set<CBitcoinAddress> setAddress;
     vector<string> addrList = sendTo.getKeys();
     BOOST_FOREACH(const string& name_, addrList) {
 
@@ -449,23 +451,18 @@ UniValue createrawtransaction(const JSONRPCRequest& request)
             CTxOut out(0, CScript() << OP_RETURN << data);
             rawTx.vout.push_back(out);
         } else {
+#ifdef ENABLE_DIP_REGTEST
+            if (dipchain::RawP2MROutput(name_, sendTo[name_], rawTx)) continue;
+#endif
             CBitcoinAddress address(name_);
-            CScript scriptPubKey;
-            if (!address.IsValid() && !DecodeP2MR(name_, scriptPubKey))
+            if (!address.IsValid())
                 throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, string("Invalid Dogecoin address: ")+name_);
 
-            if (scriptPubKey.empty()) {
-                scriptPubKey = GetScriptForDestination(address.Get());
-            } else {
-                LOCK(cs_main);
-                if (chainActive.Height() < P2MRHeight())
-                    throw JSONRPCError(RPC_INVALID_PARAMETER, "P2MR is not active yet");
-            }
-            if (setAddress.count(scriptPubKey))
+            if (setAddress.count(address))
                 throw JSONRPCError(RPC_INVALID_PARAMETER, string("Invalid parameter, duplicated address: ")+name_);
-            setAddress.insert(scriptPubKey);
+            setAddress.insert(address);
 
-
+            CScript scriptPubKey = GetScriptForDestination(address.Get());
             CAmount nAmount = AmountFromValue(sendTo[name_]);
 
             CTxOut out(nAmount, scriptPubKey);
@@ -694,8 +691,10 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
     // mergedTx will end up with all the signatures; it
     // starts as a clone of the rawtx:
     CMutableTransaction mergedTx(txVariants[0]);
+#ifdef ENABLE_DIP_REGTEST
     if (HasPrematureP2MRPayment(mergedTx))
         throw JSONRPCError(RPC_INVALID_PARAMETER, "P2MR is not active yet");
+#endif
 
     // Fetch previous transactions (inputs):
     CCoinsView viewDummy;

@@ -98,10 +98,6 @@ BITCOIN_CORE_H = \
   compressor.h \
   consensus/consensus.h \
   core_io.h \
-  dip.h \
-  dipaddress.h \
-  dipflags.h \
-  pstb.h \
   core_memusage.h \
   cuckoocache.h \
   dogecoin.cpp \
@@ -235,10 +231,6 @@ libdogecoin_server_a_SOURCES = \
   versionbits.cpp \
   $(BITCOIN_CORE_H)
 
-if ENABLE_DIP_REGTEST
-libdogecoin_server_a_SOURCES += script/dipverify.cpp script/dipverify.h script/dip_kat.h script/shrincs.cpp script/shrincs.h
-endif
-
 if ENABLE_ZMQ
 libdogecoin_zmq_a_CPPFLAGS = $(BITCOIN_INCLUDES) $(ZMQ_CFLAGS)
 libdogecoin_zmq_a_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
@@ -263,13 +255,6 @@ libdogecoin_wallet_a_SOURCES = \
   wallet/walletdb.cpp \
   policy/rbf.cpp \
   $(BITCOIN_CORE_H)
-
-if ENABLE_DIP_REGTEST
-libdogecoin_wallet_a_SOURCES += wallet/dipseed.cpp wallet/dipseed.h wallet/bip39_english.h
-endif
-if ENABLE_DIP_REGTEST
-libdogecoin_wallet_a_SOURCES += wallet/dipsign.cpp wallet/dipsign.h wallet/dipwallet.cpp wallet/dipwallet.h wallet/pstbwallet.cpp wallet/pstbwallet.h wallet/lkms.cpp wallet/lkms.h wallet/lkmswallet.cpp wallet/lkmswallet.h
-endif
 
 # crypto primitives library
 crypto_libdogecoin_crypto_a_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_CONFIG_INCLUDES)
@@ -564,4 +549,8 @@ endif
 
 if ENABLE_QT_TESTS
 include Makefile.qttest.include
+endif
+
+if ENABLE_DIP_REGTEST
+include Makefile.dip.include
 endif

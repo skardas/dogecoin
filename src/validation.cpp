@@ -40,8 +40,10 @@
 #include "validationinterface.h"
 #include "versionbits.h"
 #include "warnings.h"
-#include "dip.h"
-#include "dipflags.h"
+#ifdef ENABLE_DIP_REGTEST
+#include "dipchain.h"
+#include "pstbpackage.h"
+#endif
 
 #include <atomic>
 #include <sstream>
@@ -625,12 +627,9 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
 
     // Reject transactions with witness before segregated witness activates (override with -prematurewitness)
     bool witnessEnabled = IsWitnessEnabled(chainActive.Tip(), Params().GetConsensus(chainActive.Height()));
-    // Relay policy only. Historical blocks may contain unprotected v2 outputs.
-    if (!witnessEnabled && P2MRScheduled()) {
-        for (const auto& out : tx.vout)
-            if (dip::IsRoot(out.scriptPubKey))
-                return state.DoS(0, false, REJECT_NONSTANDARD, "premature-p2mr-output");
-    }
+#ifdef ENABLE_DIP_REGTEST
+    if (!dipchain::MempoolPremature(tx, witnessEnabled, state)) return false;
+#endif
     if (!GetBoolArg("-prematurewitness",false) && tx.HasWitness() && !witnessEnabled) {
         return state.DoS(0, false, REJECT_NONSTANDARD, "no-witness-yet", true);
     }
@@ -748,11 +747,9 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
             return state.DoS(0, false, REJECT_NONSTANDARD, "non-BIP68-final");
         }
 
-        if (witnessEnabled) {
-            int64_t budget = 0;
-            if (!dip::Check(tx, view, chainActive.Height()+1, budget, false, true))
-                return state.Invalid(false, REJECT_INVALID, "bad-dip-spend");
-        }
+#ifdef ENABLE_DIP_REGTEST
+        if (!dipchain::MempoolFrame(tx, view, witnessEnabled, state)) return false;
+#endif
         // Check for non-standard pay-to-script-hash in inputs
         if (fRequireStandard && !AreInputsStandard(tx, view))
             return state.Invalid(false, REJECT_NONSTANDARD, "bad-txns-nonstandard-inputs");
@@ -996,13 +993,9 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
         // Check against previous transactions
         // This is done last to help prevent CPU exhaustion denial-of-service attacks.
         PrecomputedTransactionData txdata(tx);
-        // Keep expensive signature checks behind the fee and replacement checks.
-        if (witnessEnabled) {
-            int64_t checked = 0;
-            if (!dip::Check(tx, view, chainActive.Height()+1, checked, true, true))
-                return state.Invalid(false, REJECT_INVALID, "bad-dip-spend");
-            scriptVerifyFlags |= SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_P2SH;
-        }
+#ifdef ENABLE_DIP_REGTEST
+        if (!dipchain::MempoolVerify(tx, view, witnessEnabled, scriptVerifyFlags, state)) return false;
+#endif
         if (!CheckInputs(tx, state, view, true, scriptVerifyFlags, true, txdata)) {
             // SCRIPT_VERIFY_CLEANSTACK requires SCRIPT_VERIFY_WITNESS, so we
             // need to turn both off, and compare against just turning off CLEANSTACK
@@ -1061,6 +1054,10 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
         }
     }
 
+#ifdef ENABLE_DIP_REGTEST
+    // DIP-PSTB CPFP: a package member is announced once both are in.
+    if (!pstbpackage::HoldNotification(hash))
+#endif
     GetMainSignals().SyncTransaction(tx, NULL, CMainSignals::SYNC_TRANSACTION_NOT_IN_BLOCK);
 
     return true;
@@ -1929,23 +1926,14 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
         nLockTimeFlags |= LOCKTIME_VERIFY_SEQUENCE;
     }
 
-    // The opt-in regtest profile activates BIP68 and BIP147 at H_P.
-    // BIP112 and BIP113 keep their existing deployment conditions.
+    // Start enforcing WITNESS rules using versionbits logic.
     if (IsWitnessEnabled(pindex->pprev, consensus)) {
-        nLockTimeFlags |= LOCKTIME_VERIFY_SEQUENCE;
-        flags |= SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_NULLDUMMY;
-        // Price the entire candidate before queueing any script checks.
-        CCoinsViewCache scratch(&view);
-        int64_t budget = 0;
-        for (const auto& ref : block.vtx) {
-            const auto& candidate = *ref;
-            if (!candidate.IsCoinBase() && !Consensus::CheckTxInputs(chainparams, candidate, state, scratch, pindex->nHeight))
-                return false;
-            if (!dip::Check(candidate, scratch, pindex->nHeight, budget, false, false))
-                return state.DoS(100, false, REJECT_INVALID, "bad-dip-frame-or-budget");
-            UpdateCoins(candidate, scratch, pindex->nHeight);
-        }
+        flags |= SCRIPT_VERIFY_WITNESS;
+        flags |= SCRIPT_VERIFY_NULLDUMMY;
     }
+#ifdef ENABLE_DIP_REGTEST
+    if (!dipchain::ConnectBlockPrepass(block, state, view, pindex, chainparams, flags, nLockTimeFlags)) return false;
+#endif
 
     int64_t nTime2 = GetTimeMicros(); nTimeForks += nTime2 - nTime1;
     LogPrint("bench", "    - Fork checks: %.2fms [%.2fs]\n", 0.001 * (nTime2 - nTime1), nTimeForks * 0.000001);
@@ -1968,11 +1956,9 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
     {
         const CTransaction &tx = *(block.vtx[i]);
 
-        if (flags & SCRIPT_VERIFY_P2MR) {
-            int64_t cost = 0;
-            if (!dip::Check(tx, view, pindex->nHeight, cost, true, false))
-                return state.DoS(100, false, REJECT_INVALID, "bad-dip-spend");
-        }
+#ifdef ENABLE_DIP_REGTEST
+        if (!dipchain::ConnectBlockTx(tx, view, pindex->nHeight, flags, state)) return false;
+#endif
         nInputs += tx.vin.size();
 
         if (!tx.IsCoinBase())
@@ -2207,45 +2193,15 @@ void PruneAndFlush() {
     FlushStateToDisk(state, FLUSH_STATE_NONE);
 }
 
-// Templates are topologically ordered. Keep a prefix so dropping a parent
-// can never leave an unspendable child in the block.
-int DipTemplatePrefix(const CBlock& block, int height)
-{
-    CCoinsViewCache view(pcoinsTip);
-    int64_t budget = 0;
-    unsigned i = 1;
-    for (; i < block.vtx.size(); ++i) {
-        const CTransaction& tx = *block.vtx[i];
-        if (!view.HaveInputs(tx) || !dip::Check(tx, view, height, budget, false, true)) break;
-        UpdateCoins(tx, view, height);
-    }
-    return i;
-}
-
 /** Update chainActive and related internal data structures. */
 void static UpdateTip(CBlockIndex *pindexNew, const CChainParams& chainParams) {
-    const int oldHeight = chainActive.Height();
+#ifdef ENABLE_DIP_REGTEST
+    const int nDipOldHeight = chainActive.Height();
+#endif
     chainActive.SetTip(pindexNew);
-    if (P2MRScheduled() && (oldHeight > pindexNew->nHeight ||
-                           pindexNew->nHeight + 1 == P2MRHeight() ||
-                           PSTBPhaseAt(oldHeight + 1) != PSTBPhaseAt(pindexNew->nHeight + 1))) {
-        LOCK(mempool.cs);
-        CCoinsViewMemPool overlay(pcoinsTip, mempool);
-        CCoinsViewCache view(&overlay);
-        std::vector<uint256> ids;
-        mempool.queryHashes(ids);
-        const int next = pindexNew->nHeight + 1;
-        for (const auto& id : ids) {
-            CTransactionRef tx = mempool.get(id);
-            if (!tx) continue;
-            int64_t budget = 0;
-            if (next < P2MRHeight() ?
-                (tx->HasWitness() || std::any_of(tx->vout.begin(), tx->vout.end(),
-                    [](const CTxOut& out) { return dip::IsRoot(out.scriptPubKey); })) :
-                (!view.HaveInputs(*tx) || !dip::Check(*tx, view, next, budget, true, true)))
-                mempool.removeRecursive(*tx, MemPoolRemovalReason::REORG);
-        }
-    }
+#ifdef ENABLE_DIP_REGTEST
+    dipchain::UpdateTipMempool(pindexNew, nDipOldHeight);
+#endif
 
     // New best block
     mempool.AddTransactionsUpdated(1);
@@ -3071,86 +3027,16 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
     return true;
 }
 
-// Both witness validation and BIP68 are mandatory from this height.
-static bool DipRegtestActive(int height)
-{
-    return P2MRScheduled() && height >= P2MRHeight();
-}
-
 bool IsWitnessEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& params)
 {
-    return pindexPrev && DipRegtestActive(pindexPrev->nHeight + 1);
-}
-
-bool IsPSTBLegacy(const CScript& script)
-{
-    return dip::Legacy(script);
-}
-
-PSTBPhase PSTBPhaseAt(int height)
-{
-    if (!DipRegtestActive(height) || PSTBHeight() <= 0 || height < PSTBCommitHeight())
-        return PSTBPhase::INACTIVE;
-    return height >= PSTBHeight() ? PSTBPhase::MANDATORY : PSTBPhase::PREPARING;
-}
-
-bool IsP2MROutput(const CScript& script)
-{
-    return dip::IsRoot(script);
-}
-
-bool HasPrematureP2MRPayment(const CMutableTransaction& tx)
-{
-    LOCK(cs_main);
-    if (!P2MRScheduled() || chainActive.Height() >= P2MRHeight()) return false;
-    return std::any_of(tx.vout.begin(), tx.vout.end(),
-        [](const CTxOut& out) { return dip::IsRoot(out.scriptPubKey); });
-}
-
-// No activation height is assigned on public networks.
-static const int64_t DIP_HEIGHT_UNASSIGNED = 0;
-
-int64_t P2MRHeight()
-{
 #ifdef ENABLE_DIP_REGTEST
-    if (Params().NetworkIDString() == "regtest") return GetArg("-p2mrheight", 0);
+    return dipchain::WitnessEnabled(pindexPrev);
+#else
+    // Dogecoin: Disable SegWit
+    return false;
+    // LOCK(cs_main);
+    // return (VersionBitsState(pindexPrev, params, Consensus::DEPLOYMENT_SEGWIT, versionbitscache) == THRESHOLD_ACTIVE);
 #endif
-    return DIP_HEIGHT_UNASSIGNED;
-}
-
-int64_t PSTBCommitHeight()
-{
-#ifdef ENABLE_DIP_REGTEST
-    if (Params().NetworkIDString() == "regtest") return GetArg("-pstbcommitheight", 0);
-#endif
-    return DIP_HEIGHT_UNASSIGNED;
-}
-
-int64_t PSTBHeight()
-{
-#ifdef ENABLE_DIP_REGTEST
-    if (Params().NetworkIDString() == "regtest") return GetArg("-pstbheight", 0);
-#endif
-    return DIP_HEIGHT_UNASSIGNED;
-}
-
-uint32_t RefundDelay() { return 30 * DipDelay(); }
-
-int DipDelay()
-{
-    const std::string net = Params().NetworkIDString();
-    return net == "main" ? 1440 : net == "test" ? 144 : 10;
-}
-
-const char* DipHrp()
-{
-    const std::string net = Params().NetworkIDString();
-    return net == "main" ? "doge" : net == "test" ? "tdge" : "dcrt";
-}
-
-bool P2MRScheduled()
-{
-    return P2MRHeight() > 0;
 }
 
 // Compute at which vout of the block's coinbase transaction the witness
@@ -3185,7 +3071,11 @@ std::vector<unsigned char> GenerateCoinbaseCommitment(CBlock& block, const CBloc
     std::vector<unsigned char> commitment;
     int commitpos = GetWitnessCommitmentIndex(block);
     std::vector<unsigned char> ret(32, 0x00);
-    if (IsWitnessEnabled(pindexPrev, consensusParams)) {
+#ifdef ENABLE_DIP_REGTEST
+    if (dipchain::UseWitnessCommitment(pindexPrev, consensusParams, consensusParams.vDeployments[Consensus::DEPLOYMENT_SEGWIT].nTimeout != 0)) {
+#else
+    if (consensusParams.vDeployments[Consensus::DEPLOYMENT_SEGWIT].nTimeout != 0) {
+#endif
         if (commitpos == -1) {
             uint256 witnessroot = BlockWitnessMerkleRoot(block, NULL);
             CHash256().Write(witnessroot.begin(), 32).Write(&ret[0], 32).Finalize(witnessroot.begin());
@@ -3307,7 +3197,11 @@ bool ContextualCheckBlock(const CBlock& block, CValidationState& state, const CB
     //   {0xaa, 0x21, 0xa9, 0xed}, and the following 32 bytes are SHA256^2(witness root, witness nonce). In case there are
     //   multiple, the last one is used.
     bool fHaveWitness = false;
-    if (IsWitnessEnabled(pindexPrev, consensusParams)) {
+#ifdef ENABLE_DIP_REGTEST
+    if (dipchain::UseWitnessCommitment(pindexPrev, consensusParams, VersionBitsState(pindexPrev, consensusParams, Consensus::DEPLOYMENT_SEGWIT, versionbitscache) == THRESHOLD_ACTIVE)) {
+#else
+    if (VersionBitsState(pindexPrev, consensusParams, Consensus::DEPLOYMENT_SEGWIT, versionbitscache) == THRESHOLD_ACTIVE) {
+#endif
         int commitpos = GetWitnessCommitmentIndex(block);
         if (commitpos != -1) {
             bool malleated = false;
@@ -4005,7 +3899,7 @@ bool RewindBlockIndex(const CChainParams& params)
 {
     LOCK(cs_main);
 
-    // Outside the experimental regtest deployment SegWit is disabled,
+    // Dogecoin: SegWit is permanently disabled (see IsWitnessEnabled above),
     // so every branch below - which exists only to re-validate blocks whose
     // witness deployment status changed - is unreachable, and the closing
     // mapBlockIndex scan just rebuilds setBlockIndexCandidates redundantly
@@ -4539,6 +4433,10 @@ bool LoadMempool(void)
             if (nTime + nExpiryTimeout > nNow) {
                 LOCK(cs_main);
                 AcceptToMemoryPoolWithTime(mempool, state, tx, true, NULL, nTime);
+#ifdef ENABLE_DIP_REGTEST
+                // DIP-PSTB CPFP: a sweep below the fee floor comes back with its child.
+                pstbpackage::LoadMempoolTx(tx, nTime, state);
+#endif
                 if (state.IsValid()) {
                     ++count;
                 } else {

@@ -25,7 +25,7 @@
 #include "txmempool.h"
 #include "wallet/wallet.h"
 #ifdef ENABLE_DIP_REGTEST
-#include "wallet/dipwallet.h"
+#include "dipgui.h"
 #endif
 
 #include <QFontMetrics>
@@ -130,8 +130,7 @@ void SendCoinsDialog::setClientModel(ClientModel *_clientModel)
     if (_clientModel) {
         connect(_clientModel, SIGNAL(numBlocksChanged(int,QDateTime,double,bool)), this, SLOT(updateFeeLabel()));
 #ifdef ENABLE_DIP_REGTEST
-        // What this tab can spend also changes with the height (PSTB: P2PKH coins from H_S).
-        connect(_clientModel, SIGNAL(numBlocksChanged(int,QDateTime,double,bool)), this, SLOT(refreshBalance()));
+        dipgui::FollowBlocks(_clientModel, this, [this]() { if (model) setBalance(model->getBalance(), 0, 0, 0, 0, 0); });
 #endif
     }
 }
@@ -255,26 +254,8 @@ void SendCoinsDialog::on_sendButton_clicked()
         ctrl.nPriority = MINIMUM;
 
 #ifdef ENABLE_DIP_REGTEST
-    // Coins that the rules do not let this tab spend (PSTB: P2PKH coins from
-    // H_S) are refused before anything is signed.
-    {
-        CAmount total = 0;
-        Q_FOREACH(const SendCoinsRecipient &rcp, recipients)
-            total += rcp.amount;
-        std::string refused;
-        CAmount spendable;
-        {
-            LOCK2(cs_main, pwalletMain->cs_wallet);
-            spendable = dipwallet::LegacySpendable(&ctrl, refused);
-        }
-        if (!refused.empty() && total > spendable) {
-            QMessageBox::critical(this, tr("Send Coins"), QString::fromStdString(refused));
-            fNewRecipientAllowed = true;
-            return;
-        }
-    }
+    if (!dipgui::CheckRecipients(this, recipients, &ctrl)) { fNewRecipientAllowed = true; return; }
 #endif
-
     prepareStatus = model->prepareTransaction(currentTransaction, &ctrl);
 
     // process prepareStatus and on error generate message shown to user
@@ -287,22 +268,8 @@ void SendCoinsDialog::on_sendButton_clicked()
     }
 
 #ifdef ENABLE_DIP_REGTEST
-    // The coin selection may still pick a refused coin or make a refused
-    // change output. Stop before the transaction is sent.
-    {
-        std::string refused;
-        {
-            LOCK2(cs_main, pwalletMain->cs_wallet);
-            refused = dipwallet::CheckLegacyTx(*currentTransaction.getTransaction()->tx);
-        }
-        if (!refused.empty()) {
-            QMessageBox::critical(this, tr("Send Coins"), QString::fromStdString(refused));
-            fNewRecipientAllowed = true;
-            return;
-        }
-    }
+    if (!dipgui::CheckPrepared(this, *currentTransaction.getTransaction()->tx)) { fNewRecipientAllowed = true; return; }
 #endif
-
     CAmount txFee = currentTransaction.getTransactionFee();
 
     // Format confirmation message
@@ -533,31 +500,11 @@ void SendCoinsDialog::setBalance(const CAmount& balance, const CAmount& unconfir
 
     if(model && model->getOptionsModel())
     {
-        CAmount shown = balance;
+        ui->labelBalance->setText(BitcoinUnits::formatWithUnit(model->getOptionsModel()->getDisplayUnit(), balance));
 #ifdef ENABLE_DIP_REGTEST
-        // Show what this tab can spend: not P2MR coins (Send from P2MR), not
-        // coins locked in PSTB plans, not coins the PSTB rules refuse.
-        std::string refused;
-        {
-            LOCK2(cs_main, pwalletMain->cs_wallet);
-            shown = dipwallet::LegacySpendable(nullptr, refused);
-        }
-        QString tip = dipwallet::PSTBEnabled()
-            ? tr("What this tab can spend. Post-quantum (P2MR) coins and coins locked in PSTB plans are "
-                 "not counted: use File > Post-quantum addresses to spend P2MR coins.")
-            : tr("What this tab can spend. Post-quantum (P2MR) coins and locked coins are not counted: "
-                 "use File > Post-quantum addresses to spend P2MR coins.");
-        if (!refused.empty()) tip += "\n" + QString::fromStdString(refused);
-        ui->labelBalance->setToolTip(tip);
+        dipgui::ShowSendBalance(ui->labelBalance, model->getOptionsModel()->getDisplayUnit());
 #endif
-        ui->labelBalance->setText(BitcoinUnits::formatWithUnit(model->getOptionsModel()->getDisplayUnit(), shown));
     }
-}
-
-void SendCoinsDialog::refreshBalance()
-{
-    if (model)
-        setBalance(model->getBalance(), 0, 0, 0, 0, 0);
 }
 
 void SendCoinsDialog::updateDisplayUnit()

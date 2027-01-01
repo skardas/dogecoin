@@ -2015,6 +2015,16 @@ std::string GroupOfPlan(const uint256& planId)
     return it == planMeta.end() ? std::string() : it->second.group;
 }
 
+CAmount PlanMaxFee(const uint256& planId, bool allowHighFee)
+{
+    CAmount m = !allowHighFee && maxTxFee > 0 ? maxTxFee : MAX_MONEY;
+    const std::string group = GroupOfPlan(planId);
+    auto it = groups.find(group);
+    if (!group.empty() && it != groups.end() && it->second.maxFee > 0)
+        m = std::min(m, it->second.maxFee);
+    return m;
+}
+
 void RegisterLKMSRPCCommands(CRPCTable& t)
 {
     for (const CRPCCommand& c : commands) t.appendCommand(c.name, &c);

@@ -18,6 +18,7 @@
 #include <vector>
 
 class CCoinControl;
+class CDBEnv;
 class CCoinsViewCache;
 class CMutableTransaction;
 class CRPCTable;
@@ -144,6 +145,8 @@ int CoinFilter(const COutPoint& p, const CScript& script);
 void SetImportHooks(void (*onImport)(const CScript& script, bool rescanned), void (*onFullRescan)());
 void NoteImport(const CScript& script, bool rescanned);
 void NoteFullRescan();
+// importmulti: adds the P2PKH scripts of the keys of one successful request.
+void CollectImportedKeys(const UniValue& data, const UniValue& result, std::vector<CScript>& scripts);
 // What the legacy coin selection (the Send tab) can spend now: no P2MR coins,
 // no locked coins and no coins that the input rule refuses. `refused` gets
 // the rule's message if it refused a coin. Requires cs_main and cs_wallet.
@@ -174,6 +177,12 @@ bool PSTBEnabled();
 // then sign statelessly only (their remaining count becomes 0).
 void AddLoadHook(void (*hook)());
 void OnWalletLoaded();
+
+// -salvagewallet (CWalletDB::Recover): aggressive Berkeley DB salvage, as in
+// base, except on a regtest with a DIP height where an intact file gets a
+// normal salvage. Aggressive salvage also returns deleted and half-written
+// records from free space, for example a stale DIP record.
+bool SalvageAggressive(CDBEnv& dbenv, const std::string& filename);
 }
 
 #endif

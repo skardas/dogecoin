@@ -4,8 +4,10 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include "dipflags.h"
 #include "miner.h"
+#ifdef ENABLE_DIP_REGTEST
+#include "dipchain.h"
+#endif
 
 #include "amount.h"
 #include "chain.h"
@@ -175,30 +177,18 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
     // -promiscuousmempoolflags is used.
     // TODO: replace this with a call to main to assess validity of a mempool
     // transaction (which in most cases can be a no-op).
-    if (PSTBPhaseAt(nHeight) == PSTBPhase::MANDATORY && IsPSTBLegacy(scriptPubKeyIn))
-        throw std::runtime_error("PSTB requires a non-P2PKH mining payout");
-    const bool witnessActive = IsWitnessEnabled(pindexPrev, consensus);
-    if (!witnessActive && P2MRScheduled() && IsP2MROutput(scriptPubKeyIn))
-        throw std::runtime_error("P2MR payout before activation");
-    fIncludeWitness = witnessActive && fMineWitnessTx;
+#ifdef ENABLE_DIP_REGTEST
+    dipchain::CheckTemplatePayout(pindexPrev, consensus, scriptPubKeyIn);
+#endif
+    fIncludeWitness = IsWitnessEnabled(pindexPrev, consensus) && fMineWitnessTx;
 
     addPriorityTxs();
     int nPackagesSelected = 0;
     int nDescendantsUpdated = 0;
     addPackageTxs(nPackagesSelected, nDescendantsUpdated);
-    if (fIncludeWitness) {
-        const size_t end = DipTemplatePrefix(*pblock, nHeight);
-        while (pblock->vtx.size() > end) {
-            const CTransaction& tx = *pblock->vtx.back();
-            nFees -= pblocktemplate->vTxFees.back();
-            nBlockWeight -= GetTransactionWeight(tx);
-            if (fNeedSizeAccounting) nBlockSize -= ::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION);
-            --nBlockTx;
-            pblocktemplate->vTxFees.pop_back();
-            pblocktemplate->vTxSigOpsCost.pop_back();
-            pblock->vtx.pop_back();
-        }
-    }
+#ifdef ENABLE_DIP_REGTEST
+    if (fIncludeWitness) dipchain::DipTrimTemplate(*pblock, *pblocktemplate, nHeight, nFees, nBlockWeight, nBlockSize, fNeedSizeAccounting, nBlockTx);
+#endif
 
     int64_t nTime1 = GetTimeMicros();
 

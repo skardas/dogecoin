@@ -306,10 +306,6 @@ BITCOIN_QT_BASE_CPP = \
 
 BITCOIN_QT_WINDOWS_CPP = qt/winshutdownmonitor.cpp
 
-if ENABLE_DIP_REGTEST
-BITCOIN_QT_H += qt/p2mrdialog.h qt/pstbdialog.h
-endif
-
 BITCOIN_QT_WALLET_CPP = \
   qt/addressbookpage.cpp \
   qt/addresstablemodel.cpp \
@@ -345,10 +341,6 @@ BITCOIN_QT_CPP += $(BITCOIN_QT_WINDOWS_CPP)
 endif
 if ENABLE_WALLET
 BITCOIN_QT_CPP += $(BITCOIN_QT_WALLET_CPP)
-if ENABLE_DIP_REGTEST
-BITCOIN_QT_CPP += qt/p2mrdialog.cpp qt/pstbdialog.cpp
-QT_MOC_CPP += qt/moc_p2mrdialog.cpp qt/moc_pstbdialog.cpp
-endif
 endif
 
 RES_IMAGES =

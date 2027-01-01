@@ -72,6 +72,9 @@ const QStringList historyFilter = QStringList()
     << "signrawtransaction"
     << "walletpassphrase"
     << "walletpassphrasechange"
+#ifdef ENABLE_DIP_REGTEST
+    << "setp2mrseed"
+#endif
     << "encryptwallet";
 
 }

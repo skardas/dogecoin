@@ -1,6 +1,9 @@
 #ifndef DOGECOIN_DIPFLAGS_H
 #define DOGECOIN_DIPFLAGS_H
 #include <stdint.h>
+// Experimental relay capability shared with DogeGo (service bit 25, the same
+// value as before it moved here from protocol.h). No consensus effect.
+static const uint64_t NODE_PSTB = (1 << 25);
 // Internal script flag, only after the full-transaction checks in validation.cpp.
 static const unsigned int SCRIPT_VERIFY_P2MR = 1U << 16;
 bool P2MRScheduled();

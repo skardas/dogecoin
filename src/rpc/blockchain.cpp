@@ -8,7 +8,9 @@
 
 #include "amount.h"
 #include "chain.h"
-#include "dipflags.h"
+#ifdef ENABLE_DIP_REGTEST
+#include "dipchain.h"
+#endif
 #include "chainparams.h"
 #include "checkpoints.h"
 #include "coins.h"
@@ -1265,21 +1267,9 @@ UniValue getblockchaininfo(const JSONRPCRequest& request)
     softforks.push_back(SoftForkDesc("bip65", 4, tip, consensusParams));
     BIP9SoftForkDescPushBack(bip9_softforks, "csv", consensusParams, Consensus::DEPLOYMENT_CSV);
     BIP9SoftForkDescPushBack(bip9_softforks, "segwit", consensusParams, Consensus::DEPLOYMENT_SEGWIT);
-    if (P2MRScheduled()) {
-        const auto addDeployment = [&](const char* id, int64_t height) {
-            UniValue entry(UniValue::VOBJ), reject(UniValue::VOBJ);
-            entry.pushKV("id", id);
-            entry.pushKV("height", height);
-            reject.pushKV("status", tip->nHeight >= height);
-            entry.pushKV("reject", reject);
-            softforks.push_back(entry);
-        };
-        addDeployment("p2mr", P2MRHeight());
-        if (PSTBHeight() > 0) {
-            addDeployment("pstbcommit", PSTBCommitHeight());
-            addDeployment("pstb", PSTBHeight());
-        }
-    }
+#ifdef ENABLE_DIP_REGTEST
+    dipchain::PushSoftforks(softforks, tip);
+#endif
     obj.pushKV("softforks",             softforks);
     obj.pushKV("bip9_softforks", bip9_softforks);
     obj.pushKV("warnings", GetWarnings("statusbar"));

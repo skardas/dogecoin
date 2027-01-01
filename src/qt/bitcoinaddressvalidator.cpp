@@ -6,21 +6,8 @@
 
 #include "base58.h"
 #ifdef ENABLE_DIP_REGTEST
-#include "dipaddress.h"
+#include "dipgui.h"
 #endif
-
-namespace {
-// Native P2MR addresses are bech32m and use characters base58 forbids.
-bool LooksLikeP2MR(const QString& input)
-{
-#ifdef ENABLE_DIP_REGTEST
-    return P2MRScheduled() && input.toLower().startsWith(QString(DipHrp()) + "1");
-#else
-    Q_UNUSED(input);
-    return false;
-#endif
-}
-}
 
 /* Base58 characters are:
      "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
@@ -76,11 +63,13 @@ QValidator::State BitcoinAddressEntryValidator::validate(QString &input, int &po
 
     // Validation
     QValidator::State state = QValidator::Acceptable;
-    if (LooksLikeP2MR(input)) {
+#ifdef ENABLE_DIP_REGTEST
+    if (dipgui::LooksLikeP2MR(input)) {
         for (int idx = 0; idx < input.size(); ++idx)
             if (!input.at(idx).isLetterOrNumber()) state = QValidator::Invalid;
         return state;
     }
+#endif
     for (int idx = 0; idx < input.size(); ++idx)
     {
         int ch = input.at(idx).unicode();
@@ -114,8 +103,7 @@ QValidator::State BitcoinAddressCheckValidator::validate(QString &input, int &po
     if (addr.IsValid())
         return QValidator::Acceptable;
 #ifdef ENABLE_DIP_REGTEST
-    CScript script;
-    if (DecodeP2MR(input.toStdString(), script))
+    if (dipgui::IsP2MRAddress(input))
         return QValidator::Acceptable;
 #endif
 

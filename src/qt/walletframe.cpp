@@ -208,20 +208,6 @@ void WalletFrame::usedReceivingAddresses()
         walletView->usedReceivingAddresses();
 }
 
-void WalletFrame::p2mrKeys()
-{
-    WalletView *walletView = currentWalletView();
-    if (walletView)
-        walletView->p2mrKeys();
-}
-
-void WalletFrame::migrateLegacy()
-{
-    WalletView *walletView = currentWalletView();
-    if (walletView)
-        walletView->migrateLegacy();
-}
-
 WalletView *WalletFrame::currentWalletView()
 {
     return qobject_cast<WalletView*>(walletStack->currentWidget());

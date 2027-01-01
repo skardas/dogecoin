@@ -1089,9 +1089,12 @@ const CRPCCommand commands[] = {
 };
 } // namespace
 
+void RegisterPSTBCPFPRPCCommands(CRPCTable& t); // wallet/pstbcpfp.cpp
+
 void RegisterPSTBRPCCommands(CRPCTable& t)
 {
     for (const CRPCCommand& c : commands) t.appendCommand(c.name, &c);
+    RegisterPSTBCPFPRPCCommands(t);
     EnablePSTB();
     AddLoadHook(RelockPSTB);
     AddWatchSource(PlanRoots);

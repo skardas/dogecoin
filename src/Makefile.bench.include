@@ -79,13 +79,3 @@ dogecoin_bench_clean : FORCE
 	 echo "};"; \
 	} > "$@.new" && mv -f "$@.new" "$@"
 	@echo "Generated $@"
-
-if ENABLE_DIP_REGTEST
-bench_bench_dogecoin_SOURCES += bench/pstb.cpp
-endif
-
-if ENABLE_DIP_REGTEST
-if ENABLE_WALLET
-bench_bench_dogecoin_SOURCES += bench/lkms_batching.cpp
-endif
-endif

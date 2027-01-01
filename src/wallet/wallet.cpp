@@ -1252,7 +1252,7 @@ CAmount CWallet::GetDebit(const CTxIn &txin, const isminefilter& filter) const
 isminetype CWallet::IsMine(const CTxOut& txout) const
 {
 #ifdef ENABLE_DIP_REGTEST
-    if (IsP2MROutput(txout.scriptPubKey))
+    if (P2MRScheduled() && IsP2MROutput(txout.scriptPubKey))
         return dipwallet::IsMineScript(txout.scriptPubKey) ? ISMINE_SPENDABLE : ISMINE_NO;
 #endif
     return ::IsMine(*this, txout.scriptPubKey);
@@ -1534,11 +1534,6 @@ void CWalletTx::GetAccountAmounts(const string& strAccount, CAmount& nReceived,
  */
 CBlockIndex* CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, bool fUpdate)
 {
-#ifdef ENABLE_DIP_REGTEST
-    // A rescan from the start: the history of imported keys is known again.
-    if (fFileBacked && pindexStart && pindexStart->nHeight <= 1)
-        dipwallet::NoteFullRescan();
-#endif
     CBlockIndex* ret = nullptr;
     int64_t nNow = GetTime();
     const CChainParams& chainParams = Params();
@@ -1579,6 +1574,12 @@ CBlockIndex* CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, bool f
         }
         ShowProgress(_("Rescanning..."), 100); // hide progress dialog in GUI
     }
+#ifdef ENABLE_DIP_REGTEST
+    // A completed rescan from the start (every block read): the history of
+    // imported keys is known again.
+    if (fFileBacked && pindexStart && pindexStart->nHeight <= 1 && ret && ret->nHeight <= 1)
+        dipwallet::NoteFullRescan();
+#endif
     return ret;
 }
 
@@ -2092,7 +2093,7 @@ void CWallet::AvailableCoins(vector<COutput> &vCoins, bool fOnlyConfirmed, const
                 }
 #ifdef ENABLE_DIP_REGTEST
                 // P2MR coins are spent with sendp2mr, not the legacy selection.
-                if (IsP2MROutput(pcoin->tx->vout[i].scriptPubKey))
+                if (P2MRScheduled() && IsP2MROutput(pcoin->tx->vout[i].scriptPubKey))
                     continue;
                 // PSTB migration locks: skip locked coins; other coins of a
                 // protected legacy key are listed but not spendable.

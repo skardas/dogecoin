@@ -1,0 +1,55 @@
+# Copyright (c) 2026 The Dogecoin Core developers
+# Distributed under the MIT software license, see COPYING.
+#
+# Regtest DIP build, only with --enable-dip-regtest. Included at the end of
+# Makefile.am so that the base Makefiles stay unchanged.
+
+BITCOIN_CORE_H += dip.h dipaddress.h dipchain.h dipflags.h dipinit.h pstb.h rpc/dipclient.h
+
+libdogecoin_server_a_SOURCES += pstbpackage.cpp pstbpackage.h pstbrelay.cpp pstbrelay.h rpc/pstbpackage.cpp
+libdogecoin_server_a_SOURCES += dipchain.cpp dipinit.cpp \
+  script/dipverify.cpp script/dipverify.h script/dip_kat.h script/shrincs.cpp script/shrincs.h
+
+libdogecoin_wallet_a_SOURCES += wallet/dipseed.cpp wallet/dipseed.h wallet/bip39_english.h \
+  wallet/dipsign.cpp wallet/dipsign.h wallet/dipwallet.cpp wallet/dipwallet.h wallet/pstbwallet.cpp \
+  wallet/pstbwallet.h wallet/lkms.cpp wallet/lkms.h wallet/lkmswallet.cpp wallet/lkmswallet.h
+libdogecoin_wallet_a_SOURCES += wallet/pstbcpfp.cpp
+
+# The LKMS fixture lives in wallet-vectors/coverage, shared with DogeGo and coverage.py.
+EXTRA_DIST += ../wallet-vectors/coverage/pstb-coverage.json
+
+if ENABLE_TESTS
+BITCOIN_TESTS += test/dip_witness_tests.cpp
+if ENABLE_WALLET
+BITCOIN_TESTS += wallet/test/dipsign_tests.cpp wallet/test/dippstb_tests.cpp wallet/test/lkms_tests.cpp
+BITCOIN_TESTS += wallet/test/pstb_package_tests.cpp
+LKMS_TEST_FILES = wallet/test/data/pstb_coverage.json.h
+GENERATED_TEST_FILES += $(LKMS_TEST_FILES)
+endif
+
+wallet/test/data/pstb_coverage.json.h: $(top_srcdir)/wallet-vectors/coverage/pstb-coverage.json
+	@$(MKDIR_P) $(@D)
+	@{ \
+	 echo "namespace json_tests{" && \
+	 echo "static unsigned const char pstb_coverage[] = {" && \
+	 $(HEXDUMP) -v -e '8/1 "0x%02x, "' -e '"\n"' $< | $(SED) -e 's/0x  ,//g' && \
+	 echo "};};"; \
+	} > "$@.new" && mv -f "$@.new" "$@"
+	@echo "Generated $@"
+endif
+
+if ENABLE_BENCH
+bench_bench_dogecoin_SOURCES += bench/pstb.cpp
+if ENABLE_WALLET
+bench_bench_dogecoin_SOURCES += bench/lkms_batching.cpp
+bench_bench_dogecoin_SOURCES += bench/pstb_package.cpp
+endif
+endif
+
+if ENABLE_QT
+BITCOIN_QT_H += qt/p2mrdialog.h qt/pstbdialog.h qt/dipgui.h
+if ENABLE_WALLET
+BITCOIN_QT_CPP += qt/p2mrdialog.cpp qt/pstbdialog.cpp qt/dipgui.cpp
+QT_MOC_CPP += qt/moc_p2mrdialog.cpp qt/moc_pstbdialog.cpp
+endif
+endif
