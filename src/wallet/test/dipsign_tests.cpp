@@ -3,6 +3,10 @@
 // Unit tests for the DIP wallet signers. Built with --enable-dip-regtest.
 
 #include "chainparams.h"
+#include "coins.h"
+#include "crypto/common.h"
+#include "script/interpreter.h"
+#include "dip.h"
 #include "dipaddress.h"
 #include "dipflags.h"
 #include "script/dipverify.h"
@@ -225,6 +229,41 @@ BOOST_AUTO_TEST_CASE(seed_vectors)
     }
     BOOST_CHECK(SeedRoot("B", 0, 1) != SeedRoot("B", 0, 0));
     BOOST_CHECK_EQUAL(dipseed::Path(0, "D", "change", 7), "m/44'/3'/0'/5'/3'/1'/7'");
+}
+
+BOOST_AUTO_TEST_CASE(shrincs_bip363_index_width)
+{
+    // BIP-363: the stateful leaf index field is ceil(min(depth, 32) / 8) bytes.
+    BOOST_CHECK_EQUAL(ShrincsSignatureSize(255 - 32), 17u + 4 + 514 + 16 * 32);
+    BOOST_CHECK_EQUAL(ShrincsSignatureSize(255 - 40), 17u + 4 + 514 + 16 * 40);
+    BOOST_CHECK_EQUAL(ShrincsSignatureSize(0), 4615u);
+    Bytes sig(4615, 0);
+    BOOST_CHECK_EQUAL(dip::Shrincs(sig.data(), sig.size()), 200);
+    sig.resize(4619);
+    BOOST_CHECK_EQUAL(dip::Shrincs(sig.data(), sig.size()), 0);
+}
+
+BOOST_AUTO_TEST_CASE(reserved_leaf_versions)
+{
+    // c0, c2 and the even versions d4..fe are reserved: valid in a block,
+    // not relayed. Other versions are rejected.
+    CCoinsView base;
+    CCoinsViewCache view(&base);
+    const Bytes body{1, 2, 3};
+    CMutableTransaction tx;
+    tx.vout.emplace_back(1, CScript() << OP_2 << Bytes(32, 1));
+    for (unsigned v : {0xc0u, 0xc2u, 0xc4u, 0xd0u, 0xd4u, 0xfeu}) {
+        const uint256 root = dip::Leaf(v, body);
+        uint256 hash;
+        WriteLE32(hash.begin(), v);
+        view.ModifyNewCoins(hash, false)->vout.emplace_back(5, CScript() << OP_2 << Bytes(root.begin(), root.end()));
+        tx.vin.assign(1, CTxIn(COutPoint(hash, 0)));
+        tx.vin[0].scriptWitness.stack = {body, Bytes{static_cast<unsigned char>(v | 1)}};
+        const bool reserved = v == 0xc0 || v == 0xc2 || v >= 0xd4;
+        int64_t budget = 0;
+        BOOST_CHECK_EQUAL(dip::Check(CTransaction(tx), view, 200, budget, false, false), reserved);
+        BOOST_CHECK(!dip::Check(CTransaction(tx), view, 200, budget, false, true));
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

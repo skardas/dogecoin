@@ -69,7 +69,7 @@ inline int Shrincs(const unsigned char* sig, size_t size)
     if (!size) return 0;
     if (*sig == 255) return size == 5777 ? 750 : 0;
     const size_t depth = 255 - *sig;
-    return size == 531 + std::min<size_t>(8, (depth+7)/8) + 16*depth ? 200 : 0;
+    return size == 531 + (std::min<size_t>(depth, 32)+7)/8 + 16*depth ? 200 : 0;
 }
 #ifndef ENABLE_DIP_REGTEST
 inline bool Verify(int, const unsigned char*, size_t, const unsigned char*, size_t, const uint256&)
@@ -130,7 +130,8 @@ inline bool Native(const CTransaction& tx, const CCoinsViewCache& view, unsigned
     const size_t count = w.size() - (annex ? 1 : 0);
     const auto& ctrl = w[count-1];
     const auto& body = w[count-2];
-    if (ctrl.size() != 1 || !(ctrl[0]&1) || ctrl[0] < 0xd3) return false;
+    // Leaf versions c0, c2 and d4..fe are reserved for later soft forks.
+    if (ctrl.size() != 1 || !(ctrl[0]&1) || (ctrl[0] < 0xd3 && ctrl[0] != 0xc1 && ctrl[0] != 0xc3)) return false;
     const uint256 root = Leaf(ctrl[0]&0xfe, body);
     if (!Match(root, &view.GetOutputFor(in).scriptPubKey[2])) return false;
     if (ctrl[0] != 0xd3) return !relay;

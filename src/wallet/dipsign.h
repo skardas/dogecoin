@@ -3,7 +3,7 @@
 //
 // Wallet-side signers for the DIP P2MR suites. Every signature is checked
 // with the node's own verifier (dip::Verify) before it is returned.
-// SHRINCS is a port of DogeGo pqcrypto/shrincs (SHRINCS v0.2.0).
+// SHRINCS is a port of DogeGo pqcrypto/shrincs (SHRINCS, BIP 363).
 #ifndef DOGECOIN_WALLET_DIPSIGN_H
 #define DOGECOIN_WALLET_DIPSIGN_H
 
