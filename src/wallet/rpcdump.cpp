@@ -1110,11 +1110,43 @@ UniValue importmulti(const JSONRPCRequest& mainRequest)
     }
 
     UniValue response(UniValue::VARR);
+#ifdef ENABLE_DIP_REGTEST
+    // P2PKH keys of the successful requests: their history is unknown unless
+    // the scan below starts at the beginning of the chain.
+    std::vector<CScript> importedKeys;
+#endif
 
     BOOST_FOREACH (const UniValue& data, requests.getValues()) {
         const int64_t timestamp = std::max(GetImportTimestamp(data, now), minimumTimestamp);
         const UniValue result = ProcessImport(data, timestamp);
         response.push_back(result);
+#ifdef ENABLE_DIP_REGTEST
+        if (result["success"].get_bool()) {
+            std::vector<CKeyID> ids;
+            const UniValue& spk = data["scriptPubKey"];
+            CTxDestination dest;
+            if (spk.isStr()) {
+                const std::vector<unsigned char> raw(ParseHex(spk.get_str()));
+                if (ExtractDestination(CScript(raw.begin(), raw.end()), dest) && boost::get<CKeyID>(&dest)) ids.push_back(boost::get<CKeyID>(dest));
+            } else if (spk.isObject() && spk.exists("address")) {
+                CBitcoinAddress a(spk["address"].get_str());
+                CKeyID id;
+                if (a.IsValid() && a.GetKeyID(id)) ids.push_back(id);
+            }
+            if (data.exists("pubkeys"))
+                for (const UniValue& pk : data["pubkeys"].getValues()) {
+                    const std::vector<unsigned char> raw(ParseHex(pk.get_str()));
+                    CPubKey pub(raw.begin(), raw.end());
+                    if (pub.IsFullyValid()) ids.push_back(pub.GetID());
+                }
+            if (data.exists("keys"))
+                for (const UniValue& k : data["keys"].getValues()) {
+                    CBitcoinSecret secret;
+                    if (secret.SetString(k.get_str()) && secret.GetKey().IsValid()) ids.push_back(secret.GetKey().GetPubKey().GetID());
+                }
+            for (const CKeyID& id : ids) importedKeys.push_back(GetScriptForDestination(id));
+        }
+#endif
 
         if (!fRescan) {
             continue;
@@ -1131,6 +1163,9 @@ UniValue importmulti(const JSONRPCRequest& mainRequest)
         }
     }
 
+#ifdef ENABLE_DIP_REGTEST
+    bool fullScan = false;
+#endif
     if (fRescan && fRunScan && requests.size()) {
         CBlockIndex* pindex = nLowestTimestamp > minimumTimestamp ? chainActive.FindEarliestAtLeast(std::max<int64_t>(nLowestTimestamp - 7200, 0)) : chainActive.Genesis();
         CBlockIndex* scannedRange = nullptr;
@@ -1138,6 +1173,9 @@ UniValue importmulti(const JSONRPCRequest& mainRequest)
             scannedRange = pwalletMain->ScanForWalletTransactions(pindex, true);
             pwalletMain->ReacceptWalletTransactions();
         }
+#ifdef ENABLE_DIP_REGTEST
+        fullScan = pindex && pindex->nHeight <= 1 && scannedRange && scannedRange->nHeight <= pindex->nHeight;
+#endif
 
         if (!scannedRange || scannedRange->nHeight > pindex->nHeight) {
             std::vector<UniValue> results = response.getValues();
@@ -1161,6 +1199,9 @@ UniValue importmulti(const JSONRPCRequest& mainRequest)
             }
         }
     }
+#ifdef ENABLE_DIP_REGTEST
+    for (const CScript& script : importedKeys) dipwallet::NoteImport(script, fullScan);
+#endif
 
     return response;
 }
