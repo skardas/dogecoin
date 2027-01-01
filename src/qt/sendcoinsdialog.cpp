@@ -129,6 +129,10 @@ void SendCoinsDialog::setClientModel(ClientModel *_clientModel)
 
     if (_clientModel) {
         connect(_clientModel, SIGNAL(numBlocksChanged(int,QDateTime,double,bool)), this, SLOT(updateFeeLabel()));
+#ifdef ENABLE_DIP_REGTEST
+        // What this tab can spend also changes with the height (PSTB: P2PKH coins from H_S).
+        connect(_clientModel, SIGNAL(numBlocksChanged(int,QDateTime,double,bool)), this, SLOT(refreshBalance()));
+#endif
     }
 }
 
@@ -538,13 +542,22 @@ void SendCoinsDialog::setBalance(const CAmount& balance, const CAmount& unconfir
             LOCK2(cs_main, pwalletMain->cs_wallet);
             shown = dipwallet::LegacySpendable(nullptr, refused);
         }
-        QString tip = tr("What this tab can spend. Post-quantum (P2MR) coins and coins locked in PSTB plans are "
-                         "not counted: use File > Post-quantum addresses to spend P2MR coins.");
+        QString tip = dipwallet::PSTBEnabled()
+            ? tr("What this tab can spend. Post-quantum (P2MR) coins and coins locked in PSTB plans are "
+                 "not counted: use File > Post-quantum addresses to spend P2MR coins.")
+            : tr("What this tab can spend. Post-quantum (P2MR) coins and locked coins are not counted: "
+                 "use File > Post-quantum addresses to spend P2MR coins.");
         if (!refused.empty()) tip += "\n" + QString::fromStdString(refused);
         ui->labelBalance->setToolTip(tip);
 #endif
         ui->labelBalance->setText(BitcoinUnits::formatWithUnit(model->getOptionsModel()->getDisplayUnit(), shown));
     }
+}
+
+void SendCoinsDialog::refreshBalance()
+{
+    if (model)
+        setBalance(model->getBalance(), 0, 0, 0, 0, 0);
 }
 
 void SendCoinsDialog::updateDisplayUnit()

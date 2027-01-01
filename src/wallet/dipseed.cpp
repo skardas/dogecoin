@@ -296,14 +296,15 @@ std::string Path(uint32_t account, const std::string& policy, const std::string&
 }
 
 namespace {
-// Keys that a restore derives: receive and change of every policy, and the
-// PSTB migration keys (policy B), so coins moved by a sweep are found again.
+// Keys that a restore derives: receive and change of every policy and, in
+// PSTB builds, the PSTB migration keys (policy B), so coins moved by a sweep
+// are found again.
 std::vector<std::pair<std::string, std::string> > RecoveredKinds()
 {
     std::vector<std::pair<std::string, std::string> > kinds;
     for (const char* policy : POLICIES)
         for (const char* purpose : {"receive", "change"}) kinds.emplace_back(policy, purpose);
-    kinds.emplace_back("B", "pstb-migration");
+    if (dipwallet::PSTBEnabled()) kinds.emplace_back("B", "pstb-migration");
     return kinds;
 }
 

@@ -25,6 +25,7 @@
 #include <QCheckBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QSpinBox>
@@ -337,17 +338,28 @@ void ShowMnemonic(QWidget* parent, const QString& words)
 {
     QDialog dlg(parent);
     dlg.setWindowTitle(QObject::tr("Your seed words"));
-    QStringList list = words.split(' ');
-    QString numbered;
-    // Fixed columns: a BIP39 word has at most 8 letters.
-    for (int i = 0; i < list.size(); ++i)
-        numbered += QString("%1. %2%3").arg(i + 1, 2).arg(list[i], -8).arg(i % 4 == 3 ? "\n" : "   ");
-    QLabel* warn = new QLabel(QObject::tr("Write these 24 words down in order and keep them offline. Anyone with them "
-                                          "can spend your P2MR coins. They are not shown again."), &dlg);
+    const QStringList list = words.split(' ', QString::SkipEmptyParts);
+    QLabel* warn = new QLabel(QObject::tr("Write these %1 words down in order and keep them offline. Anyone with them "
+                                          "can spend your P2MR coins. They are not shown again.").arg(list.size()), &dlg);
     warn->setWordWrap(true);
-    QPlainTextEdit* text = new QPlainTextEdit(numbered, &dlg);
-    text->setReadOnly(true);
-    text->setFont(GUIUtil::fixedPitchFont());
+    // A grid of labels, 4 columns: the number right-aligned, the word left-aligned.
+    QGridLayout* grid = new QGridLayout();
+    grid->setHorizontalSpacing(6);
+    grid->setVerticalSpacing(6);
+    const int columns = 4;
+    for (int i = 0; i < list.size(); ++i) {
+        const int row = i / columns, col = (i % columns) * 2;
+        QLabel* number = new QLabel(QString("%1.").arg(i + 1), &dlg);
+        number->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        QLabel* word = new QLabel(list[i], &dlg);
+        word->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        QFont bold = word->font();
+        bold.setBold(true);
+        word->setFont(bold);
+        grid->addWidget(number, row, col);
+        grid->addWidget(word, row, col + 1);
+    }
+    for (int col = 0; col < columns; ++col) grid->setColumnStretch(col * 2 + 1, 1);
     QCheckBox* done = new QCheckBox(QObject::tr("I have written down the seed words"), &dlg);
     QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Ok, &dlg);
     buttons->button(QDialogButtonBox::Ok)->setEnabled(false);
@@ -355,7 +367,7 @@ void ShowMnemonic(QWidget* parent, const QString& words)
     QObject::connect(buttons, SIGNAL(accepted()), &dlg, SLOT(accept()));
     QVBoxLayout* layout = new QVBoxLayout(&dlg);
     layout->addWidget(warn);
-    layout->addWidget(text);
+    layout->addLayout(grid);
     layout->addWidget(done);
     layout->addWidget(buttons);
     dlg.resize(560, 300);
@@ -411,9 +423,13 @@ void P2MRDialog::restoreSeed()
     form->addRow(tr("Passphrase:"), passphrase);
     form->addRow(tr("Account:"), account);
     form->addRow(tr("Gap:"), gap);
-    QLabel* note = new QLabel(tr("The wallet derives the receive and change keys of every policy and the PSTB "
-                                 "migration keys, and rescans the chain. This can take a while. Stateful keys "
-                                 "come back as stateless keys; new stateful keys get new indexes."), &dlg);
+    QLabel* note = new QLabel((dipwallet::PSTBEnabled()
+                                   ? tr("The wallet derives the receive and change keys of every policy and the "
+                                        "PSTB migration keys, and rescans the chain.")
+                                   : tr("The wallet derives the receive and change keys of every policy and "
+                                        "rescans the chain.")) +
+                                  " " + tr("This can take a while. Stateful keys come back as stateless keys; new "
+                                           "stateful keys get new indexes."), &dlg);
     note->setWordWrap(true);
     QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
     buttons->button(QDialogButtonBox::Ok)->setText(tr("&Restore"));

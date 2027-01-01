@@ -51,11 +51,13 @@ try:
     after = sorted((u["txid"], u["vout"], u["amount"]) for u in node.listp2mrunspent())
     assert after == before, (after, before)
     assert roots <= {e["root"] for e in node.listp2mraddresses()}
-    # Recovered and look-ahead keys are stateless; PSTB migration keys are
-    # derived too (gap 5), so coins moved by a sweep are found again.
+    # Recovered and look-ahead keys are stateless. PSTB builds derive the PSTB
+    # migration keys too (gap 5), so coins moved by a sweep are found again;
+    # P2MR-only builds do not.
     listed = node.listp2mraddresses()
     assert not [e for e in listed if e["stateful"]], listed
-    assert len([e for e in listed if e["purpose"] == "pstb-migration"]) == 5, listed
+    pstb = "listpstbplans" in node.help()
+    assert len([e for e in listed if e["purpose"] == "pstb-migration"]) == (5 if pstb else 0), listed
     # The next address continues after the recovered ones.
     assert node.getnewp2mraddress("B")["seed_path"] == "m/44'/3'/0'/5'/1'/0'/4'"
     # A stateful key never reuses a recovered or look-ahead index (0-8 here):
