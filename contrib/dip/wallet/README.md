@@ -315,6 +315,7 @@ python3 -B contrib/dip/wallet/pstb_wallet.py ./src/dogecoind # PSTB plan, releas
 python3 -B contrib/dip/wallet/pstb_multi_wallet.py ./src/dogecoind # one key, many commitments
 src/test/test_dogecoin --run_test=lkms_tests                 # coverage rules, shared vectors, batches
 python3 -B contrib/dip/wallet/lkms_wallet.py ./src/dogecoind # legacy key migration safety
+python3 -B contrib/dip/wallet/lkms_recovery_wallet.py ./src/dogecoind # reorg, refund, capacity, importmulti
 python3 -B wallet-vectors/coverage/coverage.py                # the same vectors, standard library only
 ```
 
@@ -556,9 +557,10 @@ dogecoin-cli -regtest cancelpstbgroup <group_id>
 
 - Coverage is `complete`, `incomplete` or `unknown`. It is `unknown` while
   the node is not synced, after an import without a rescan from the start
-  (`importprivkey`, `importaddress`, `importpubkey`; a restart with `-rescan`
-  clears it), with pruned history, or for a watch-only address without a
-  public key. `importmulti` is not tracked.
+  (`importprivkey`, `importaddress`, `importpubkey`, `importmulti`; a restart
+  with `-rescan` clears it), with pruned history, or for a watch-only address
+  without a public key. An `importmulti` rescan counts only if it starts at
+  the beginning of the chain.
 - Exposure is `known_exposed` (a spend in this wallet's history shows the
   key), `unknown`, or `no_known_exposure`: no known exposure in the history
   this wallet has.
