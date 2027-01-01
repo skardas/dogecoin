@@ -10,7 +10,7 @@ environment. Never broadcast these fixtures on a live network.
 |---|---|---|---|---:|---:|---:|
 | [P2MR](p2mr.json) | dip-p2mr | p2mr | P2MR 120 | 5 | 123 | 18 |
 | [PMKB](pmkb.json) | dip-pmkb | pmkb | P2MR 120, PMKB 140 | 5 | 142 | 16 |
-| [PSTB](pstb.json) | dip-pstb-v3 | pstb-v3 | P2MR 117, commit 118, enforcement 130 | 3 | 421 | 0 |
+| [PSTB](pstb.json) | dip-pstb | pstb | P2MR 117, commit 118, enforcement 130 | 3 | 421 | 0 |
 
 The PSTB chain was recorded by the Core wallet test. To make it again, run
 `CORE_BLOCKS_OUT=wallet-vectors/pstb.blocks.json.gz contrib/dip/wallet/pstb_wallet.py ./src/dogecoind`
@@ -51,10 +51,10 @@ Run each example in its own repository. Replace `pstb` with `p2mr` or
 loopback available, such as a container with `--network none`.
 
 ```sh
-# skardas/dogecoin, branch pstb-v3
+# skardas/dogecoin, branch pstb
 python3 -B wallet-vectors/replay.py pstb core ./src/dogecoind
 
-# skardas/dogego, branch dip-pstb-v3
+# skardas/dogego, branch dip-pstb
 (cd core && go build -o ../vector-node ./cmd/dogego)
 python3 -B wallet-vectors/replay.py pstb go ./vector-node
 ```

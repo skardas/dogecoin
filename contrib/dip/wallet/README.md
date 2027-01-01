@@ -297,7 +297,7 @@ python3 -B contrib/dip/wallet/seed_wallet.py ./src/dogecoind # mnemonic create a
 
 ## 13. PSTB migration
 
-Builds of the `pstb-v3` branch protect the wallet's P2PKH coins under
+Builds of the `pstb` branch protect the wallet's P2PKH coins under
 DIP-PSTB (`DIP-PSTB.md`). The legacy keys sign the coins over
 to a new migration key in this wallet. The sweep has one output, at that
 key's P2MR address; you pay on from there with `sendp2mr`. Start the node with `-p2mrheight=117 -pstbcommitheight=118
@@ -372,7 +372,7 @@ and refund outputs are ordinary wallet P2MR coins, spendable with
 plan`. A mnemonic seed derives the migration keys but cannot
 recover the plan record: back up wallet.dat after `pstbprepare`.
 
-Test and cross-check with DogeGo (`dip-pstb-v3`):
+Test and cross-check with DogeGo (`dip-pstb`):
 
 ```sh
 python3 -B contrib/dip/wallet/pstb_wallet.py ./src/dogecoind
