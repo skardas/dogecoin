@@ -69,7 +69,7 @@ public:
     }
 };
 
-// ---- SHRINCS v0.2.0 (port of DogeGo pqcrypto/shrincs) ----
+// ---- SHRINCS, BIP 363 (port of DogeGo pqcrypto/shrincs) ----
 
 typedef std::array<unsigned char, 16> Node;
 
@@ -331,7 +331,7 @@ struct ShrincsKey {
         unsigned char digest[32];
         HMsg(r, sfRoot, leaf, 9, bound, leaf, 9, digest);
 
-        const unsigned width = (std::min(depth, 64u) + 7) / 8;
+        const unsigned width = (std::min(depth, 32u) + 7) / 8;
         sig.assign(17 + width + 2 + 16 * WOTS_C_LEN + 16 * depth, 0);
         sig[0] = height;
         std::copy(r.begin(), r.end(), sig.begin() + 1);

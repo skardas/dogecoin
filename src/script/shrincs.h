@@ -9,7 +9,7 @@ inline size_t ShrincsSignatureSize(unsigned char indicator)
 {
     if (indicator == 255) return 5777;
     const unsigned depth = 255 - indicator;
-    return 17 + (depth >= 64 ? 8 : (depth + 7) / 8) + 514 + 16 * depth;
+    return 17 + ((depth < 32 ? depth : 32) + 7) / 8 + 514 + 16 * depth;
 }
 
 bool VerifyShrincs(const std::vector<unsigned char>& key,

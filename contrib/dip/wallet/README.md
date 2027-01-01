@@ -134,8 +134,8 @@ naming it.
 
 ## 6. Stateful SHRINCS
 
-SHRINCS keys can sign in a stateful mode that makes the witness about 4 KB
-smaller, at most nine times per key. Enable it per key:
+SHRINCS keys can sign in a stateful mode that makes the signature about 5 KB
+smaller (548 to 660 bytes instead of 5,777), at most nine times per key. Enable it per key:
 
 ```sh
 dogecoin-cli -regtest getnewp2mraddress B '{"stateful":true}'

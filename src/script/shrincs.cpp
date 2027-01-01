@@ -1,5 +1,5 @@
-// Regtest-only SHRINCS v0.2.0 verifier. MIT, see COPYING.
-// Reference: SHRINCS/shrincs-bip@aba7b302fbd97059a52f06c3feb2acde9d3f56e0.
+// Regtest-only SHRINCS (BIP 363) verifier. MIT, see COPYING.
+// Reference: BIP 363 (bitcoin/bips PR 2407, commit 19e39029f73ff8a1b096ec67798d8d9675955406).
 // The P2MR context is fixed. It never comes from the wire.
 #include "script/shrincs.h"
 #include "crypto/common.h"
@@ -148,10 +148,10 @@ bool VerifyShrincs(const std::vector<Byte>& pk, const std::vector<Byte>& signatu
     if (stateful) {
         t.layer = signature[0];
         const unsigned depth = 255 - t.layer;
-        const unsigned width = depth >= 64 ? 8 : (depth + 7) / 8;
+        const unsigned width = (std::min(depth, 32u) + 7) / 8; // BIP-363: 32-bit index
         t.index = BigEndian(sig, width);
         sig += width;
-        if (depth < 64 && (t.index >> depth) != 0) return false;
+        if (depth < 32 && (t.index >> depth) != 0) return false;
         leaf[0] = t.layer;
         WriteBE64(leaf + 1, t.index);
         inner.Write(leaf, 9);
