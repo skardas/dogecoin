@@ -10,6 +10,9 @@
 #include "test/test_bitcoin.h"
 #include "util.h"
 #include "validation.h"
+#include "wallet/dipsign.h"
+#include "wallet/dipwallet.h"
+#include "wallet/pstbwallet.h"
 
 #include "dip.h"
 
@@ -172,6 +175,140 @@ BOOST_AUTO_TEST_CASE(p2pkh_witness_rejected)
     ForceSetArg("-pstbcommitheight", "");
     ForceSetArg("-pstbheight", "");
     SelectParams(CBaseChainParams::MAIN);
+}
+
+// Wallet helpers for several commitments of one plan and one migration key.
+BOOST_AUTO_TEST_CASE(pstb_wallet_funding_heights)
+{
+    using dipwallet::PSTBFundingState;
+    // Regtest: H_C 118, H_S 130, N 10, refund 300.
+    BOOST_CHECK_EQUAL(dipwallet::PSTBReleaseHeight(120, 130, 10), 130);
+    BOOST_CHECK_EQUAL(dipwallet::PSTBReleaseHeight(123, 130, 10), 133);
+    BOOST_CHECK_EQUAL(dipwallet::PSTBRefundHeight(123, 300), 423);
+    bool rel, ref;
+    BOOST_CHECK(dipwallet::PSTBUnspentState(120, 129, 118, 130, 10, 300, true, rel, ref) == PSTBFundingState::WAITING && !rel && !ref);
+    BOOST_CHECK(dipwallet::PSTBUnspentState(120, 130, 118, 130, 10, 300, true, rel, ref) == PSTBFundingState::READY && rel && !ref);
+    BOOST_CHECK(dipwallet::PSTBUnspentState(123, 132, 118, 130, 10, 300, true, rel, ref) == PSTBFundingState::WAITING && !rel);
+    BOOST_CHECK(dipwallet::PSTBUnspentState(123, 133, 118, 130, 10, 300, true, rel, ref) == PSTBFundingState::READY && rel);
+    // The coins moved (another commitment or plan swept them): refund only.
+    BOOST_CHECK(dipwallet::PSTBUnspentState(120, 419, 118, 130, 10, 300, false, rel, ref) == PSTBFundingState::REFUND_WAITING && !rel && !ref);
+    BOOST_CHECK(dipwallet::PSTBUnspentState(120, 420, 118, 130, 10, 300, false, rel, ref) == PSTBFundingState::REFUNDABLE && !rel && ref);
+    // Still sweepable and old enough for a refund: both are possible.
+    BOOST_CHECK(dipwallet::PSTBUnspentState(120, 420, 118, 130, 10, 300, true, rel, ref) == PSTBFundingState::READY && rel && ref);
+    // Confirmed before H_C: never a PSTB commitment.
+    BOOST_CHECK(dipwallet::PSTBUnspentState(117, 500, 118, 130, 10, 300, true, rel, ref) == PSTBFundingState::UNUSABLE && !rel && !ref);
+}
+
+BOOST_AUTO_TEST_CASE(pstb_wallet_choose_funding)
+{
+    using dipwallet::PSTBFunding;
+    using dipwallet::PSTBFundingState;
+    auto make = [](uint32_t n, int height, PSTBFundingState state, bool rel, bool ref) {
+        PSTBFunding f;
+        f.outpoint = COutPoint(uint256S("aa"), n);
+        f.height = height;
+        f.state = state;
+        f.canRelease = rel;
+        f.canRefund = ref;
+        return f;
+    };
+    COutPoint p;
+    std::vector<PSTBFunding> none;
+    BOOST_CHECK(!dipwallet::ChooseReleaseFunding(none, p) && !dipwallet::ChooseRefundFunding(none, p));
+    // The oldest ready commitment wins; a waiting older one is skipped for it.
+    std::vector<PSTBFunding> list{make(0, 120, PSTBFundingState::SWEEP_PENDING, false, false),
+                                  make(1, 121, PSTBFundingState::WAITING, false, false),
+                                  make(2, 122, PSTBFundingState::READY, true, false),
+                                  make(3, 123, PSTBFundingState::READY, true, false),
+                                  make(4, 0, PSTBFundingState::UNCONFIRMED, false, false)};
+    BOOST_CHECK(dipwallet::ChooseReleaseFunding(list, p) && p.n == 2);
+    list[2].state = list[3].state = PSTBFundingState::WAITING;
+    list[2].canRelease = list[3].canRelease = false;
+    BOOST_CHECK(dipwallet::ChooseReleaseFunding(list, p) && p.n == 1);
+    // Refund: the oldest refundable one, else the oldest unspent one.
+    BOOST_CHECK(dipwallet::ChooseRefundFunding(list, p) && p.n == 1);
+    list[3].canRefund = true;
+    BOOST_CHECK(dipwallet::ChooseRefundFunding(list, p) && p.n == 3);
+    // Pending, spent and unconfirmed commitments are never chosen.
+    std::vector<PSTBFunding> used{make(0, 120, PSTBFundingState::SWEPT, false, false),
+                                  make(1, 121, PSTBFundingState::REFUND_PENDING, false, false),
+                                  make(2, 0, PSTBFundingState::UNCONFIRMED, false, false)};
+    BOOST_CHECK(!dipwallet::ChooseReleaseFunding(used, p) && !dipwallet::ChooseRefundFunding(used, p));
+}
+
+BOOST_AUTO_TEST_CASE(pstb_wallet_sweep_of_plan)
+{
+    // Two plans with the same coins and the same migration key (another
+    // output value) have another C. A sweep belongs to the plan named in its body.
+    dipwallet::PSTBPlanInfo a, b;
+    a.id = uint256S("01");
+    b.id = uint256S("02");
+    a.migrationRoot = b.migrationRoot = uint256S("33");
+    a.inputs = b.inputs = {COutPoint(uint256S("10"), 0), COutPoint(uint256S("11"), 1)};
+    CMutableTransaction tx;
+    tx.nVersion = 2;
+    for (const COutPoint& p : a.inputs) tx.vin.emplace_back(p, CScript(), 0xfffffffe);
+    tx.vin.emplace_back(COutPoint(uint256S("20"), 0), CScript(), 10);
+    tx.vout.emplace_back(12 * COIN, CScript() << OP_2 << dip::Bytes(a.migrationRoot.begin(), a.migrationRoot.end()));
+    dip::Bytes body(80, 0);
+    std::copy(a.id.begin(), a.id.end(), body.begin());
+    tx.vin.back().scriptWitness.stack = {dip::Bytes(5777), body, {0xd7}};
+    BOOST_CHECK(dipwallet::IsPSTBSweepOf(a, CTransaction(tx)));
+    BOOST_CHECK(!dipwallet::IsPSTBSweepOf(b, CTransaction(tx)));
+    CMutableTransaction other = tx; // another order
+    std::swap(other.vin[0], other.vin[1]);
+    BOOST_CHECK(!dipwallet::IsPSTBSweepOf(a, CTransaction(other)));
+    other = tx; // a refund-like spend: no legacy inputs
+    other.vin.erase(other.vin.begin(), other.vin.begin() + 2);
+    BOOST_CHECK(!dipwallet::IsPSTBSweepOf(a, CTransaction(other)));
+    other = tx; // another key
+    other.vout[0].scriptPubKey = CScript() << OP_2 << dip::Bytes(32, 0x44);
+    BOOST_CHECK(!dipwallet::IsPSTBSweepOf(a, CTransaction(other)));
+    other = tx; // no witness
+    other.vin.back().scriptWitness.SetNull();
+    BOOST_CHECK(!dipwallet::IsPSTBSweepOf(a, CTransaction(other)));
+}
+
+BOOST_AUTO_TEST_CASE(pstb_wallet_migration_key_checks)
+{
+    dipwallet::Entry e;
+    e.policy = "B";
+    dipwallet::Clause c;
+    c.suite = dipsign::SUITE_SHRINCS;
+    c.pub = dip::Bytes(48, 1);
+    e.clauses = {c};
+    BOOST_CHECK_EQUAL(dipwallet::CheckMigrationEntry(e, -1), "");
+    BOOST_CHECK_EQUAL(dipwallet::CheckMigrationEntry(e, 0), "");
+    BOOST_CHECK(dipwallet::CheckMigrationEntry(e, 1).find("this key is stateless") != std::string::npos);
+    e.stateful = true;
+    BOOST_CHECK_EQUAL(dipwallet::StatefulRemaining(e), 9);
+    BOOST_CHECK_EQUAL(dipwallet::CheckMigrationEntry(e, -1), "");
+    BOOST_CHECK_EQUAL(dipwallet::CheckMigrationEntry(e, 1), "");
+    BOOST_CHECK(dipwallet::CheckMigrationEntry(e, 0).find("this key is stateful") != std::string::npos);
+    e.nextCounter = 8;
+    BOOST_CHECK_EQUAL(dipwallet::StatefulRemaining(e), 1);
+    BOOST_CHECK_EQUAL(dipwallet::CheckMigrationEntry(e, -1), "");
+    e.nextCounter = 9;
+    BOOST_CHECK_EQUAL(dipwallet::StatefulRemaining(e), 0);
+    BOOST_CHECK(dipwallet::CheckMigrationEntry(e, -1).find("no stateful signatures left") != std::string::npos);
+    e.nextCounter = 20; // never below zero
+    BOOST_CHECK_EQUAL(dipwallet::StatefulRemaining(e), 0);
+    // Only policy B with one SHRINCS key.
+    for (const char* policy : {"A", "C", "D"}) {
+        dipwallet::Entry other = e;
+        other.policy = policy;
+        other.stateful = false;
+        BOOST_CHECK(dipwallet::CheckMigrationEntry(other, -1).find("policy B") != std::string::npos);
+    }
+    dipwallet::Entry two = e;
+    two.clauses.push_back(c);
+    BOOST_CHECK(dipwallet::CheckMigrationEntry(two, -1).find("policy B") != std::string::npos);
+    dipwallet::Entry falcon = e;
+    falcon.clauses[0].suite = dipsign::SUITE_FALCON;
+    BOOST_CHECK(dipwallet::CheckMigrationEntry(falcon, -1).find("policy B") != std::string::npos);
+    dipwallet::Entry shortKey = e;
+    shortKey.clauses[0].pub.resize(47);
+    BOOST_CHECK(dipwallet::CheckMigrationEntry(shortKey, -1).find("policy B") != std::string::npos);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

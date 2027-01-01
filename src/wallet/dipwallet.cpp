@@ -11,6 +11,7 @@
 #include "coins.h"
 #include "core_io.h"
 #include "primitives/transaction.h"
+#include "random.h"
 #include "rpc/server.h"
 #include "script/interpreter.h"
 #include "script/script.h"
@@ -74,6 +75,8 @@ public:
     DipDB() : CDB(GetArg("-wallet", DEFAULT_WALLET_DAT), "r+", true) {}
     bool Put(const Entry& e) { return Write(std::make_pair(std::string(RECORD), e.Root()), e); }
     bool Get(const uint256& root, Entry& e) { return Read(std::make_pair(std::string(RECORD), root), e); }
+    bool GetHome(uint256& id) { return Read(std::string("dipstatehome"), id); }
+    bool PutHome(const uint256& id) { return Write(std::string("dipstatehome"), id); }
     std::vector<Entry> All()
     {
         std::vector<Entry> out;
@@ -124,6 +127,18 @@ Reservation ReservePosition(const Bytes& pub, uint32_t position)
     const bool ok = fflush(f) == 0 && fsync(fileno(f)) == 0;
     // Keep a possibly written marker even on error. Never reuse that slot.
     return fclose(f) == 0 && ok ? Reservation::Reserved : Reservation::Error;
+}
+
+// wallet.dat holds a random id (record "dipstatehome"). The file
+// <datadir>/shrincs-wallets/<id> says that this data directory holds the
+// position markers of that wallet.dat.
+
+bool WriteMarker(const boost::filesystem::path& marker)
+{
+    FILE* f = fopen(marker.string().c_str(), "w");
+    if (!f) return false;
+    const bool ok = fflush(f) == 0 && fsync(fileno(f)) == 0;
+    return fclose(f) == 0 && ok;
 }
 
 bool Secret(const CPubKey& anchor, CKey& key)
@@ -357,9 +372,60 @@ std::string CheckLegacyTx(const CTransaction& tx)
     return std::string();
 }
 
+namespace {
+// A wallet.dat restored from a backup, or copied from another data directory,
+// does not know which stateful positions the old copy used after the copy was
+// made. Its stateful keys sign statelessly from now on. Each move gets a new
+// id, so restoring the same old backup again is found too.
+void CheckStateHome()
+{
+    LOCK(pwalletMain->cs_wallet);
+    const boost::filesystem::path dir = GetDataDir() / "shrincs-wallets";
+    uint256 id;
+    bool known;
+    {
+        DipDB db;
+        known = db.GetHome(id);
+    }
+    try {
+        boost::filesystem::create_directories(dir);
+    } catch (const boost::filesystem::filesystem_error&) {
+        LogPrintf("dipwallet: cannot create %s\n", dir.string());
+        return;
+    }
+    if (known && boost::filesystem::exists(dir / id.GetHex())) return;
+    if (known) {
+        int stopped = 0;
+        for (Entry e : ListEntries()) {
+            if (!e.UsesStateful() || e.nextCounter >= dipsign::SHRINCS_STATEFUL_CAPACITY) continue;
+            e.nextCounter = dipsign::SHRINCS_STATEFUL_CAPACITY;
+            if (StoreEntry(e)) ++stopped;
+        }
+        LogPrintf("dipwallet: wallet.dat was used in another data directory (a backup or a copy). "
+                  "%d stateful SHRINCS keys now sign statelessly, so no position is used twice.\n", stopped);
+    }
+    GetStrongRandBytes(id.begin(), 32);
+    // The marker first: if writing the id fails, the next start finds the
+    // old id without a marker and stops stateful signing again.
+    if (!WriteMarker(dir / id.GetHex())) {
+        LogPrintf("dipwallet: cannot write the wallet marker in %s\n", dir.string());
+        return;
+    }
+    DipDB db;
+    if (!db.PutHome(id)) LogPrintf("dipwallet: cannot write the wallet id\n");
+}
+} // namespace
+
+int StatefulRemaining(const Entry& entry)
+{
+    if (!entry.UsesStateful()) return -1;
+    return (int)(dipsign::SHRINCS_STATEFUL_CAPACITY - std::min(entry.nextCounter, dipsign::SHRINCS_STATEFUL_CAPACITY));
+}
+
 void OnWalletLoaded()
 {
     if (!pwalletMain) return;
+    CheckStateHome();
     CScript probe = CScript() << OP_2 << std::vector<unsigned char>(32, 0);
     IsMineScript(probe); // load the root set
     for (auto hook : LoadHooks()) hook();
@@ -406,6 +472,11 @@ bool SignClause(Entry& entry, unsigned index, const uint256& msg, Bytes& sig, st
         return false;
     }
     int counter = -1;
+    if (c.suite == dipsign::SUITE_SHRINCS && entry.UsesStateful()) {
+        // Several plans and payments can use one key: take the newest counter.
+        Entry stored;
+        if (LoadEntry(entry.Root(), stored) && stored.nextCounter > entry.nextCounter) entry.nextCounter = stored.nextCounter;
+    }
     if (c.suite == dipsign::SUITE_SHRINCS && entry.UsesStateful() &&
         entry.nextCounter < dipsign::SHRINCS_STATEFUL_CAPACITY) {
         // Reserve the leaf durably before it is used: in wallet.dat and in a
@@ -687,10 +758,7 @@ UniValue EntryToJSON(const Entry& entry)
     if (entry.seedIndex >= 0)
         o.pushKV("seed_path", dipseed::Path(entry.seedAccount, entry.policy, entry.purpose, entry.seedIndex));
     o.pushKV("stateful", entry.UsesStateful());
-    if (entry.UsesStateful()) {
-        const uint32_t used = std::min(entry.nextCounter, dipsign::SHRINCS_STATEFUL_CAPACITY);
-        o.pushKV("stateful_remaining", (int)(dipsign::SHRINCS_STATEFUL_CAPACITY - used));
-    }
+    if (entry.UsesStateful()) o.pushKV("stateful_remaining", StatefulRemaining(entry));
     UniValue keys(UniValue::VARR);
     for (const Clause& c : entry.clauses) {
         UniValue k(UniValue::VOBJ);

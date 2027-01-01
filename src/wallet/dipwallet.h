@@ -87,8 +87,11 @@ std::vector<Entry> ListEntries();
 
 // Sign clause `index` over a 32-byte signer digest. A stateful SHRINCS leaf is
 // reserved and flushed to wallet.dat before signing; once exhausted, signing
-// falls back to the stateless mode.
+// falls back to the stateless mode. The counter is read again from wallet.dat
+// first, so every user of a key (several PSTB plans, payments) shares it.
 bool SignClause(Entry& entry, unsigned index, const uint256& msg, Bytes& sig, std::string& error);
+// Stateful signatures left for this key, or -1 for a stateless key.
+int StatefulRemaining(const Entry& entry);
 
 std::string EncodeAddress(const uint256& root);
 bool DecodeAddress(const std::string& text, CScript& script);
@@ -153,6 +156,10 @@ void EnablePSTB();
 bool PSTBEnabled();
 
 // Called once the wallet is loaded. Branch modules add their own hooks.
+// It also checks that wallet.dat was last used in this data directory. A
+// wallet.dat from a backup or another machine cannot know which stateful
+// positions the old copy used after the copy was made, so its stateful keys
+// then sign statelessly only (their remaining count becomes 0).
 void AddLoadHook(void (*hook)());
 void OnWalletLoaded();
 }

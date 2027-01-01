@@ -31,10 +31,12 @@
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QLabel>
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QStandardItemModel>
 #include <QTableWidget>
 #include <QTextEdit>
 #include <QTimer>
@@ -56,7 +58,26 @@ struct Row {
     int refundAt = 0;  // first block in which the refund is valid
     COutPoint refund;  // the refund output of a refunded plan
     CAmount refundValue = 0;
+    std::vector<dipwallet::PSTBFunding> fundings; // every commitment output, oldest first
     bool Open() const { return state == dipwallet::PSTBState::OPEN && !fundingSent; }
+    bool AnyRelease() const
+    {
+        for (const auto& f : fundings)
+            if (f.canRelease) return true;
+        return false;
+    }
+    bool AnyRefund() const
+    {
+        for (const auto& f : fundings)
+            if (f.canRefund) return true;
+        return false;
+    }
+    bool AnyPending() const
+    {
+        for (const auto& f : fundings)
+            if (f.Pending()) return true;
+        return false;
+    }
 };
 
 std::vector<Row> rows;
@@ -87,6 +108,51 @@ QString Outpoint(const COutPoint& p)
 {
     return QString::fromStdString(p.hash.GetHex() + ":" + std::to_string(p.n));
 }
+
+QString FundingState(dipwallet::PSTBFundingState state)
+{
+    switch (state) {
+    case dipwallet::PSTBFundingState::UNCONFIRMED: return QObject::tr("unconfirmed");
+    case dipwallet::PSTBFundingState::WAITING: return QObject::tr("waiting for the release height");
+    case dipwallet::PSTBFundingState::READY: return QObject::tr("ready to release");
+    case dipwallet::PSTBFundingState::REFUND_WAITING: return QObject::tr("not needed any more, refund later");
+    case dipwallet::PSTBFundingState::REFUNDABLE: return QObject::tr("not needed any more, refund available");
+    case dipwallet::PSTBFundingState::UNUSABLE: return QObject::tr("paid too early, not a PSTB commitment");
+    case dipwallet::PSTBFundingState::SWEEP_PENDING: return QObject::tr("sweep sent, waiting for confirmation");
+    case dipwallet::PSTBFundingState::REFUND_PENDING: return QObject::tr("refund sent, waiting for confirmation");
+    case dipwallet::PSTBFundingState::SWEPT: return QObject::tr("spent by the sweep");
+    case dipwallet::PSTBFundingState::REFUNDED: return QObject::tr("refunded");
+    default: return QObject::tr("spent by another transaction");
+    }
+}
+
+// One line about a commitment output, for lists and details.
+QString FundingText(const dipwallet::PSTBFunding& f, int unit)
+{
+    QString text = QObject::tr("%1, %2").arg(Outpoint(f.outpoint), BitcoinUnits::formatWithUnit(unit, f.amount));
+    if (f.height > 0)
+        text += QObject::tr(", block %1, release from block %2, refund from block %3").arg(f.height).arg(f.releaseAt).arg(f.refundAt);
+    return text + QObject::tr(": %1").arg(FundingState(f.state));
+}
+
+// Let the user pick one commitment output when there is more than one.
+// Returns false if the user cancelled.
+bool PickFunding(QWidget* parent, const QString& title, const std::vector<dipwallet::PSTBFunding>& choices, int unit, COutPoint& out)
+{
+    if (choices.empty()) return false;
+    if (choices.size() == 1) {
+        out = choices[0].outpoint;
+        return true;
+    }
+    QStringList items;
+    for (const auto& f : choices) items << FundingText(f, unit);
+    bool ok = false;
+    const QString picked = QInputDialog::getItem(parent, title, QObject::tr("This plan has more than one commitment. Choose one:"),
+                                                 items, 0, false, &ok);
+    if (!ok) return false;
+    out = choices[std::max(0, (int)items.indexOf(picked))].outpoint;
+    return true;
+}
 } // namespace
 
 PSTBDialog::PSTBDialog(WalletModel* _model, QWidget* parent) : QDialog(parent), model(_model)
@@ -106,13 +172,13 @@ PSTBDialog::PSTBDialog(WalletModel* _model, QWidget* parent) : QDialog(parent), 
     table->setWordWrap(false);
     table->setColumnWidth(PLAN, 120);
     table->setColumnWidth(INPUTS, 210);
-    table->setColumnWidth(COMMITMENT, 130);
+    table->setColumnWidth(COMMITMENT, 200);
 
     details = new QTextEdit(this);
     details->setReadOnly(true);
     details->setLineWrapMode(QTextEdit::NoWrap);
     details->setPlaceholderText(tr("Select a plan to see its details."));
-    details->setFixedHeight(details->fontMetrics().lineSpacing() * 10 + 12); // room for every line
+    details->setFixedHeight(details->fontMetrics().lineSpacing() * 12 + 12); // more lines scroll
 
     newButton = new QPushButton(tr("&New plan..."), this);
     fundButton = new QPushButton(tr("&Fund commitment"), this);
@@ -128,7 +194,7 @@ PSTBDialog::PSTBDialog(WalletModel* _model, QWidget* parent) : QDialog(parent), 
     connect(close, SIGNAL(clicked()), this, SLOT(accept()));
     connect(table, SIGNAL(itemSelectionChanged()), this, SLOT(updateButtons()));
 
-    QLabel* help = new QLabel(tr("1. New plan signs your legacy coins over to a new migration key. "
+    QLabel* help = new QLabel(tr("1. New plan signs your legacy coins over to a migration key (a new one by default). "
                                  "2. Fund the commitment with its amount, best from post-quantum coins. "
                                  "3. Release once the plan is ready: the coins move to the migration key in this wallet. "
                                  "Or refund the commitment after the refund delay."), this);
@@ -188,7 +254,8 @@ void PSTBDialog::refresh()
             if (r.state == dipwallet::PSTBState::REFUNDED) dipwallet::FindPSTBRefund(info, r.refund, r.refundValue);
             dipwallet::Entry migration;
             if (info.stateful && dipwallet::LoadEntry(info.migrationRoot, migration))
-                r.statefulLeft = migration.nextCounter >= 9 ? 0 : 9 - (int)migration.nextCounter;
+                r.statefulLeft = dipwallet::StatefulRemaining(migration);
+            r.fundings = dipwallet::ListPSTBFundings(info);
             r.funded = dipwallet::FindPSTBFunding(info, r.funding, r.fundingHeight);
             if (r.funded) {
                 auto it = pwalletMain->mapWallet.find(r.funding.hash);
@@ -230,7 +297,10 @@ void PSTBDialog::refresh()
         table->setItem(i, PLAN, id);
         const QString count = r.info.inputs.size() == 1 ? tr("1 coin") : tr("%1 coins").arg(r.info.inputs.size());
         table->setItem(i, INPUTS, new QTableWidgetItem(tr("%1, %2").arg(count, BitcoinUnits::formatWithUnit(unit, r.info.inputTotal))));
-        table->setItem(i, COMMITMENT, new QTableWidgetItem(BitcoinUnits::formatWithUnit(unit, r.info.amount)));
+        int open = 0;
+        for (const auto& f : r.fundings) open += f.Unspent() ? 1 : 0;
+        table->setItem(i, COMMITMENT, new QTableWidgetItem(open > 1 ? tr("%1 (%2 paid)").arg(BitcoinUnits::formatWithUnit(unit, r.info.amount)).arg(open)
+                                                                     : BitcoinUnits::formatWithUnit(unit, r.info.amount)));
         QString status;
         if (r.state == dipwallet::PSTBState::RELEASED)
             status = tr("Done: the legacy coins have moved");
@@ -246,14 +316,15 @@ void PSTBDialog::refresh()
             status = tr("Waiting for funding");
         else if (r.fundingHeight == 0)
             status = tr("Funding unconfirmed");
-        else if (next >= r.releaseAt)
+        else if (r.AnyRelease())
             status = tr("Ready to release");
         else
             status = tr("Funded, release from block %1 (%2)").arg(r.releaseAt).arg(Blocks(r.releaseAt - next));
-        const bool refundable = r.state == dipwallet::PSTBState::OPEN || r.state == dipwallet::PSTBState::CANCELLED;
-        if (refundable && !r.fundingSent && r.funded && r.fundingHeight > 0)
-            status += next >= r.refundAt ? tr("; refund available")
-                                         : tr("; refund from block %1 (%2)").arg(r.refundAt).arg(Blocks(r.refundAt - next));
+        // Unused commitments can be refunded, also after the plan's sweep.
+        if (r.AnyRefund())
+            status += tr("; refund available");
+        else if (r.state != dipwallet::PSTBState::PENDING && !r.fundingSent && r.funded && r.fundingHeight > 0)
+            status += tr("; refund from block %1 (%2)").arg(r.refundAt).arg(Blocks(r.refundAt - next));
         QTableWidgetItem* statusItem = new QTableWidgetItem(status);
         statusItem->setToolTip(status);
         table->setItem(i, STATUS, statusItem);
@@ -271,10 +342,11 @@ void PSTBDialog::updateButtons()
     const Row* r = have ? &rows[i] : nullptr;
     copyButton->setEnabled(have);
     // Nothing can be signed again while a release or refund waits for confirmation.
-    fundButton->setEnabled(have && r->Open() && !r->funded);
-    releaseButton->setEnabled(have && r->Open() && r->funded && r->fundingHeight > 0 && next >= r->releaseAt);
-    refundButton->setEnabled(have && r->state != dipwallet::PSTBState::PENDING && !r->fundingSent &&
-                             r->funded && r->fundingHeight > 0 && next >= r->refundAt);
+    // A plan can be funded again, for example with a larger commitment.
+    fundButton->setEnabled(have && r->Open());
+    (void)next;
+    releaseButton->setEnabled(have && r->Open() && !r->AnyPending() && r->AnyRelease());
+    refundButton->setEnabled(have && r->state != dipwallet::PSTBState::PENDING && !r->AnyPending() && r->AnyRefund());
     showDetails(have ? i : -1);
 }
 
@@ -298,7 +370,8 @@ void PSTBDialog::showDetails(int i)
                                                          BitcoinUnits::formatWithUnit(unit, r->info.amount)));
     line(tr("Migration key:"), QString::fromStdString(HexStr(key.begin(), key.end())));
     line(tr("Migration address:"), QString::fromStdString(dipwallet::EncodeAddress(key)));
-    line(tr("Release signature:"), r->statefulLeft >= 0 ? tr("stateful, %1 of 9 left").arg(r->statefulLeft) : tr("stateless"));
+    line(tr("Release signature:"), r->statefulLeft >= 0 ? tr("stateful, %1 of 9 left (shared by all plans of this key)").arg(r->statefulLeft)
+                                                        : tr("stateless"));
     QStringList coins;
     for (const COutPoint& p : r->info.inputs) coins << Outpoint(p);
     line(tr("Legacy coins:"), coins.join(", "));
@@ -313,6 +386,8 @@ void PSTBDialog::showDetails(int i)
         line(tr("Funding:"), tr("%1, %2, unconfirmed").arg(Outpoint(r->funding), BitcoinUnits::formatWithUnit(unit, r->fundingValue)));
     else
         line(tr("Funding:"), tr("%1, %2, block %3").arg(Outpoint(r->funding), BitcoinUnits::formatWithUnit(unit, r->fundingValue)).arg(r->fundingHeight));
+    for (size_t k = 0; k < r->fundings.size(); ++k)
+        line(tr("Commitment %1:").arg(k + 1), FundingText(r->fundings[k], unit));
     html = "<table cellspacing=\"0\" cellpadding=\"1\">" + html + "</table>";
     // Keep a text selection across the periodic refresh.
     if (details->property("source").toString() != html) {
@@ -350,6 +425,21 @@ void PSTBDialog::newPlan()
         QMessageBox::information(this, windowTitle(), tr("The wallet has no confirmed, unlocked legacy (P2PKH) coins."));
         return;
     }
+    // Policy B keys of this wallet that a plan can use again.
+    struct Key { uint256 root; QString label; bool stateful; int left; };
+    std::vector<Key> keys;
+    {
+        LOCK(pwalletMain->cs_wallet);
+        for (const dipwallet::Entry& e : dipwallet::ListEntries()) {
+            if (e.policy != "B" || e.clauses.size() != 1) continue;
+            Key k{e.Root(), QString(), e.UsesStateful(), dipwallet::StatefulRemaining(e)};
+            const QString address = QString::fromStdString(dipwallet::EncodeAddress(k.root));
+            const QString kind = e.purpose == "pstb-migration" ? tr("migration key") : e.purpose == "receive" ? tr("receiving address") : tr("change");
+            k.label = k.stateful ? tr("%1 (%2, stateful, %3 of 9 left)").arg(address, kind).arg(k.left)
+                                 : tr("%1 (%2, stateless)").arg(address, kind);
+            keys.push_back(k);
+        }
+    }
 
     QDialog dlg(this);
     dlg.setWindowTitle(tr("New PSTB plan"));
@@ -365,6 +455,28 @@ void PSTBDialog::newPlan()
     commitment->setValue(COIN);
     QLabel* total = new QLabel(&dlg);
     QCheckBox* stateful = new QCheckBox(tr("Stateful release signature (smaller, at most 9 signatures)"), &dlg);
+    QComboBox* key = new QComboBox(&dlg);
+    key->addItem(tr("New migration key (best for privacy)"));
+    for (const Key& k : keys) key->addItem(k.label);
+    if (QStandardItemModel* items = qobject_cast<QStandardItemModel*>(key->model()))
+        for (size_t i = 0; i < keys.size(); ++i)
+            if (keys[i].stateful && keys[i].left <= 0) items->item(i + 1)->setEnabled(false); // no stateful signatures left
+    QLabel* keyNote = new QLabel(&dlg);
+    keyNote->setWordWrap(true);
+    auto keyChanged = [&](int index) {
+        if (index <= 0) {
+            stateful->setEnabled(true);
+            keyNote->setText(tr("A new key is not linked to your other plans."));
+            return;
+        }
+        // A used key keeps its own setting.
+        stateful->setChecked(keys[index - 1].stateful);
+        stateful->setEnabled(false);
+        keyNote->setText(tr("Using a key again links the plans on the chain. Each sweep still needs its own signature. "
+                            "A stateful key shares its signatures between all its plans and payments."));
+    };
+    keyChanged(0);
+    QObject::connect(key, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), keyChanged);
 
     auto selected = [&]() {
         std::vector<Coin> out;
@@ -384,8 +496,10 @@ void PSTBDialog::newPlan()
     form->addRow(tr("Legacy coins:"), list);
     form->addRow(tr("Selected coins:"), total);
     form->addRow(tr("Commitment (sweep fee):"), commitment);
+    form->addRow(tr("Migration key:"), key);
+    form->addRow(QString(), keyNote);
     form->addRow(QString(), stateful);
-    QLabel* note = new QLabel(tr("The legacy keys sign now: the sweep moves these coins to a new migration key in "
+    QLabel* note = new QLabel(tr("The legacy keys sign now: the sweep moves these coins to the migration key in "
                                  "this wallet. The commitment is paid separately and becomes the fee of the sweep."), &dlg);
     note->setWordWrap(true);
     QDialogButtonBox* box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
@@ -412,7 +526,15 @@ void PSTBDialog::newPlan()
         QString error;
         try {
             LOCK2(cs_main, pwalletMain->cs_wallet);
-            const dipwallet::PSTBPlanInfo info = dipwallet::PreparePSTB(inputs, commitment->value(), stateful->isChecked());
+            dipwallet::PSTBPrepareOptions options;
+            const int k = key->currentIndex();
+            if (k > 0) {
+                options.reuse = true;
+                options.migrationRoot = keys[k - 1].root;
+            } else {
+                options.stateful = stateful->isChecked() ? 1 : 0;
+            }
+            const dipwallet::PSTBPlanInfo info = dipwallet::PreparePSTB(inputs, commitment->value(), options);
             done = tr("Plan made. Fund the commitment with %1 (Fund commitment), then release when it is ready.<br><br>"
                       "<b>Back up wallet.dat now.</b> The plan cannot be recovered from the seed words.")
                        .arg(BitcoinUnits::formatWithUnit(unit, info.amount));
@@ -433,6 +555,12 @@ void PSTBDialog::fundCommitment()
     if (!model || i < 0 || i >= (int)rows.size()) return;
     const dipwallet::PSTBPlanInfo info = rows[i].info;
     const int unit = model->getOptionsModel() ? model->getOptionsModel()->getDisplayUnit() : BitcoinUnits::BTC;
+    if (rows[i].funded &&
+        QMessageBox::question(this, tr("Fund commitment"),
+            tr("This plan already has a commitment. Pay one more?<br><br>Each commitment has its own wait and its own "
+               "refund. Only one of them can be used by the sweep; refund the others later."),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
+        return;
     WalletModel::UnlockContext ctx(model->requestUnlock());
     if (!ctx.isValid()) return;
     QString done; // shown after the locks are released
@@ -512,23 +640,35 @@ void PSTBDialog::release()
     if (!model || i < 0 || i >= (int)rows.size()) return;
     const Row r = rows[i];
     const int unit = model->getOptionsModel() ? model->getOptionsModel()->getDisplayUnit() : BitcoinUnits::BTC;
-    // The sweep is fixed by the plan: all the coins go to the migration key
-    // and the fee is the commitment.
+    std::vector<dipwallet::PSTBFunding> ready;
+    for (const auto& f : r.fundings)
+        if (f.canRelease) ready.push_back(f);
+    COutPoint funding;
+    if (!PickFunding(this, tr("Release"), ready, unit, funding)) return;
+    int releaseAt = 0;
+    CAmount value = 0;
+    for (const auto& f : ready)
+        if (f.outpoint == funding) {
+            releaseAt = f.releaseAt;
+            value = f.amount;
+        }
+    // The sweep is fixed by the plan: the coins go to the migration key and
+    // the fee is the commitment (plus any part of the coins the plan leaves out).
     if (QMessageBox::question(this, windowTitle(),
-            tr("Move %1 to the plan's migration key in this wallet?<br>Fee: %2 (the commitment).")
-                .arg(BitcoinUnits::formatWithUnit(unit, r.info.inputTotal), BitcoinUnits::formatWithUnit(unit, r.info.amount)),
+            tr("Move %1 to the plan's migration key in this wallet?<br>Fee: %2.")
+                .arg(BitcoinUnits::formatWithUnit(unit, r.info.outputValue), BitcoinUnits::formatWithUnit(unit, value + r.info.inputTotal - r.info.outputValue)),
             QMessageBox::Yes | QMessageBox::Cancel) != QMessageBox::Yes) return;
     WalletModel::UnlockContext ctx(model->requestUnlock());
     if (!ctx.isValid()) return;
     QString done; // shown after the locks are released
     try {
         LOCK2(cs_main, pwalletMain->cs_wallet);
-        if (Next() < r.releaseAt) throw JSONRPCError(RPC_MISC_ERROR, strprintf("The sweep is not valid yet; ready at block %d", r.releaseAt));
-        bool ready = false;
+        if (Next() < releaseAt) throw JSONRPCError(RPC_MISC_ERROR, strprintf("The sweep is not valid yet; ready at block %d", releaseAt));
+        bool valid = false;
         CAmount planFee = 0;
-        const CMutableTransaction tx = dipwallet::ReleasePSTB(r.info.id, r.funding, planFee, ready);
+        const CMutableTransaction tx = dipwallet::ReleasePSTB(r.info.id, funding, planFee, valid);
         std::string error;
-        if (!ready) throw JSONRPCError(RPC_MISC_ERROR, strprintf("The sweep is not valid yet; ready at block %d", r.releaseAt));
+        if (!valid) throw JSONRPCError(RPC_MISC_ERROR, strprintf("The sweep is not valid yet; ready at block %d", releaseAt));
         if (!dipwallet::CommitSend(tx, error)) throw JSONRPCError(RPC_MISC_ERROR, error);
         done = tr("Released. Transaction id:<br>%1").arg(QString::fromStdString(tx.GetHash().GetHex()));
     } catch (const UniValue& e) {
@@ -544,13 +684,19 @@ void PSTBDialog::refund()
     if (!model || i < 0 || i >= (int)rows.size()) return;
     const Row r = rows[i];
     const int unit = model->getOptionsModel() ? model->getOptionsModel()->getDisplayUnit() : BitcoinUnits::BTC;
+    std::vector<dipwallet::PSTBFunding> choices;
+    for (const auto& f : r.fundings)
+        if (f.canRefund) choices.push_back(f);
+    if (choices.empty()) return;
     QDialog dlg(this);
     dlg.setWindowTitle(tr("Refund commitment"));
     BitcoinAmountField* fee = new BitcoinAmountField(&dlg);
     fee->setDisplayUnit(unit);
     fee->setValue(COIN / 100);
+    QComboBox* which = new QComboBox(&dlg);
+    for (const auto& f : choices) which->addItem(FundingText(f, unit));
     QFormLayout* form = new QFormLayout();
-    form->addRow(tr("Commitment:"), new QLabel(BitcoinUnits::formatWithUnit(unit, r.fundingValue), &dlg));
+    form->addRow(tr("Commitment:"), which);
     form->addRow(tr("Fee:"), fee);
     QLabel* note = new QLabel(tr("The commitment minus the fee returns to the plan's migration key in this wallet."), &dlg);
     note->setWordWrap(true);
@@ -571,16 +717,17 @@ void PSTBDialog::refund()
         QString error;
         try {
             LOCK2(cs_main, pwalletMain->cs_wallet);
+            const dipwallet::PSTBFunding& chosen = choices[std::max(0, which->currentIndex())];
             // Checks the node makes at broadcast, before the migration key signs.
-            if (Next() < r.refundAt) throw JSONRPCError(RPC_MISC_ERROR, strprintf("The refund is not valid yet; ready at block %d", r.refundAt));
+            if (Next() < chosen.refundAt) throw JSONRPCError(RPC_MISC_ERROR, strprintf("The refund is not valid yet; ready at block %d", chosen.refundAt));
             if (maxTxFee > 0 && fee->value() > maxTxFee)
                 throw JSONRPCError(RPC_MISC_ERROR, "The fee is higher than the maximum fee (-maxtxfee)");
-            if (fee->value() < r.fundingValue && r.fundingValue - fee->value() < nHardDustLimit)
+            if (fee->value() < chosen.amount && chosen.amount - fee->value() < nHardDustLimit)
                 throw JSONRPCError(RPC_MISC_ERROR, "The refund is too small (dust)");
             bool ready = false;
-            const CMutableTransaction tx = dipwallet::RefundPSTB(r.info.id, r.funding, fee->value(), ready);
+            const CMutableTransaction tx = dipwallet::RefundPSTB(r.info.id, chosen.outpoint, fee->value(), ready);
             std::string commitError;
-            if (!ready) throw JSONRPCError(RPC_MISC_ERROR, strprintf("The refund is not valid yet; ready at block %d", r.refundAt));
+            if (!ready) throw JSONRPCError(RPC_MISC_ERROR, strprintf("The refund is not valid yet; ready at block %d", chosen.refundAt));
             if (!dipwallet::CommitSend(tx, commitError)) throw JSONRPCError(RPC_MISC_ERROR, commitError);
             done = tr("Refund sent. Transaction id:<br>%1").arg(QString::fromStdString(tx.GetHash().GetHex()));
         } catch (const UniValue& e) {

@@ -152,6 +152,7 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "pstbprepare", 1, "commitment" },
     { "pstbprepare", 2, "options" },
     { "pstbrefund", 2, "fee" },
+    { "pstbrelease", 2, "options" },
 };
 
 class CRPCConvertTable
