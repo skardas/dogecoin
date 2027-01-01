@@ -301,13 +301,17 @@ func TestCorePSTBAuxCutover(t *testing.T) {
 		{"data output", func(x *wire.Tx) { x.Vout = append(x.Vout, wire.TxOut{PkScript: []byte{0x6a, 1, 1}}) }},
 		{"zero outputs", func(x *wire.Tx) { x.Vout = nil }},
 		{"other commitment outpoint", func(x *wire.Tx) { x.Vin[len(x.Vin)-1].PrevIdx++ }},
-		{"other witness key", func(x *wire.Tx) { x.Vin[len(x.Vin)-1].Witness[0][0] ^= 1 }},
-		{"40-byte body", func(x *wire.Tx) { in := &x.Vin[len(x.Vin)-1]; in.Witness[2] = in.Witness[2][:40] }},
-		{"other root in body", func(x *wire.Tx) { x.Vin[len(x.Vin)-1].Witness[2][71] ^= 1 }},
+		{"other key in body", func(x *wire.Tx) { x.Vin[len(x.Vin)-1].Witness[1][40] ^= 1 }},
+		{"72-byte body", func(x *wire.Tx) { in := &x.Vin[len(x.Vin)-1]; in.Witness[1] = in.Witness[1][:72] }},
+		{"other record in body", func(x *wire.Tx) { x.Vin[len(x.Vin)-1].Witness[1][0] ^= 1 }},
+		{"old 4-item witness", func(x *wire.Tx) {
+			in := &x.Vin[len(x.Vin)-1]
+			in.Witness = append([][]byte{in.Witness[1][32:]}, in.Witness...)
+		}},
 		{"locktime zero", func(x *wire.Tx) { x.LockTime = 0 }},
 		{"wrong relative lock", func(x *wire.Tx) { x.Vin[len(x.Vin)-1].Sequence++ }},
 		{"mixed legacy locks", func(x *wire.Tx) { x.Vin[1].Sequence = wire.SequenceFinal }},
-		{"bad release signature", func(x *wire.Tx) { x.Vin[len(x.Vin)-1].Witness[1][10] ^= 1 }},
+		{"bad release signature", func(x *wire.Tx) { x.Vin[len(x.Vin)-1].Witness[0][10] ^= 1 }},
 		{"annex on d6", func(x *wire.Tx) { in := &x.Vin[len(x.Vin)-1]; in.Witness = append(in.Witness, []byte{0x50}) }},
 	} {
 		bad := decodeTx(t, raw)
@@ -425,16 +429,16 @@ func TestCorePSTBAuxRefund(t *testing.T) {
 	bad.Vout[0].PkScript = fx.kP2MR.PkScript()
 	rejectAux(t, g, c, []*wire.Tx{bad}, BlockOptions{}, "redirected refund")
 	bad = decodeTx(t, refund)
-	bad.Vin[0].Witness[1][2] ^= 1
+	bad.Vin[0].Witness[0][2] ^= 1
 	rejectAux(t, g, c, []*wire.Tx{bad}, BlockOptions{}, "bad refund signature")
-	// The body must end with the root of the witness key, and a second
-	// output is refused.
+	// The body is C || P and the refund pays PolicyB(P). Another key, an
+	// old 72-byte body and a second output are refused.
 	bad = decodeTx(t, refund)
-	bad.Vin[0].Witness[0][0] ^= 1
+	bad.Vin[0].Witness[1][40] ^= 1
 	rejectAux(t, g, c, []*wire.Tx{bad}, BlockOptions{}, "refund with another key")
 	bad = decodeTx(t, refund)
-	bad.Vin[0].Witness[2] = bad.Vin[0].Witness[2][:40]
-	rejectAux(t, g, c, []*wire.Tx{bad}, BlockOptions{}, "refund with a 40-byte body")
+	bad.Vin[0].Witness[1] = bad.Vin[0].Witness[1][:72]
+	rejectAux(t, g, c, []*wire.Tx{bad}, BlockOptions{}, "refund with a 72-byte body")
 	bad = decodeTx(t, refund)
 	bad.Vout = append(bad.Vout, wire.TxOut{Value: 1, PkScript: fx.kP2MR.PkScript()})
 	bad.Vout[0].Value--

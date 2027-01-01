@@ -42,7 +42,7 @@ const char RECORD[] = "dippstb";
 // The plan holds the signed template (t0), the migration key's root and the
 // commitment body.
 struct Plan {
-    int32_t version = 4; // PSTB v3 handover plan; 3 was an earlier draft layout
+    int32_t version = 5; // PSTB v3 with body C || P; 3 and 4 were earlier draft layouts
     CMutableTransaction t0;
     uint256 migrationRoot;
     int64_t amount = 0;
@@ -62,7 +62,7 @@ struct Plan {
     uint256 C() const
     {
         uint256 c;
-        std::copy(body.begin() + 8, body.begin() + 40, c.begin());
+        std::copy(body.begin(), body.begin() + 32, c.begin());
         return c;
     }
 };
@@ -86,7 +86,7 @@ public:
             if (type != RECORD) continue;
             Plan p;
             value >> p;
-            if (p.version == 4) out.push_back(p); // skip plans of other PSTB versions
+            if (p.version == 5) out.push_back(p); // skip plans of other PSTB versions
         }
         cursor->close();
         return out;
@@ -130,7 +130,7 @@ Plan LoadPlan(const uint256& c)
 {
     Plan plan;
     PlanDB db;
-    if (!db.Get(c, plan) || plan.version != 4) throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown PSTB plan");
+    if (!db.Get(c, plan) || plan.version != 5) throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown PSTB plan");
     return plan;
 }
 
@@ -267,10 +267,11 @@ PSTBPlanInfo PreparePSTB(const std::vector<COutPoint>& inputs, CAmount amount, b
     dip::Buffer record;
     record << Params().GetConsensus(0).hashGenesisBlock << CTransaction(t0).GetHash();
     const uint256 c = dip::Hash256(record, "DogePQ/PSTB/v3/Record");
-    plan.body = {'P', 'S', 'T', 'B', 0, 0, 0, 0};
-    WriteLE32(&plan.body[4], DipDelay());
-    plan.body.insert(plan.body.end(), c.begin(), c.end());
-    plan.body.insert(plan.body.end(), plan.migrationRoot.begin(), plan.migrationRoot.end());
+    // body = C || P: the commitment names the migration key itself.
+    const Bytes& pub = migration.clauses[0].pub;
+    if (pub.size() != 48) throw JSONRPCError(RPC_WALLET_ERROR, "Migration key has the wrong size");
+    plan.body.assign(c.begin(), c.end());
+    plan.body.insert(plan.body.end(), pub.begin(), pub.end());
     plan.t0 = t0;
     {
         PlanDB db;
@@ -305,12 +306,11 @@ CMutableTransaction ReleasePSTB(const uint256& id, const COutPoint& p, CAmount& 
     release << Params().GetConsensus(0).hashGenesisBlock << CTransaction(tx).GetHash();
     WriteCompactSize(release, tx.vin.size());
     for (const CTxIn& txin : tx.vin) release << view.GetOutputFor(txin);
-    release << plan.Root();
     Bytes sig;
     std::string error;
     if (!SignClause(migration, 0, dip::Hash256(release, "DogePQ/PSTB/v3/Release"), sig, error))
         throw JSONRPCError(RPC_WALLET_ERROR, error);
-    tx.vin.back().scriptWitness.stack = {migration.clauses[0].pub, sig, plan.body, Bytes{0xd7}};
+    tx.vin.back().scriptWitness.stack = {sig, plan.body, Bytes{0xd7}};
     ready = Ready(tx);
     return tx;
 }
@@ -336,7 +336,7 @@ CMutableTransaction RefundPSTB(const uint256& id, const COutPoint& p, CAmount fe
     std::string error;
     if (!SignClause(refundKey, 0, dip::Hash256(msg, "DogePQ/PSTB/v3/Refund"), sig, error))
         throw JSONRPCError(RPC_WALLET_ERROR, error);
-    tx.vin[0].scriptWitness.stack = {refundKey.clauses[0].pub, sig, plan.body, Bytes{0xd7}};
+    tx.vin[0].scriptWitness.stack = {sig, plan.body, Bytes{0xd7}};
     ready = Ready(tx);
     return tx;
 }

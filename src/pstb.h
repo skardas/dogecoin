@@ -25,23 +25,27 @@ inline uint256 PolicyB(const Bytes& pk)
     return Leaf(0xd2, b);
 }
 
+// The witness is [signature, body, d7] and body = C || P (80 bytes).
+constexpr size_t BODY_SIZE = 32 + 48;
+inline const unsigned char* BodyKey(const Bytes& body) { return body.data() + 32; }
+
 // A refund never spends a legacy input. The migration key signs it and it
 // pays only to that key's own root, after a delay that is fixed
-// independently of the sweep height. The actual amount also signs the fee.
+// independently of the sweep height. The actual amount also signs the fee;
+// the ordinary value rule keeps the output at most the funding.
 inline bool Refund(const CTransaction& tx, const CTxOut& funding, const uint256& genesis,
                    const uint256& key, bool verify)
 {
     const auto& in = tx.vin.back();
     const auto& w = in.scriptWitness.stack;
-    if (tx.nLockTime || in.nSequence != RefundDelay() ||
-        tx.vout.size() != 1 || tx.vout[0].nValue <= 0 || tx.vout[0].nValue > funding.nValue)
+    if (in.nSequence != RefundDelay() || tx.vout.size() != 1 || tx.vout[0].nValue <= 0)
         return false;
     const CScript& pay = tx.vout[0].scriptPubKey;
     if (!IsRoot(pay) || !Match(key, &pay[2])) return false;
     if (!verify) return true;
     Buffer msg;
     msg << genesis << tx.GetHash() << funding;
-    return Verify(4, w[0].data(), w[0].size(), w[1].data(), w[1].size(),
+    return Verify(4, BodyKey(w[1]), 48, w[0].data(), w[0].size(),
                   Hash256(msg, "DogePQ/PSTB/v3/Refund"));
 }
 
@@ -61,7 +65,7 @@ inline bool LegacyKey(const CScript& s)
 }
 
 inline bool Sweep(const CTransaction& tx, const CCoinsViewCache& view, int64_t anchorHeight,
-                  const CTxOut& funding, const uint256& root, const uint256& key, const uint256& genesis,
+                  const CTxOut& funding, const uint256& key, const uint256& genesis,
                   int64_t& cost, bool verify)
 {
     const size_t n = tx.vin.size() - 1;
@@ -105,10 +109,11 @@ inline bool Sweep(const CTransaction& tx, const CCoinsViewCache& view, int64_t a
     base.vin.pop_back();
     Buffer record;
     record << genesis << base.GetHash();
-    if (!Match(Hash256(record, "DogePQ/PSTB/v3/Record"), &w[2][8])) return false;
+    if (!Match(Hash256(record, "DogePQ/PSTB/v3/Record"), w[1].data())) return false;
 
-    release << funding << root;
-    return Verify(4, w[0].data(), w[0].size(), w[1].data(), w[1].size(),
+    // The funding coin holds 52 20 root, so D needs no separate root.
+    release << funding;
+    return Verify(4, BodyKey(w[1]), 48, w[0].data(), w[0].size(),
                   Hash256(release, "DogePQ/PSTB/v3/Release"));
 }
 
@@ -121,26 +126,24 @@ inline bool Check(const CTransaction& tx, const CCoinsViewCache& view, int heigh
     if ((!refund && phase != PSTBPhase::MANDATORY) || tx.nVersion != 2) return false;
     const auto& in = tx.vin.back();
     const auto& w = in.scriptWitness.stack;
-    if (!in.scriptSig.empty() || w.size() != 4 || w[0].size() != 48 ||
-        w[2].size() != 72 || w[3].size() != 1 || w[3][0] != CONTROL ||
-        memcmp(w[2].data(), "PSTB", 4) || ReadLE32(&w[2][4]) != uint32_t(DipDelay())) return false;
-    int64_t cost = Shrincs(w[1].data(), w[1].size());
-    if (!cost || cost > MAX_INPUT_COST) return false;
+    if (!in.scriptSig.empty() || w.size() != 3 || w[1].size() != BODY_SIZE ||
+        w[2].size() != 1 || w[2][0] != CONTROL) return false;
+    int64_t cost = Shrincs(w[0].data(), w[0].size());
+    if (!cost) return false;
     const auto* coins = view.AccessCoins(in.prevout.hash);
     if (!coins || coins->nHeight < PSTBCommitHeight() ||
         int64_t(height) - coins->nHeight < (refund ? RefundDelay() : uint32_t(DipDelay()))) return false;
     if (!coins->IsAvailable(in.prevout.n)) return false;
     const auto& funding = coins->vout[in.prevout.n];
-    // The body names the migration key root R: "PSTB" || N || C || R.
-    const uint256 key = PolicyB(w[0]);
-    if (!Match(key, &w[2][40])) return false;
-    const uint256 root = Leaf(0xd6, w[2]);
+    // The body holds the migration key P; its policy B root R is the payee.
+    const uint256 key = PolicyB(Bytes(BodyKey(w[1]), BodyKey(w[1]) + 48));
+    const uint256 root = Leaf(0xd6, w[1]);
     if (funding.nValue <= 0 || !IsRoot(funding.scriptPubKey) || !Match(root, &funding.scriptPubKey[2]))
         return false;
     const auto& genesis = Params().GetConsensus(0).hashGenesisBlock;
     if (refund) {
         if (!Refund(tx, funding, genesis, key, verify)) return false;
-    } else if (!Sweep(tx, view, coins->nHeight, funding, root, key, genesis, cost, verify)) return false;
+    } else if (!Sweep(tx, view, coins->nHeight, funding, key, genesis, cost, verify)) return false;
     return Charge(budget, cost, MAX_BLOCK_COST);
 }
 } // namespace pstb

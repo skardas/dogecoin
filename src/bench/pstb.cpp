@@ -29,12 +29,10 @@ static void PSTBPrecheck(benchmark::State& state, unsigned n)
         coins->vout.emplace_back(1, legacy);
         tx.vin.emplace_back(COutPoint(hash, 0), script, 0xfffffffeU);
     }
-    dip::Bytes pk(48), sig(5777), body(72);
+    dip::Bytes pk(48), sig(5777), body(dip::pstb::BODY_SIZE);
     sig[0] = 255;
     const auto key = dip::pstb::PolicyB(pk);
-    std::copy_n("PSTB", 4, body.begin());
-    WriteLE32(&body[4], 10);
-    std::copy(key.begin(), key.end(), body.begin() + 40);
+    std::copy(pk.begin(), pk.end(), body.begin() + 32); // body = C || P
     const auto root = dip::Leaf(0xd6, body);
     const auto id = uint256S("ff00000000");
     {
@@ -43,7 +41,7 @@ static void PSTBPrecheck(benchmark::State& state, unsigned n)
         coins->vout.emplace_back(2, CScript() << OP_2 << dip::Bytes(root.begin(), root.end()));
     }
     tx.vin.emplace_back(COutPoint(id, 0), CScript(), n ? 10 : 300);
-    tx.vin.back().scriptWitness.stack = {pk, sig, body, {dip::pstb::CONTROL}};
+    tx.vin.back().scriptWitness.stack = {sig, body, {dip::pstb::CONTROL}};
     tx.vout.emplace_back(1, CScript() << OP_2 << dip::Bytes(key.begin(), key.end()));
     const CTransaction candidate(tx);
     while (state.KeepRunning()) {

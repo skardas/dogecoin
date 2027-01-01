@@ -79,6 +79,12 @@ try:
     # The legacy signatures are the same in every release of a plan.
     assert [v["scriptSig"]["hex"] for v in node.decoderawtransaction(r1["hex"])["vin"][:2]] == \
         [v["scriptSig"]["hex"] for v in d["vin"][:2]]
+    # The commitment witness is [signature, body, d7] with body = C || P (80 bytes).
+    w1 = node.decoderawtransaction(r1["hex"])["vin"][-1]["txinwitness"]
+    assert len(w1) == 3 and len(w1[1]) == 160 and w1[1][:64] == p1["plan"] and w1[2] == "d7", w1
+    w3 = node.decoderawtransaction(r3["hex"])["vin"][-1]["txinwitness"]
+    # The two plans use different migration keys, so their bodies end differently.
+    assert w3[1][64:] != w1[1][64:]
     # The output cannot go to another key.
     out3 = "5220" + p3["migration_root"]
     assert out3 in r3["hex"]
@@ -132,6 +138,22 @@ try:
         with open(os.environ["CORE_SIGNED_OUT"], "w") as f:
             json.dump({"genesis": node.getblockhash(0), "commit": 118, "activation": 130, "delay": 10,
                        "txs": exports}, f)
+    if os.environ.get("CORE_BLOCKS_OUT"):
+        # A v3 chain for wallet-vectors/replay.py: every block and the named PSTB transactions.
+        import gzip, json
+        out = os.environ["CORE_BLOCKS_OUT"]
+        blocks = [node.getblock(node.getblockhash(h), False) for h in range(1, node.getblockcount() + 1)]
+        with gzip.open(out + ".blocks.json.gz", "wt") as f:
+            json.dump({"Blocks": blocks, "Invalid": []}, f)
+        names = {s1: "release-plan-1", s3: "release-plan-3", refund_txid: "refund-plan-2"}
+        txs = []
+        for txid, name in names.items():
+            t = node.gettransaction(txid)  # wallet transactions; the node has no txindex
+            txs.append({"name": name, "txid": txid, "raw": t["hex"],
+                        "height": node.getblock(t["blockhash"])["height"]})
+        with open(out + ".json", "w") as f:
+            json.dump({"dip": "pstb-v3", "activation": {"p2mrheight": 117, "pstbcommitheight": 118, "pstbheight": 130},
+                       "transactions": txs}, f, indent=1)
     print("PASS pstb wallet", node.getblockcount())
 finally:
     node.stop()
