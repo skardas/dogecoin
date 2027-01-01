@@ -10,10 +10,14 @@ environment. Never broadcast these fixtures on a live network.
 |---|---|---|---|---:|---:|---:|
 | [P2MR](p2mr.json) | dip-p2mr | p2mr | P2MR 120 | 5 | 123 | 18 |
 | [PSTB](pstb.json) | dip-pstb | pstb | P2MR 117, commit 118, enforcement 130 | 3 | 421 | 0 |
+| [PSTB multi](pstb-multi.json) | dip-pstb | pstb | P2MR 117, commit 118, enforcement 130 | 13 | 426 | 0 |
 
 The PSTB chain was recorded by the Core wallet test. To make it again, run
 `CORE_BLOCKS_OUT=wallet-vectors/pstb.blocks.json.gz contrib/dip/wallet/pstb_wallet.py ./src/dogecoind`
 on a Core build, then `python3 -B wallet-vectors/audit.py --write pstb`.
+The PSTB multi chain comes from
+`CORE_BLOCKS_OUT=wallet-vectors/pstb-multi.blocks.json.gz contrib/dip/wallet/pstb_multi_wallet.py ./src/dogecoind`,
+then `python3 -B wallet-vectors/audit.py --write pstb-multi`.
 Synthetic PSTB byte vectors are in DogeGo
 `core/consensus/pstb/testdata/dip.txt`, with an independent standard-library
 check in `check.py`.
@@ -45,8 +49,8 @@ digests and bindings. Run the node tests for signature and consensus checks.
 
 Use the matching branch above. For Core, build with `--enable-dip-regtest`
 as described in `contrib/dip/README.md`. For DogeGo, build from `core`.
-Run each example in its own repository. Replace `pstb` with `p2mr` for the
-P2MR branches. Use a network-isolated environment with
+Run each example in its own repository. Replace `pstb` with `pstb-multi` for
+the second PSTB chain, or with `p2mr` for the P2MR branches. Use a network-isolated environment with
 loopback available, such as a container with `--network none`.
 
 ```sh
@@ -83,6 +87,20 @@ identifies the first failure reported by that engine.
   Compare the body `C || P`, the key P, its root R, the template T0, X, C,
   Y and the release and refund digests. This chain has no rejected
   candidates yet; the node tests cover the negative cases.
+* **PSTB multi** uses one migration key for several plans and several
+  commitments per plan. `release-same-key-same-value` and
+  `release-replacement-larger-commitment` pay the same key P the same value
+  (12 DOGE) in two separate sweeps, each with its own C and release digest.
+  The second one replaced a waiting sweep of its plan with a larger
+  commitment (funded at 123). `refund-unused-commitment` and
+  `refund-small-commitment` refund the other two commitments of that plan
+  after its sweep. `release-stateful-plan-1`, `-2` and `-3` are three plans of
+  one stateful key, each at a new position; `refund-stateless-after-exhaustion`
+  is signed by that key after all nine positions were used. Also included:
+  `release-value-3` with its child `cpfp-child` (CPFP in one block),
+  `refund-cancelled-plan` and `refund-later-funding` (a plan cancelled by a
+  shared coin, refunded at 420 and 425) and `refund-overlapping-plan`. The
+  audit also checks these links.
 
 The P2MR examples were signed with the Go test harness and the PSTB
 chain with the Core wallet. Both nodes independently validate the spends. This

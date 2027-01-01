@@ -153,9 +153,15 @@ key keeps working in the stateless mode.
 A stateful position must never be used twice. Before each signature the
 wallet writes the next position to wallet.dat and creates a marker file in
 `<datadir>/shrincs-reservations/`. If an older wallet.dat is restored into the
-same data directory, used positions are skipped. A backup restored on another
-machine does not have the markers: keep stateful keys out of backups you may
-restore elsewhere, or use stateless keys (the default).
+same data directory, used positions are skipped.
+
+A backup restored on another machine or into another data directory does not
+have the markers, and it cannot know which positions the old copy used after
+the backup. So the wallet checks where wallet.dat was used last (a random id
+in wallet.dat and a file in `<datadir>/shrincs-wallets/`). If wallet.dat comes
+from somewhere else, all its stateful keys sign statelessly from then on:
+`stateful_remaining` becomes 0 and no position is ever used twice. Their
+coins stay spendable. Stateless keys (the default) are not affected.
 
 ## 7. Mnemonic seed
 
@@ -301,8 +307,11 @@ used when it holds an unspent output.
 
 ```sh
 src/test/test_dogecoin --run_test=dipsign_tests             # signers, BIP39, seed vectors
+src/test/test_dogecoin --run_test=dippstb_tests             # PSTB parameters and wallet helpers
 python3 -B contrib/dip/wallet/p2mr_wallet.py ./src/dogecoind # policies, sendp2mr, salvage
 python3 -B contrib/dip/wallet/seed_wallet.py ./src/dogecoind # mnemonic create and recover
+python3 -B contrib/dip/wallet/pstb_wallet.py ./src/dogecoind # PSTB plan, release, refund
+python3 -B contrib/dip/wallet/pstb_multi_wallet.py ./src/dogecoind # one key, many commitments
 ```
 
 ## 12. Limits
@@ -364,20 +373,109 @@ height H_S at least N blocks later). N is 10 on regtest, 144 on testnet and
    the commitment to the signed template and broadcast. The migration key
    signs the sweep. The fee is the commitment value. `ready` says whether
    this node accepts it in the next block. The coins arrive at the migration
-   key's address (purpose `pstb-migration` in `listp2mrunspent`):
+   key's address (purpose `pstb-migration` in `listp2mrunspent`). Without an
+   outpoint the wallet takes the oldest commitment that is ready:
 
    ```sh
    dogecoin-cli -regtest pstbrelease <plan> <funding txid>:<vout>
+   dogecoin-cli -regtest pstbrelease <plan>
    ```
 
 4. Or refund: 30 N blocks after the funding confirmed, return the commitment
-   to the migration key's own address, minus `fee`:
+   to the migration key's own address, minus `fee`. `null` takes the oldest
+   commitment that can be refunded:
 
    ```sh
    dogecoin-cli -regtest pstbrefund <plan> <funding txid>:<vout> 0.01
+   dogecoin-cli -regtest pstbrefund <plan> null 0.01
    ```
 
-In the GUI, File > Migrate legacy coins (PSTB)... does the same steps. The
+### One migration key for several plans
+
+By default every plan gets a new migration key. This is best for privacy:
+plans with different keys are not linked. DIP-PSTB also allows one key for
+many commitments, even when two templates have the same output value. Give
+an existing policy B address of this wallet (a `pstb-migration` key from
+`listpstbplans`, or a `getnewp2mraddress B` address):
+
+```sh
+dogecoin-cli -regtest pstbprepare '["<txid>:<vout>"]' 1 '{"migration_address":"dcrt1z..."}'
+dogecoin-cli -regtest pstbprepare '["<txid>:<vout>"]' 1 '{}' dcrt1z...     # the same
+```
+
+- The wallet checks the address before any legacy key signs: it must be a
+  P2MR address of this network, a key of this wallet and policy B (one
+  SHRINCS key). Errors: `not a legacy address`, `not a P2MR address of this
+  network`, `not a key of this wallet`, `policy B address`.
+- The key keeps its own setting. Leave out `stateful`, or give the same value
+  (`The stateful option does not match the migration key`).
+- A stateful key shares its nine positions between all its plans, refunds
+  and payments. The counter is kept per key, written to wallet.dat before
+  each signature and never reset. A stateful key with no positions left
+  cannot start a new plan (`no stateful signatures left`). Its existing plans
+  still release and refund: the key then signs statelessly (a larger
+  signature), never with a used position.
+- The same coins, the same key and the same template give the same plan and
+  the same commitment address again (`existing` is true). Another order of
+  the coins, or `output_value` (a smaller output; the rest adds to the fee),
+  makes another template for the same coins.
+- Each sweep has its own release signature over the whole transaction. A
+  signature for one commitment or plan does not work for another, and the
+  legacy inputs of two plans cannot be merged into one sweep.
+
+### Several commitments (fundings)
+
+A commitment address can be paid more than once, by you or by a sponsor.
+Each payment is its own commitment with its own outpoint, value, release
+height max(H_S, h + N) and refund height h + 30 N. `listpstbplans` shows them
+in `fundings`:
+
+| Field | Meaning |
+|---|---|
+| `txid`, `vout`, `outpoint` | the commitment output |
+| `amount` | its value: the sweep fee if this one is used |
+| `height` | confirmation height, 0 while unconfirmed |
+| `release_height`, `refund_height` | first block of the release and of the refund |
+| `status` | `unconfirmed`, `waiting`, `ready`, `refund-waiting`, `refundable`, `unusable` (paid before H_C), `sweep-pending`, `refund-pending`, `swept`, `refunded`, `spent` |
+| `can_release`, `can_refund` | valid in the next block |
+| `spent_by` | the transaction that spends it |
+
+Only one commitment can be used by the sweep. The others are not lost: when
+the plan is released, or cancelled because another plan moved a shared coin,
+they show `refund-waiting` and then `refundable`. Refund each one on its own.
+
+- Plans may share legacy coins. When one of them is released, the others show
+  `cancelled`, and their commitments stay refundable.
+- While a sweep or refund waits in the mempool, the wallet refuses (before
+  signing) any other sweep or refund that spends one of its coins:
+  `Already sent, waiting for confirmation`. This also covers another plan that
+  shares a coin.
+- Fee: if a sent sweep waits too long, fund a larger commitment for the same
+  plan, wait N blocks, then replace the waiting sweep:
+  `pstbrelease <plan> <new funding> '{"replace":true}'`. Only a sweep of the
+  same plan can be replaced, and only with a clearly higher fee. Until the
+  new sweep confirms, the replaced one still counts in the wallet, so other
+  releases of these coins stay refused (`abandontransaction` clears it if
+  needed). Or pay more
+  with a child transaction (CPFP): spend the unconfirmed sweep output with
+  `createrawtransaction` and `signrawtransaction`.
+- Before signing, the wallet also refuses a release for a commitment that
+  can never work: one confirmed before H_C, or one that is not younger than
+  every legacy coin of the plan. `pstbrelease` still signs a release that is
+  only too early (it returns `ready: false`), as before; each such call uses
+  a signature. The GUI signs only when the release is valid.
+- After a restart, a reorganization or a restore, the commitments and their
+  status are found again from the wallet transactions and the chain. A
+  mnemonic seed finds the migration keys and their coins, not the plans.
+
+In the GUI, File > Migrate legacy coins (PSTB)... does the same steps.
+New plan has a Migration key list: "New migration key (best for privacy)" is
+the default; the other lines are the wallet's policy B keys, with "stateless"
+or "stateful, N of 9 left". A stateful key with nothing left cannot be
+chosen. A used key keeps its own stateful setting. The details box lists
+every commitment of the plan with its heights and status. If more than one
+commitment can be released or refunded, Release and Refund ask which one.
+Fund commitment can pay a plan again. The
 top line shows the phase and how many blocks are left. Each plan is a row
 with its legacy coins, commitment and status: waiting for funding, funded
 (release from block X), ready to release, refund from block X (N blocks),

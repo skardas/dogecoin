@@ -17,7 +17,8 @@ import time
 ROOT = Path(__file__).resolve().parent
 GENESIS = '3d2160a3b5dc4a9d62e7e66a295f70313ac808440ef7400d6c0772171ce973a5'
 SCHEDULE = {'p2mr': {'p2mrheight':120},
-            'pstb': {'p2mrheight':117, 'pstbcommitheight':118, 'pstbheight':130}}
+            'pstb': {'p2mrheight':117, 'pstbcommitheight':118, 'pstbheight':130},
+            'pstb-multi': {'p2mrheight':117, 'pstbcommitheight':118, 'pstbheight':130}}
 
 
 def blockid(raw):

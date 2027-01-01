@@ -220,8 +220,35 @@ def derive(dip):
                 reject=[dict(name=c['name'],height=c['height'],raw=c['tx'],reason=c['reason']) for c in corpus['Invalid']])
 
 
+def multi(doc):
+    # pstb-multi: one migration key for several commitments. Each sweep has its
+    # own commitment and its own release digest; a stateful key never repeats a
+    # position (height byte and index of the SHRINCS signature).
+    tx = {t['name']: t for t in doc['transactions']}
+    a, b = tx['release-replacement-larger-commitment'], tx['release-same-key-same-value']
+    check(a['pstb']['P'] == b['pstb']['P'] and a['pstb']['R'] == b['pstb']['R'], 'same migration key')
+    check(a['outputs'][0]['koinu'] == b['outputs'][0]['koinu'], 'same output value')
+    check(a['pstb']['C'] != b['pstb']['C'] and a['pstb']['release_digest'] != b['pstb']['release_digest'], 'separate sweeps')
+    key = tx['release-stateful-plan-1']['pstb']['P']
+    seen = set()
+    for name in ('release-stateful-plan-1', 'release-stateful-plan-2', 'release-stateful-plan-3'):
+        t = tx[name]
+        check(t['pstb']['P'] == key and t['pstb']['mode'] == 'stateful', name + ' stateful key')
+        sig = t['inputs'][-1]['witness'][0]
+        seen.add((sig[0], sig[17]))
+    check(len(seen) == 3, 'stateful position used twice')
+    late = tx['refund-stateless-after-exhaustion']['pstb']
+    check(late['P'] == key and late['mode'] == 'stateless', 'exhausted key signs statelessly')
+    for name in ('refund-unused-commitment', 'refund-small-commitment'):
+        check(tx[name]['pstb']['C'] == a['pstb']['C'], name + ' refunds a commitment of the released plan')
+    check(tx['refund-unused-commitment']['inputs'][0]['outpoint_wire'] != a['inputs'][-1]['outpoint_wire'], 'another funding')
+
+
 def document(dip):
-    return json.dumps(derive(dip),default=bytes.hex,indent=2)+'\n'
+    doc = derive(dip)
+    if dip == 'pstb-multi':
+        multi(doc)
+    return json.dumps(doc,default=bytes.hex,indent=2)+'\n'
 
 
 if __name__ == '__main__':
