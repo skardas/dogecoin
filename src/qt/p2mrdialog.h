@@ -12,6 +12,7 @@ class QCheckBox;
 class QLabel;
 class QPushButton;
 class QTableWidget;
+class QTimer;
 
 /** Lists the wallet's P2MR (DIP-P2MR) keys and creates receiving addresses.
  *  Payments from P2MR coins go through the sendp2mr RPC. */
@@ -32,6 +33,7 @@ private Q_SLOTS:
     void createSeed();
     void restoreSeed();
     void sendCoins();
+    void pollTip();
 
 private:
     QString selectedRoot() const;
@@ -47,6 +49,8 @@ private:
     QPushButton* createSeedButton;
     QPushButton* restoreSeedButton;
     QTableWidget* table;
+    QTimer* timer;
+    int shownHeight = -1; // tip height of the last refresh
 };
 
 #endif // BITCOIN_QT_P2MRDIALOG_H

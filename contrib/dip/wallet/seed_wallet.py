@@ -17,6 +17,7 @@ try:
     mine_to(node, 121)
 
     expect_error(lambda: node.setp2mrseed("abandon " * 11 + "abandon"), "checksum")
+    expect_error(lambda: node.setp2mrseed("abandon " * 11 + "dogecoinx"), "Unknown seed word")
     created = node.setp2mrseed()
     words = created["mnemonic"]
     assert len(words.split()) == 24 and created["recovered"] == 0, created
@@ -50,8 +51,21 @@ try:
     after = sorted((u["txid"], u["vout"], u["amount"]) for u in node.listp2mrunspent())
     assert after == before, (after, before)
     assert roots <= {e["root"] for e in node.listp2mraddresses()}
+    # Recovered and look-ahead keys are stateless; PSTB migration keys are
+    # derived too (gap 5), so coins moved by a sweep are found again.
+    listed = node.listp2mraddresses()
+    assert not [e for e in listed if e["stateful"]], listed
+    assert len([e for e in listed if e["purpose"] == "pstb-migration"]) == 5, listed
     # The next address continues after the recovered ones.
     assert node.getnewp2mraddress("B")["seed_path"] == "m/44'/3'/0'/5'/1'/0'/4'"
+    # A stateful key never reuses a recovered or look-ahead index (0-8 here):
+    # the original wallet may have signed with it statefully.
+    st = node.getnewp2mraddress("B", {"stateful": True})
+    assert st["seed_path"] == "m/44'/3'/0'/5'/1'/0'/9'" and st["stateful_remaining"] == 9, st
+    # Stateless keys go on at 5 and skip the stateful index 9.
+    paths = [node.getnewp2mraddress("B")["seed_path"] for _ in range(5)]
+    assert paths == ["m/44'/3'/0'/5'/1'/0'/%d'" % i for i in (5, 6, 7, 8, 10)], paths
+    assert node.getnewp2mraddress("B", {"stateful": True})["seed_path"] == "m/44'/3'/0'/5'/1'/0'/11'"
     # Recovered coins are spendable.
     spend = node.sendp2mr({node.getnewaddress(): Decimal("1")})
     node.generate(1)

@@ -17,6 +17,7 @@
 #include "util.h"
 #include "utilstrencodings.h"
 #include "validation.h"
+#include "wallet/coincontrol.h"
 #include "wallet/db.h"
 #include "wallet/dipseed.h"
 #include "wallet/dipsign.h"
@@ -46,8 +47,15 @@ namespace {
 const char RECORD[] = "dipp2mr";
 
 CCriticalSection csRoots;
-std::set<uint256> roots;
+std::set<uint256> roots;   // keys of this wallet
+std::set<uint256> watched; // not keys: PSTB commitments
 bool rootsLoaded = false;
+
+std::vector<void (*)(std::vector<uint256>&)>& WatchSources()
+{
+    static std::vector<void (*)(std::vector<uint256>&)> sources;
+    return sources;
+}
 
 std::vector<void (*)()>& LoadHooks()
 {
@@ -56,6 +64,7 @@ std::vector<void (*)()>& LoadHooks()
 }
 
 std::string (*outputRule)(const CScript& script) = nullptr;
+std::string (*inputRule)(const CScript& script) = nullptr;
 
 class DipDB : public CDB
 {
@@ -196,11 +205,27 @@ bool NewEntry(const std::string& policy, const std::string& purpose, bool statef
         error = "Stateful signing requires policy B or D";
         return false;
     }
+    if (!dipseed::HaveSeed()) return MakeEntry(policy, purpose, stateful, -1, entry, error);
+    // Seed indexes in use for this policy and purpose: recovered keys,
+    // look-ahead keys of a restore and stateful keys.
+    int64_t last = -1;
+    std::set<int64_t> statefulIndexes;
+    const uint32_t account = dipseed::Account();
+    for (const Entry& e : ListEntries()) {
+        if (e.seedIndex < 0 || e.seedAccount != account || e.policy != policy || e.purpose != purpose) continue;
+        last = std::max<int64_t>(last, e.seedIndex);
+        if (e.UsesStateful()) statefulIndexes.insert(e.seedIndex);
+    }
+    // Never make an existing key stateful. In another copy of this wallet a
+    // recovered or look-ahead key may have signed statefully already, even in
+    // a transaction that never confirmed. A stateful key gets a new index past
+    // all of them.
+    if (stateful) return MakeEntry(policy, purpose, stateful, last + 1, entry, error);
     uint32_t index;
-    if (dipseed::Reserve(policy, purpose, index, error))
-        return MakeEntry(policy, purpose, stateful, index, entry, error);
-    if (!error.empty()) return false;
-    return MakeEntry(policy, purpose, stateful, -1, entry, error);
+    do {
+        if (!dipseed::Reserve(policy, purpose, index, error)) return false;
+    } while (statefulIndexes.count(index));
+    return MakeEntry(policy, purpose, stateful, index, entry, error);
 }
 
 bool NewSeedEntry(const std::string& policy, const std::string& purpose, bool stateful, uint32_t index,
@@ -240,6 +265,9 @@ bool IsMineScript(const CScript& script)
     if (!rootsLoaded) {
         try {
             for (const Entry& e : ListEntries()) roots.insert(e.Root());
+            std::vector<uint256> more;
+            for (auto source : WatchSources()) source(more);
+            watched.insert(more.begin(), more.end());
             rootsLoaded = true;
         } catch (const std::exception& e) {
             LogPrintf("dipwallet: P2MR records unavailable: %s\n", e.what());
@@ -248,8 +276,28 @@ bool IsMineScript(const CScript& script)
     }
     uint256 root;
     std::copy(script.begin() + 2, script.end(), root.begin());
+    return roots.count(root) > 0 || watched.count(root) > 0;
+}
+
+namespace {
+// A P2MR output paying one of this wallet's keys (not a watched root).
+bool IsKeyScript(const CScript& script)
+{
+    if (!IsMineScript(script)) return false;
+    uint256 root;
+    std::copy(script.begin() + 2, script.end(), root.begin());
+    LOCK(csRoots);
     return roots.count(root) > 0;
 }
+} // namespace
+
+void WatchRoot(const uint256& root)
+{
+    LOCK(csRoots);
+    watched.insert(root);
+}
+
+void AddWatchSource(void (*source)(std::vector<uint256>& roots)) { WatchSources().push_back(source); }
 
 void AddLoadHook(void (*hook)()) { LoadHooks().push_back(hook); }
 
@@ -259,6 +307,49 @@ std::string CheckOutput(const CScript& script)
 {
     AssertLockHeld(cs_main);
     return outputRule ? outputRule(script) : std::string();
+}
+
+void SetInputRule(std::string (*rule)(const CScript& script)) { inputRule = rule; }
+
+std::string CheckInput(const CScript& script)
+{
+    AssertLockHeld(cs_main);
+    return inputRule ? inputRule(script) : std::string();
+}
+
+CAmount LegacySpendable(const CCoinControl* coinControl, std::string& refused)
+{
+    AssertLockHeld(cs_main);
+    AssertLockHeld(pwalletMain->cs_wallet);
+    refused.clear();
+    std::vector<COutput> coins;
+    pwalletMain->AvailableCoins(coins, true, coinControl);
+    CAmount total = 0;
+    for (const COutput& o : coins) {
+        if (!o.fSpendable) continue;
+        const CTxOut& out = o.tx->tx->vout[o.i];
+        const std::string error = CheckInput(out.scriptPubKey);
+        if (!error.empty()) refused = error;
+        else total += out.nValue;
+    }
+    return total;
+}
+
+std::string CheckLegacyTx(const CTransaction& tx)
+{
+    AssertLockHeld(cs_main);
+    AssertLockHeld(pwalletMain->cs_wallet);
+    for (const CTxIn& txin : tx.vin) {
+        auto it = pwalletMain->mapWallet.find(txin.prevout.hash);
+        if (it == pwalletMain->mapWallet.end() || txin.prevout.n >= it->second.tx->vout.size()) continue;
+        const std::string error = CheckInput(it->second.tx->vout[txin.prevout.n].scriptPubKey);
+        if (!error.empty()) return error;
+    }
+    for (const CTxOut& out : tx.vout) {
+        const std::string error = CheckOutput(out.scriptPubKey);
+        if (!error.empty()) return error;
+    }
+    return std::string();
 }
 
 void OnWalletLoaded()
@@ -282,7 +373,7 @@ std::vector<Unspent> ListUnspent(int minconf, bool includeLocked)
         if (wtx.IsCoinBase() && wtx.GetBlocksToMaturity() > 0) continue;
         for (unsigned n = 0; n < wtx.tx->vout.size(); ++n) {
             const CTxOut& txout = wtx.tx->vout[n];
-            if (!IsMineScript(txout.scriptPubKey) || pwalletMain->IsSpent(item.first, n)) continue;
+            if (!IsKeyScript(txout.scriptPubKey) || pwalletMain->IsSpent(item.first, n)) continue;
             if (!includeLocked && pwalletMain->IsLockedCoin(item.first, n)) continue;
             out.push_back(Unspent{COutPoint(item.first, n), txout, depth, wtx.IsCoinBase()});
         }
@@ -623,8 +714,9 @@ UniValue getnewp2mraddress(const JSONRPCRequest& request)
     if (request.fHelp || request.params.size() > 2)
         throw std::runtime_error(
             "getnewp2mraddress ( \"policy\" {\"stateful\":bool} )\n"
-            "\nCreate a P2MR address (DIP-P2MR) whose keys are derived from new wallet keys.\n"
-            "Wallet encryption and backups cover the post-quantum keys. Back up the wallet afterwards.\n"
+            "\nCreate a P2MR address (DIP-P2MR). With a P2MR seed (setp2mrseed) the keys come from the seed\n"
+            "words; without one they come from new wallet keys: back up the wallet afterwards.\n"
+            "Wallet encryption covers the post-quantum keys. A stateful key always gets a new seed index.\n"
             "Only available once P2MR is enforced on this network.\n"
             + HelpRequiringPassphrase() + "\n"
             "\nArguments:\n"

@@ -178,10 +178,11 @@ dogecoin-cli -regtest setp2mrseed "word1 ... word12" "passphrase" '{"account":1,
 dogecoin-cli -regtest setp2mrseed "word1 ... word24" "" '{"rescan":false}'
 ```
 
-Recovery derives the receive and change keys of all four policies, rescans
-the chain and repeats until `gap` (default 20) unused keys follow the last
-used one. `next` reports the next index for each `policy/purpose`, and later
-`getnewp2mraddress` calls continue from there.
+Recovery derives the receive and change keys of all four policies and the
+policy B PSTB migration keys, rescans the chain and repeats until `gap`
+(default 20) unused keys follow the last used one. `next` reports the next
+index for each `policy/purpose`, and later `getnewp2mraddress` calls
+continue from there.
 
 Derivation path, per clause:
 
@@ -201,8 +202,15 @@ Each key has a `seed_path` in `listp2mraddresses`. Notes:
 - The account key is stored with the wallet keys, so encryption covers it.
 - Recovered keys are stateless. Stateful positions cannot be recovered from
   a mnemonic.
-- PSTB keys are derived from the seed but not recovered: their
-  records live only in wallet.dat.
+- **Stateful keys are not recovered from the seed.** The old wallet may have
+  signed with a key statefully, even in a transaction that never confirmed.
+  So a restored wallet never makes a recovered or look-ahead key stateful: a
+  new stateful key always gets a new index, past every recovered and
+  look-ahead index. Stateless keys go on from `next` and skip the indexes of
+  stateful keys. A later restore may need a larger `gap` to find coins at
+  such a stateful key.
+- PSTB migration keys are recovered, so coins moved by a sweep or a refund
+  are found again. The plans themselves live only in wallet.dat.
 
 Shared test vector: `abandon abandon abandon abandon abandon abandon abandon
 abandon abandon abandon abandon about`, no passphrase, account 0, the first
@@ -234,33 +242,41 @@ the seed state in separate records.
 
 File > Post-quantum addresses lists the P2MR keys with their policy, purpose,
 remaining stateful signatures and unspent amount. Choose a policy, optionally
-allow stateful SHRINCS, and click New address (enabled once P2MR is active).
-Copy address copies the selected address. Builds without DIP support do not
-show the menu entry.
+allow stateful SHRINCS, and click New address (enabled once P2MR is active;
+before that the dialog shows the start block and how many blocks are left,
+and it updates when blocks arrive). Changing the policy clears the stateful
+tick. Policy A (P-521) is classical, not quantum safe. Copy address copies
+the selected address. After a seed restore the list hides the unused
+look-ahead keys; the wallet still watches them. Builds without DIP support
+do not show the menu entry.
 
 Paying and spending:
 
 - The Send tab pays P2MR addresses from ordinary coins. P2MR recipients are
-  not added to the address book. The Send tab never selects P2MR coins.
+  not added to the address book. The Send tab never selects P2MR coins. Its
+  balance shows only what it can spend: no P2MR coins and no coins locked
+  in PSTB plans.
 - **Send from P2MR...** spends the wallet's confirmed P2MR coins, the same as
   `sendp2mr`. Enter a P2MR or Dogecoin address and an amount; the dialog shows
-  the fee before anything is signed. Change goes to a new policy B key.
+  the fee before anything is signed. Change goes to a new policy B key. After
+  an error the dialog stays open with your values.
 
-The top row of the dialog shows whether the wallet has a recovery phrase.
-Both buttons ask for the wallet passphrase if the wallet is encrypted, and
-both are disabled once a phrase is set (a wallet takes one phrase).
+The top row of the dialog shows whether the wallet has seed words. Both
+buttons ask for the wallet passphrase if the wallet is encrypted, and both
+are disabled once seed words are set (a wallet takes one set).
 
-- **Create seed...** creates a 24-word phrase (account 0, no BIP39
-  passphrase) and shows it once. OK is enabled only after you tick "I have
-  written down the recovery phrase". From then on New address derives keys
-  from the phrase. This is `setp2mrseed` without arguments.
-- **Restore from seed...** takes a 12 to 24 word phrase, an optional ASCII
+- **Create seed...** creates 24 seed words (account 0, no BIP39
+  passphrase) and shows them once. OK is enabled only after you tick "I have
+  written down the seed words". From then on New address derives keys
+  from them. This is `setp2mrseed` without arguments.
+- **Restore from seed...** takes 12 to 24 seed words, an optional ASCII
   passphrase, the account and the gap (default 20), then derives the receive
-  and change keys of every policy and rescans the chain. A message reports
-  how many used keys were recovered. This is `setp2mrseed "words" "pass"
-  {"account":n,"gap":n,"rescan":true}`.
+  and change keys of every policy and the PSTB migration keys, and rescans
+  the chain. A message reports how many used keys were found. After an
+  error (for example a wrong word) the dialog stays open with your values.
+  This is `setp2mrseed "words" "pass" {"account":n,"gap":n,"rescan":true}`.
 
-The phrase is kept in wallet.dat as the account key (encrypted with the
+The seed is kept in wallet.dat as the account key (encrypted with the
 wallet), not as words; it cannot be shown again later.
 
 ## 10. DogeGo interoperability
@@ -310,8 +326,11 @@ key's P2MR address; you pay on from there with `sendp2mr`. Start the node with `
 height H_S at least N blocks later). N is 10 on regtest, 144 on testnet and
 1440 on mainnet; the refund delay is 30 N.
 
-1. Prepare a plan between H_C and H_S. The wallet makes a migration key and
+1. Prepare a plan from H_C. The wallet makes a migration key and
    signs each legacy input now (0x81, locktime H_S-1, sequence 0xfffffffe).
+   Plans made after H_S also work (DIP-PSTB: existing coins have no
+   deadline). Then fund the commitment from P2MR coins or through a sponsor,
+   and the sweep waits N blocks after the funding.
    The one output pays all the coins to the migration key. The commitment
    holds the hash of this signed template:
 
@@ -326,9 +345,12 @@ height H_S at least N blocks later). N is 10 on regtest, 144 on testnet and
    locked (`listlockunspent`), also after a restart.
 
 2. Fund the commitment address with the commitment amount (the second
-   argument) before H_S. Use P2MR coins or a sponsor if you can: funding from
-   a P2PKH address shows that address's public key, and a coin at the same
-   address would lose its protection:
+   argument), best before H_S. Use P2MR coins or a sponsor if you can:
+   funding from a P2PKH address shows that address's public key, and a coin
+   at the same address would lose its protection. From H_S P2PKH coins cannot
+   pay the commitment. The wallet watches every plan's commitment, so it also
+   sees a funding that a sponsor made. A funded commitment counts in the
+   wallet balance until the sweep (as its fee) or the refund spends it:
 
    ```sh
    RAW=$(dogecoin-cli -regtest createrawtransaction '[]' '{"dcrt1z...commitment":1}')
@@ -356,34 +378,43 @@ height H_S at least N blocks later). N is 10 on regtest, 144 on testnet and
 In the GUI, File > Migrate legacy coins (PSTB)... does the same steps. The
 top line shows the phase and how many blocks are left. Each plan is a row
 with its legacy coins, commitment and status: waiting for funding, funded
-(release from block X), ready to release, refund available, sent (waiting
-for confirmation), done, or cancelled (a legacy coin was spent by another
-transaction). The box under the table shows the selected plan in full: plan
+(release from block X), ready to release, refund from block X (N blocks),
+refund available, sent (waiting for confirmation), done, cancelled (a legacy
+coin was spent by another transaction) or refunded (the commitment went back
+to the migration key; Fund, Release and Refund are off and the legacy coins
+are unlocked for a new plan). The box under the table shows the selected plan in full: plan
 id, commitment address, migration key and its address, stateful or
 stateless, legacy coins and funding. The
 New plan lists the confirmed
 legacy coins (all ticked) and the commitment, which is also the sweep fee;
-it signs the legacy inputs. Fund
-commitment pays the commitment from the wallet's post-quantum coins. If there
+it signs the legacy inputs. New plan stays on after H_S. Fund
+commitment pays the commitment from the wallet's post-quantum coins and
+shows the transaction id. If there
 are none, it asks before it uses legacy coins, because that shows a public
-key. The dialog finds only funding that this wallet sent; for funding by a
-sponsor, use `pstbrelease` with the outpoint. Release asks you to
+key; from H_S it refuses, because legacy coins cannot pay. The dialog also
+finds a funding by a sponsor, and Release works the same way. Release asks you to
 confirm the amount and the fee. Release and Refund
 sign and broadcast; the buttons are enabled only when the result is valid in the
 next block, and stay disabled while a release or refund waits for
 confirmation. The status is computed from block heights, so no signature is
-spent to check it. `listpstbplans` lists the same plans in the console.
+spent to check it. The dialog updates when a block arrives. After an error,
+New plan and Refund stay open with your values. `listpstbplans` lists the
+same plans in the console.
+
+From H_S the normal Send tab refuses P2PKH coins before it signs: "From
+block H_S legacy (P2PKH) coins can move only with a PSTB plan." They do not
+count in its balance.
 
 The RPCs do not broadcast. Each call signs again, so with a stateful release
 key every call uses a new position (check `stateful_remaining`). A call is
 refused (`Already sent`) without signing while a transaction that spends the
 plan's coins is in the wallet or the mempool. `listpstbplans` shows each
-plan's `status`: open, pending, released or cancelled. The sweep
+plan's `status`: open, pending, released, cancelled or refunded. The sweep
 and refund outputs are ordinary wallet P2MR coins, spendable with
 `sendp2mr`. Errors you may see: `not protected yet` (before H_C),
 `commitment` (the outpoint is not this plan's commitment) and `Unknown PSTB
-plan`. A mnemonic seed derives the migration keys but cannot
-recover the plan record: back up wallet.dat after `pstbprepare`.
+plan`. A mnemonic seed recovers the migration keys and their coins but
+not the plan record: back up wallet.dat after `pstbprepare`.
 
 Test and cross-check with DogeGo (`dip-pstb`):
 

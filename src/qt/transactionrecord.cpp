@@ -10,10 +10,27 @@
 #include "validation.h"
 #include "timedata.h"
 #include "wallet/wallet.h"
+#ifdef ENABLE_DIP_REGTEST
+#include "dipflags.h"
+#include "wallet/dipwallet.h"
+#endif
 
 #include <stdint.h>
 
 #include <boost/foreach.hpp>
+
+#ifdef ENABLE_DIP_REGTEST
+namespace {
+// The P2MR address of a native P2MR output, or "".
+std::string P2MRAddress(const CScript& script)
+{
+    if (!IsP2MROutput(script)) return std::string();
+    uint256 root;
+    std::copy(script.begin() + 2, script.end(), root.begin());
+    return dipwallet::EncodeAddress(root);
+}
+} // namespace
+#endif
 
 /* Return positive answer if transaction should be shown in list.
  */
@@ -65,6 +82,14 @@ QList<TransactionRecord> TransactionRecord::decomposeTransaction(const CWallet *
                     sub.type = TransactionRecord::RecvWithAddress;
                     sub.address = CBitcoinAddress(address).ToString();
                 }
+#ifdef ENABLE_DIP_REGTEST
+                else if (!P2MRAddress(txout.scriptPubKey).empty())
+                {
+                    // Received with a P2MR address (or a watched PSTB commitment)
+                    sub.type = TransactionRecord::RecvWithAddress;
+                    sub.address = P2MRAddress(txout.scriptPubKey);
+                }
+#endif
                 else
                 {
                     // Received by IP connection (deprecated features), or a multisignature or other non-simple transaction
@@ -105,7 +130,14 @@ QList<TransactionRecord> TransactionRecord::decomposeTransaction(const CWallet *
             // Payment to self
             CAmount nChange = wtx.GetChange();
 
-            parts.append(TransactionRecord(hash, nTime, TransactionRecord::SendToSelf, "",
+            std::string to;
+#ifdef ENABLE_DIP_REGTEST
+            // A PSTB sweep or refund, or a payment to an own P2MR address:
+            // name the first P2MR output.
+            for (const CTxOut& txout : wtx.tx->vout)
+                if (to.empty()) to = P2MRAddress(txout.scriptPubKey);
+#endif
+            parts.append(TransactionRecord(hash, nTime, TransactionRecord::SendToSelf, to,
                             -(nDebit - nChange), nCredit - nChange));
             parts.last().involvesWatchAddress = involvesWatchAddress;   // maybe pass to TransactionRecord as constructor argument
         }
@@ -142,6 +174,9 @@ QList<TransactionRecord> TransactionRecord::decomposeTransaction(const CWallet *
                     // Sent to IP, or other non-address transaction like OP_EVAL
                     sub.type = TransactionRecord::SendToOther;
                     sub.address = mapValue["to"];
+#ifdef ENABLE_DIP_REGTEST
+                    if (sub.address.empty()) sub.address = P2MRAddress(txout.scriptPubKey);
+#endif
                 }
 
                 CAmount nValue = txout.nValue;

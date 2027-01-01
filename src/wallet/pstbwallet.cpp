@@ -70,7 +70,8 @@ struct Plan {
 class PlanDB : public CDB
 {
 public:
-    PlanDB() : CDB(pwalletMain->strWalletFile, "r+", true) {}
+    // Named from the setting so the records can be read while the wallet loads.
+    PlanDB() : CDB(GetArg("-wallet", DEFAULT_WALLET_DAT), "r+", true) {}
     bool Put(const Plan& p) { return Write(std::make_pair(std::string(RECORD), p.C()), p); }
     bool Get(const uint256& c, Plan& p) { return Read(std::make_pair(std::string(RECORD), c), p); }
     std::vector<Plan> All()
@@ -93,6 +94,16 @@ public:
     }
 };
 
+// The wallet watches every plan's commitment, so it also sees a funding that
+// someone else (a sponsor) made.
+void PlanRoots(std::vector<uint256>& roots)
+{
+    PlanDB db;
+    for (const Plan& plan : db.All()) roots.push_back(plan.Root());
+}
+
+PSTBPlanInfo Info(const Plan& plan);
+
 // Lock the unspent template inputs of stored plans again after a restart.
 void RelockPSTB()
 {
@@ -103,6 +114,7 @@ void RelockPSTB()
         plans = db.All();
     }
     for (const Plan& plan : plans) {
+        if (GetPSTBState(Info(plan)) == PSTBState::REFUNDED) continue;
         for (const CTxIn& txin : plan.t0.vin) {
             const CCoins* coins = pcoinsTip->AccessCoins(txin.prevout.hash);
             if (coins && coins->IsAvailable(txin.prevout.n)) pwalletMain->LockCoin(txin.prevout);
@@ -224,6 +236,33 @@ std::string NoLegacyOutputs(const CScript& script)
     return std::string();
 }
 
+// From H_S a P2PKH coin moves only in a sweep, as in dip::Check.
+std::string NoLegacyInputs(const CScript& script)
+{
+    if (dip::Legacy(script) && PSTBPhaseAt(chainActive.Height() + 1) == PSTBPhase::MANDATORY)
+        return strprintf("From block %d legacy (P2PKH) coins can move only with a PSTB plan. "
+                         "Use File > Migrate legacy coins (PSTB).", PSTBHeight());
+    return std::string();
+}
+
+// A confirmed wallet transaction other than the sweep spent a commitment of
+// the plan: the refund.
+bool Refunded(const PSTBPlanInfo& plan)
+{
+    const CScript script = plan.Script();
+    for (const auto& item : pwalletMain->mapWallet) {
+        const CWalletTx& wtx = item.second;
+        if (wtx.GetDepthInMainChain() <= 0 || IsSweep(plan, *wtx.tx)) continue;
+        for (const CTxIn& txin : wtx.tx->vin) {
+            auto prev = pwalletMain->mapWallet.find(txin.prevout.hash);
+            if (prev != pwalletMain->mapWallet.end() && txin.prevout.n < prev->second.tx->vout.size() &&
+                prev->second.tx->vout[txin.prevout.n].scriptPubKey == script)
+                return true;
+        }
+    }
+    return false;
+}
+
 UniValue Signed(const CMutableTransaction& tx, bool ready)
 {
     UniValue out(UniValue::VOBJ);
@@ -246,6 +285,15 @@ std::vector<PSTBPlanInfo> ListPSTBPlans()
     }
     std::vector<PSTBPlanInfo> out;
     for (const Plan& plan : plans) out.push_back(Info(plan));
+    // A refunded plan is over: free its legacy coins for a new plan, unless
+    // another plan uses them.
+    std::set<COutPoint> keep, release;
+    for (const PSTBPlanInfo& info : out) {
+        const bool refunded = GetPSTBState(info) == PSTBState::REFUNDED;
+        for (const COutPoint& p : info.inputs) (refunded ? release : keep).insert(p);
+    }
+    for (const COutPoint& p : release)
+        if (!keep.count(p)) pwalletMain->UnlockCoin(p);
     return out;
 }
 
@@ -311,6 +359,7 @@ PSTBPlanInfo PreparePSTB(const std::vector<COutPoint>& inputs, CAmount amount, b
         if (!db.Put(plan)) throw JSONRPCError(RPC_WALLET_ERROR, "Could not write wallet.dat");
     }
     for (const CTxIn& txin : t0.vin) pwalletMain->LockCoin(txin.prevout);
+    WatchRoot(plan.Root());
 
     return Info(plan);
 }
@@ -433,7 +482,12 @@ PSTBState GetPSTBState(const PSTBPlanInfo& plan)
         if (!sweep) return PSTBState::CANCELLED;
         released = true;
     }
-    return released ? PSTBState::RELEASED : pending ? PSTBState::PENDING : PSTBState::OPEN;
+    if (released) return PSTBState::RELEASED;
+    if (pending) return PSTBState::PENDING;
+    COutPoint funding;
+    int height = 0;
+    if (!FindPSTBFunding(plan, funding, height) && Refunded(plan)) return PSTBState::REFUNDED;
+    return PSTBState::OPEN;
 }
 
 const char* PSTBStateName(PSTBState state)
@@ -442,6 +496,7 @@ const char* PSTBStateName(PSTBState state)
     case PSTBState::PENDING: return "pending";
     case PSTBState::RELEASED: return "released";
     case PSTBState::CANCELLED: return "cancelled";
+    case PSTBState::REFUNDED: return "refunded";
     default: return "open";
     }
 }
@@ -550,7 +605,9 @@ UniValue listpstbplans(const JSONRPCRequest& request)
             "\nResult: [{plan, address, amount, locktime, inputs, input_total, migration_root, stateful,\n"
             "          status, funding, funding_height}]\n"
             "status: open, pending (a spend of the legacy coins waits in the mempool), released (the\n"
-            "plan's sweep confirmed) or cancelled (a legacy coin was spent by another transaction).\n");
+            "plan's sweep confirmed), cancelled (a legacy coin was spent by another transaction) or\n"
+            "refunded (the commitment went back to the migration key; the legacy coins are unlocked).\n"
+            "funding is also found when someone else paid the commitment address.\n");
     LOCK2(cs_main, pwalletMain->cs_wallet);
     UniValue result(UniValue::VARR);
     for (const PSTBPlanInfo& info : ListPSTBPlans()) {
@@ -589,6 +646,8 @@ void RegisterPSTBRPCCommands(CRPCTable& t)
 {
     for (const CRPCCommand& c : commands) t.appendCommand(c.name, &c);
     AddLoadHook(RelockPSTB);
+    AddWatchSource(PlanRoots);
     SetOutputRule(NoLegacyOutputs);
+    SetInputRule(NoLegacyInputs);
 }
 } // namespace dipwallet

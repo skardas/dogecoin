@@ -52,6 +52,9 @@ try:
 
     plans = {x["plan"]: x for x in node.listpstbplans()}
     assert set(plans) == {p1["plan"], p2["plan"], p3["plan"]}, plans
+    # The wallet watches the commitments, but they are not P2MR coins it can send.
+    scripts = {p["scriptPubKey"] for p in (p1, p2, p3)}
+    assert not [u for u in node.listp2mrunspent(0) if u["scriptPubKey"] in scripts], node.listp2mrunspent(0)
     assert plans[p1["plan"]]["funding"] == commit(p1) and plans[p1["plan"]]["funding_height"] == 120, plans
     assert plans[p1["plan"]]["input_total"] == Decimal("12") and len(plans[p1["plan"]]["inputs"]) == 2
     assert plans[p1["plan"]]["address"] == p1["address"] and plans[p1["plan"]]["locktime"] == 129
@@ -151,6 +154,9 @@ try:
     node.generatetoaddress(1, dest)
     mine = {u["txid"]: u for u in node.listp2mrunspent()}
     assert mine[refund_txid]["purpose"] == "pstb-migration" and mine[refund_txid]["amount"] == Decimal("1.99"), mine
+    # A refunded plan is over: its status says so and its legacy coin is free again.
+    assert status(p2) == "refunded" and "funding" not in [x for x in node.listpstbplans() if x["plan"] == p2["plan"]][0]
+    assert coin(a3) not in locked() and status(p1) == "released" and status(p4) == "cancelled", locked()
     expect_error(lambda: node.sendrawtransaction(node.pstbrelease(p2["plan"], commit(p2))["hex"]), "")
 
     # The refunded output and the sweep payment are ordinary wallet P2MR coins.
@@ -174,6 +180,42 @@ try:
         names = {s1: "release-plan-1", s3: "release-plan-3", refund_txid: "refund-plan-2"}
         with gzip.open(os.environ["CORE_BLOCKS_OUT"], "wt") as f:
             json.dump({"Blocks": blocks, "Names": names, "Invalid": []}, f)
+
+    # After the wallet-vectors chain: a plan made after H_S (DIP-PSTB allows
+    # it) and funded by a sponsor, a transaction that this wallet did not make.
+    node.stop()
+    node.start()
+    assert status(p2) == "refunded" and coin(a3) not in locked(), locked()
+    # A new plan may use the freed coin; the refunded plan does not unlock it again.
+    p6 = node.pstbprepare([coin(a3)], Decimal("1"))
+    node.listpstbplans()
+    assert coin(a3) in locked() and status(p6) == "open" and status(p2) == "refunded", locked()
+    legacy = [u for u in node.listunspent() if u["scriptPubKey"].startswith("76a914") and u["spendable"]][0]
+    p5 = node.pstbprepare(["%s:%d" % (legacy["txid"], legacy["vout"])], Decimal("1"))
+    assert status(p5) == "open"
+    node.stop()
+    node.start(["-wallet=sponsor.dat"])
+    sponsor = node.getnewp2mraddress("B")["address"]
+    node.stop()
+    node.start()
+    node.sendp2mr({sponsor: Decimal("5")})
+    node.generatetoaddress(1, dest)
+    node.stop()
+    node.start(["-wallet=sponsor.dat"])
+    paid = node.sendp2mr({p5["address"]: Decimal("1")})["txid"]
+    node.generatetoaddress(1, sponsor)
+    funded_at = node.getblockcount()
+    node.stop()
+    node.start()
+    plan5 = [x for x in node.listpstbplans() if x["plan"] == p5["plan"]][0]
+    assert plan5["status"] == "open" and plan5["funding"].startswith(paid + ":") and plan5["funding_height"] == funded_at, plan5
+    assert not node.pstbrelease(p5["plan"], plan5["funding"])["ready"]
+    mine_to(node, funded_at + 9, dest)
+    r5 = node.pstbrelease(p5["plan"], plan5["funding"])
+    assert r5["ready"] and r5["fee"] == Decimal("1"), r5
+    s5 = node.sendrawtransaction(r5["hex"])
+    node.generatetoaddress(1, dest)
+    assert status(p5) == "released" and node.gettransaction(s5)["confirmations"] == 1
     print("PASS pstb wallet", node.getblockcount())
 finally:
     node.stop()

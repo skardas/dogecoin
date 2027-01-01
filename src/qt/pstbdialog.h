@@ -32,6 +32,7 @@ private Q_SLOTS:
     void release();
     void refund();
     void updateButtons();
+    void pollTip();
 
 private:
     enum Column { PLAN, INPUTS, COMMITMENT, STATUS, COLUMNS };
@@ -46,6 +47,8 @@ private:
     QPushButton* releaseButton;
     QPushButton* refundButton;
     QTimer* timer;
+    int shownHeight = -1; // tip height of the last refresh
+    int ticks = 0;
 };
 
 #endif // BITCOIN_QT_PSTBDIALOG_H

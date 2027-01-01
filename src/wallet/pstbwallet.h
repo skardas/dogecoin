@@ -40,9 +40,12 @@ CMutableTransaction RefundPSTB(const uint256& id, const COutPoint& funding, CAmo
 bool FindPSTBFunding(const PSTBPlanInfo& plan, COutPoint& funding, int& height);
 
 // What happened to the plan's legacy coins: OPEN (all unspent), PENDING (a
-// spend waits in the mempool), RELEASED (the plan's sweep confirmed) or
-// CANCELLED (a legacy coin was spent by another transaction).
-enum class PSTBState { OPEN, PENDING, RELEASED, CANCELLED };
+// spend waits in the mempool), RELEASED (the plan's sweep confirmed),
+// CANCELLED (a legacy coin was spent by another transaction) or REFUNDED (the
+// legacy coins are unspent, a refund of the commitment confirmed and no other
+// funding is left). ListPSTBPlans unlocks the legacy coins of a refunded plan
+// unless another plan uses them.
+enum class PSTBState { OPEN, PENDING, RELEASED, CANCELLED, REFUNDED };
 PSTBState GetPSTBState(const PSTBPlanInfo& plan);
 const char* PSTBStateName(PSTBState state);
 // True if an unconfirmed transaction in the mempool spends `p`.
