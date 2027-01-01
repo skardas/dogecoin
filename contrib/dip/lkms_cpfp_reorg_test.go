@@ -88,7 +88,8 @@ func TestCoreLKMSGroupCPFPAndReorg(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Core rejected the CPFP child of a group sweep: %v", err)
 	}
-	waitMempool(t, f, g, child, true)
+	// Core relays to DogeGo on a random timer; see waitCoreRelay.
+	waitCoreRelay(t, f, g, child)
 	g.GenerateAuxPow(1, fx.destAddr) // 130
 	for _, id := range append(append([]string{}, ids...), child) {
 		checkAuxPayment(t, g, c, 130, id)
