@@ -13,9 +13,12 @@
 #include "dipflags.h"
 #include "net.h"
 #include "rpc/protocol.h"
+#include "rpc/server.h"
 #include "validation.h"
 #include "wallet/coincontrol.h"
 #include "wallet/dipwallet.h"
+#include "wallet/lkms.h"
+#include "wallet/lkmswallet.h"
 #include "wallet/pstbwallet.h"
 #include "wallet/wallet.h"
 
@@ -81,6 +84,52 @@ struct Row {
 };
 
 std::vector<Row> rows;
+// Legacy Key Migration Safety: the wallet report and the groups, from the
+// last refresh.
+UniValue migrationInfo;
+std::vector<lkmswallet::GroupView> groupViews;
+
+const lkmswallet::GroupView* GroupOf(const uint256& plan)
+{
+    for (const lkmswallet::GroupView& g : groupViews)
+        for (const uint256& p : g.plans)
+            if (p == plan) return &g;
+    return nullptr;
+}
+
+UniValue CallRPC(const std::string& method, const UniValue& params)
+{
+    JSONRPCRequest req;
+    req.strMethod = method;
+    req.params = params;
+    req.fHelp = false;
+    return tableRPC.execute(req);
+}
+
+QString Warning()
+{
+    return QObject::tr("This migration does not cover all known coins controlled by the same legacy key. "
+                       "Releasing it may expose the remaining coins.");
+}
+
+// Words for the wallet's status values.
+QString Word(const std::string& v)
+{
+    if (v == "complete") return QObject::tr("complete");
+    if (v == "incomplete") return QObject::tr("incomplete");
+    if (v == "unknown") return QObject::tr("unknown");
+    if (v == "known_exposed") return QObject::tr("exposed (the public key is on the chain)");
+    if (v == "no_known_exposure") return QObject::tr("no known exposure in the history this wallet has");
+    QString w = QString::fromStdString(v);
+    return w.replace('_', ' ');
+}
+
+QString Reasons(const std::vector<std::string>& v)
+{
+    QStringList out;
+    for (const std::string& r : v) out << Word(r);
+    return out.join(", ");
+}
 
 QString ShortId(const uint256& id)
 {
@@ -160,6 +209,15 @@ PSTBDialog::PSTBDialog(WalletModel* _model, QWidget* parent) : QDialog(parent), 
     setWindowTitle(tr("Migrate legacy coins (PSTB)"));
     phase = new QLabel(this);
     phase->setWordWrap(true);
+    warning = new QLabel(this);
+    warning->setWordWrap(true);
+    warning->setStyleSheet("QLabel { color: #b00000; font-weight: bold; }");
+    // Keep the space, so that the table does not move when the warning comes and goes.
+    warning->setMinimumHeight(warning->fontMetrics().lineSpacing() + 4);
+    safety = new QTextEdit(this);
+    safety->setReadOnly(true);
+    safety->setLineWrapMode(QTextEdit::NoWrap);
+    safety->setFixedHeight(safety->fontMetrics().lineSpacing() * 9 + 12);
 
     table = new QTableWidget(0, COLUMNS, this);
     table->setHorizontalHeaderLabels(QStringList() << tr("Plan") << tr("Legacy coins")
@@ -178,19 +236,24 @@ PSTBDialog::PSTBDialog(WalletModel* _model, QWidget* parent) : QDialog(parent), 
     details->setReadOnly(true);
     details->setLineWrapMode(QTextEdit::NoWrap);
     details->setPlaceholderText(tr("Select a plan to see its details."));
-    details->setFixedHeight(details->fontMetrics().lineSpacing() * 12 + 12); // more lines scroll
+    details->setFixedHeight(details->fontMetrics().lineSpacing() * 17 + 12); // more lines scroll
 
     newButton = new QPushButton(tr("&New plan..."), this);
     fundButton = new QPushButton(tr("&Fund commitment"), this);
     copyButton = new QPushButton(tr("&Copy commitment address"), this);
     releaseButton = new QPushButton(tr("&Release"), this);
     refundButton = new QPushButton(tr("Re&fund..."), this);
+    groupButton = new QPushButton(tr("Release &group"), this);
+    groupButton->setToolTip(tr("Release every batch of the plan's group. Enabled only when the whole group is ready."));
+    cancelGroupButton = new QPushButton(tr("Cancel group..."), this);
     QPushButton* close = new QPushButton(tr("Close"), this);
     connect(newButton, SIGNAL(clicked()), this, SLOT(newPlan()));
     connect(fundButton, SIGNAL(clicked()), this, SLOT(fundCommitment()));
     connect(copyButton, SIGNAL(clicked()), this, SLOT(copyAddress()));
     connect(releaseButton, SIGNAL(clicked()), this, SLOT(release()));
     connect(refundButton, SIGNAL(clicked()), this, SLOT(refund()));
+    connect(groupButton, SIGNAL(clicked()), this, SLOT(releaseGroup()));
+    connect(cancelGroupButton, SIGNAL(clicked()), this, SLOT(cancelGroup()));
     connect(close, SIGNAL(clicked()), this, SLOT(accept()));
     connect(table, SIGNAL(itemSelectionChanged()), this, SLOT(updateButtons()));
 
@@ -206,16 +269,20 @@ PSTBDialog::PSTBDialog(WalletModel* _model, QWidget* parent) : QDialog(parent), 
     buttons->addWidget(copyButton);
     buttons->addWidget(releaseButton);
     buttons->addWidget(refundButton);
+    buttons->addWidget(groupButton);
+    buttons->addWidget(cancelGroupButton);
     buttons->addStretch();
     buttons->addWidget(close);
 
     QVBoxLayout* layout = new QVBoxLayout(this);
     layout->addWidget(phase);
+    layout->addWidget(warning);
+    layout->addWidget(safety);
     layout->addWidget(table);
     layout->addWidget(details);
     layout->addWidget(help);
     layout->addLayout(buttons);
-    resize(1100, 540);
+    resize(1250, 760);
 
     // Refresh at once when a block arrives, else every 5 seconds.
     timer = new QTimer(this);
@@ -269,7 +336,15 @@ void PSTBDialog::refresh()
             }
             rows.push_back(r);
         }
+        groupViews = lkmswallet::ListGroups();
     }
+    try {
+        migrationInfo = CallRPC("getlegacymigrationinfo", UniValue(UniValue::VARR));
+    } catch (const UniValue& e) {
+        migrationInfo = UniValue(UniValue::VOBJ);
+        migrationInfo.pushKV("error", ErrorText(e).toStdString());
+    }
+    showSafety();
 
     if (hs <= 0)
         phase->setText(tr("PSTB has no activation height on this network."));
@@ -347,6 +422,10 @@ void PSTBDialog::updateButtons()
     (void)next;
     releaseButton->setEnabled(have && r->Open() && !r->AnyPending() && r->AnyRelease());
     refundButton->setEnabled(have && r->state != dipwallet::PSTBState::PENDING && !r->AnyPending() && r->AnyRefund());
+    // Group release stays off until the whole group is ready (no blocking reason).
+    const lkmswallet::GroupView* g = have ? GroupOf(r->info.id) : nullptr;
+    groupButton->setEnabled(g && !g->cancelled && g->report.summary.releaseReady);
+    cancelGroupButton->setEnabled(g && !g->cancelled && g->report.summary.groupStatus != "completed");
     showDetails(have ? i : -1);
 }
 
@@ -355,6 +434,14 @@ void PSTBDialog::showDetails(int i)
     if (i < 0 || i >= (int)rows.size()) {
         details->clear();
         details->setProperty("source", QString());
+        // Without a selection: warn if any legacy key of the wallet is not fully covered.
+        const UniValue& summary = find_value(migrationInfo, "summary");
+        const bool anyPlan = !rows.empty();
+        if (anyPlan && summary.isObject() && find_value(summary, "coverage_status").get_str() != "complete") {
+            warning->setText(Warning() + " " + tr("Select a plan to see which coins."));
+        } else {
+            warning->clear();
+        }
         return;
     }
     const Row* r = &rows[i];
@@ -388,12 +475,157 @@ void PSTBDialog::showDetails(int i)
         line(tr("Funding:"), tr("%1, %2, block %3").arg(Outpoint(r->funding), BitcoinUnits::formatWithUnit(unit, r->fundingValue)).arg(r->fundingHeight));
     for (size_t k = 0; k < r->fundings.size(); ++k)
         line(tr("Commitment %1:").arg(k + 1), FundingText(r->fundings[k], unit));
+    // Legacy Key Migration Safety: every known coin of the plan's keys.
+    bool incomplete = false;
+    if (r->state == dipwallet::PSTBState::OPEN || r->state == dipwallet::PSTBState::PENDING) {
+        lkmswallet::CoverageView cv;
+        {
+            LOCK2(cs_main, pwalletMain->cs_wallet);
+            cv = lkmswallet::InspectCoins(r->info.inputs, {r->info.id});
+        }
+        const lkms::Summary& s = cv.report.summary;
+        QStringList addresses;
+        for (const std::string& a : cv.addresses) addresses << QString::fromStdString(a);
+        line(tr("Legacy keys:"), tr("%1 (%2)").arg(s.legacyKeyCount).arg(addresses.join(", ")));
+        line(tr("Coins of these keys:"), tr("%1, %2").arg(s.totalUtxos).arg(BitcoinUnits::formatWithUnit(unit, cv.totalAmount)));
+        line(tr("Covered:"), tr("%1 coins, %2 (%3%); uncovered: %4 coins")
+                                 .arg(s.coveredUtxos).arg(BitcoinUnits::formatWithUnit(unit, cv.coveredAmount))
+                                 .arg(s.coveragePercent).arg(s.uncoveredUtxos));
+        line(tr("Completeness:"), Word(cv.report.coverage));
+        line(tr("Exposure:"), Word(cv.report.exposure));
+        for (const lkms::KeyReport& k : cv.report.keys)
+            for (const lkms::Uncovered& u : k.uncovered)
+                line(tr("Uncovered coin:"), tr("%1, %2: %3").arg(QString::fromStdString(lkms::OutpointText(u.outpoint)),
+                                                                 BitcoinUnits::formatWithUnit(unit, u.amount), Word(u.reason)));
+        incomplete = cv.report.coverage != "complete";
+        if (const lkmswallet::GroupView* g = GroupOf(r->info.id)) {
+            const lkms::Summary& gs = g->report.summary;
+            line(tr("Group:"), tr("%1: %2").arg(QString::fromStdString(g->id.substr(0, 16)) + "...", Word(gs.groupStatus)));
+            line(tr("Batches:"), tr("%1 in all, %2 funded, %3 mature, %4 ready")
+                                     .arg(gs.totalBatches).arg(gs.fundedBatches).arg(gs.matureBatches).arg(gs.readyBatches));
+            QStringList left;
+            for (int b : g->blocksLeft) left << (b < 0 ? tr("no funding") : b == 0 ? tr("ready") : Blocks(b));
+            line(tr("Blocks left:"), left.join(", "));
+            line(tr("Estimated fee:"), BitcoinUnits::formatWithUnit(unit, g->estFee));
+            line(tr("Group ready:"), gs.releaseReady ? tr("yes") : tr("no: %1").arg(Reasons(gs.blockingReasons)));
+        } else {
+            line(tr("Group:"), tr("none (a single plan)"));
+        }
+    }
+    if (incomplete) {
+        warning->setText(Warning());
+    } else {
+        warning->clear();
+    }
     html = "<table cellspacing=\"0\" cellpadding=\"1\">" + html + "</table>";
     // Keep a text selection across the periodic refresh.
     if (details->property("source").toString() != html) {
         details->setHtml(html);
         details->setProperty("source", html);
     }
+}
+
+void PSTBDialog::showSafety()
+{
+    const int unit = model && model->getOptionsModel() ? model->getOptionsModel()->getDisplayUnit() : BitcoinUnits::BTC;
+    QString html;
+    auto line = [&html](const QString& name, const QString& value) {
+        html += QString("<tr><td style=\"padding-right: 10px\">%1</td><td>%2</td></tr>")
+                    .arg(GUIUtil::HtmlEscape(name), GUIUtil::HtmlEscape(value));
+    };
+    if (find_value(migrationInfo, "error").isStr()) {
+        line(tr("Migration safety:"), QString::fromStdString(find_value(migrationInfo, "error").get_str()));
+    } else if (migrationInfo.isObject()) {
+        const UniValue& s = find_value(migrationInfo, "summary");
+        const UniValue& keys = find_value(migrationInfo, "keys");
+        CAmount total = 0;
+        QStringList addresses;
+        for (size_t k = 0; k < keys.size(); ++k) {
+            total += AmountFromValue(find_value(keys[k], "total_amount"));
+            const UniValue& a = find_value(keys[k], "addresses");
+            for (size_t j = 0; j < a.size(); ++j) addresses << QString::fromStdString(a[j].get_str());
+        }
+        line(tr("Legacy keys:"), tr("%1 keys, %2 addresses").arg(find_value(s, "legacy_key_count").get_int()).arg(addresses.size()));
+        line(tr("Legacy coins:"), tr("%1, %2").arg(find_value(s, "total_utxos").get_int()).arg(BitcoinUnits::formatWithUnit(unit, total)));
+        line(tr("Covered by a migration:"), tr("%1 coins (%2%); uncovered: %3 coins")
+                                                .arg(find_value(s, "covered_utxos").get_int())
+                                                .arg(find_value(s, "coverage_percent").get_int())
+                                                .arg(find_value(s, "uncovered_utxos").get_int()));
+        line(tr("Completeness:"), Word(find_value(s, "coverage_status").get_str()) +
+                                      (find_value(migrationInfo, "synced").isTrue() ? QString() : tr(" (the wallet is not synced)")) +
+                                      (find_value(migrationInfo, "scan_complete").isTrue() ? QString() : tr(" (an import was not rescanned)")));
+        line(tr("Exposure:"), Word(find_value(s, "exposure_status").get_str()));
+        line(tr("Batches:"), tr("%1 in all, %2 funded, %3 mature, %4 ready")
+                                 .arg(find_value(s, "total_batches").get_int()).arg(find_value(s, "funded_batches").get_int())
+                                 .arg(find_value(s, "mature_batches").get_int()).arg(find_value(s, "ready_batches").get_int()));
+    }
+    for (const lkmswallet::GroupView& g : groupViews) {
+        if (g.cancelled) continue;
+        const lkms::Summary& gs = g.report.summary;
+        line(tr("Group %1:").arg(QString::fromStdString(g.id.substr(0, 12)) + "..."),
+             tr("%1; %2 batches, %3, coverage %4; %5")
+                 .arg(Word(gs.groupStatus)).arg(gs.totalBatches).arg(BitcoinUnits::formatWithUnit(unit, g.totalAmount))
+                 .arg(Word(g.report.coverage))
+                 .arg(gs.releaseReady ? tr("ready to release") : tr("waiting: %1").arg(Reasons(gs.blockingReasons))));
+    }
+    html = "<b>" + GUIUtil::HtmlEscape(tr("Migration safety (wallet policy only)")) + "</b><table cellspacing=\"0\" cellpadding=\"1\">" + html + "</table>";
+    if (safety->property("source").toString() != html) {
+        safety->setHtml(html);
+        safety->setProperty("source", html);
+    }
+}
+
+void PSTBDialog::releaseGroup()
+{
+    const int i = table->currentRow();
+    if (!model || i < 0 || i >= (int)rows.size()) return;
+    const lkmswallet::GroupView* g = GroupOf(rows[i].info.id);
+    if (!g || !g->report.summary.releaseReady) return;
+    const std::string id = g->id;
+    const int unit = model->getOptionsModel() ? model->getOptionsModel()->getDisplayUnit() : BitcoinUnits::BTC;
+    if (QMessageBox::question(this, windowTitle(),
+            tr("Release all %1 batches of this group now?<br>They move %2 to the migration key. Estimated fee: %3.<br><br>"
+               "Each sweep shows the public keys of its legacy coins.")
+                .arg(g->report.summary.totalBatches).arg(BitcoinUnits::formatWithUnit(unit, g->totalAmount), BitcoinUnits::formatWithUnit(unit, g->estFee)),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
+    WalletModel::UnlockContext ctx(model->requestUnlock());
+    if (!ctx.isValid()) return;
+    QString done;
+    try {
+        UniValue params(UniValue::VARR);
+        params.push_back(id);
+        const UniValue out = CallRPC("releasepstbgroup", params);
+        const UniValue& released = find_value(out, "released");
+        const UniValue& failed = find_value(out, "failed");
+        done = tr("Released %1 batches.").arg(released.size());
+        if (failed.size()) done += tr(" %1 failed; see getpstbgroup.").arg(failed.size());
+    } catch (const UniValue& e) {
+        QMessageBox::critical(this, windowTitle(), ErrorText(e));
+    }
+    refresh();
+    if (!done.isEmpty()) QMessageBox::information(this, windowTitle(), done);
+}
+
+void PSTBDialog::cancelGroup()
+{
+    const int i = table->currentRow();
+    if (!model || i < 0 || i >= (int)rows.size()) return;
+    const lkmswallet::GroupView* g = GroupOf(rows[i].info.id);
+    if (!g || g->cancelled) return;
+    const std::string id = g->id;
+    if (QMessageBox::warning(this, windowTitle(),
+            tr("Cancel this group?<br><br>Its coins leave the migration lock and can be spent normally again. "
+               "A normal spend shows the public key of the legacy address. Commitments already paid can be "
+               "refunded later. Unsent sweeps are not sent."),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
+    try {
+        UniValue params(UniValue::VARR);
+        params.push_back(id);
+        CallRPC("cancelpstbgroup", params);
+    } catch (const UniValue& e) {
+        QMessageBox::critical(this, windowTitle(), ErrorText(e));
+    }
+    refresh();
 }
 
 void PSTBDialog::copyAddress()
@@ -500,7 +732,9 @@ void PSTBDialog::newPlan()
     form->addRow(QString(), keyNote);
     form->addRow(QString(), stateful);
     QLabel* note = new QLabel(tr("The legacy keys sign now: the sweep moves these coins to the migration key in "
-                                 "this wallet. The commitment is paid separately and becomes the fee of the sweep."), &dlg);
+                                 "this wallet. The commitment is paid separately and becomes the fee of the sweep. "
+                                 "Other coins of the same legacy keys are added to the plan, so that the sweep does "
+                                 "not expose them."), &dlg);
     note->setWordWrap(true);
     QDialogButtonBox* box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
     box->button(QDialogButtonBox::Ok)->setText(tr("&Make plan"));
@@ -512,9 +746,10 @@ void PSTBDialog::newPlan()
     layout->addWidget(box);
     dlg.resize(760, 520);
     QString done; // shown after the locks are released
+    bool allowIncomplete = false; // set only after the user confirms the warning
     // After an error the dialog opens again with the same values.
     while (done.isEmpty()) {
-        if (dlg.exec() != QDialog::Accepted) return;
+        if (!allowIncomplete && dlg.exec() != QDialog::Accepted) return;
         std::vector<COutPoint> inputs;
         for (const Coin& c : selected()) inputs.push_back(c.p);
         if (inputs.empty() || commitment->value() <= 0) {
@@ -534,6 +769,7 @@ void PSTBDialog::newPlan()
             } else {
                 options.stateful = stateful->isChecked() ? 1 : 0;
             }
+            options.allowIncomplete = allowIncomplete;
             const dipwallet::PSTBPlanInfo info = dipwallet::PreparePSTB(inputs, commitment->value(), options);
             done = tr("Plan made. Fund the commitment with %1 (Fund commitment), then release when it is ready.<br><br>"
                       "<b>Back up wallet.dat now.</b> The plan cannot be recovered from the seed words.")
@@ -543,7 +779,19 @@ void PSTBDialog::newPlan()
         } catch (const std::exception& e) {
             error = QString::fromStdString(e.what());
         }
-        if (!error.isEmpty()) QMessageBox::critical(this, windowTitle(), error);
+        if (error.isEmpty()) break;
+        if (!allowIncomplete && error.contains(QString::fromStdString(lkmswallet::INCOMPLETE_WARNING))) {
+            QMessageBox box(QMessageBox::Warning, windowTitle(),
+                            tr("%1<br><br>Make a plan with only the selected coins anyway?").arg(GUIUtil::HtmlEscape(error)),
+                            QMessageBox::Cancel, this);
+            QPushButton* anyway = box.addButton(tr("Make plan anyway"), QMessageBox::DestructiveRole);
+            box.setDefaultButton(QMessageBox::Cancel);
+            box.exec();
+            allowIncomplete = box.clickedButton() == anyway;
+            continue;
+        }
+        QMessageBox::critical(this, windowTitle(), error);
+        allowIncomplete = false;
     }
     refresh();
     QMessageBox::information(this, windowTitle(), done);
@@ -652,6 +900,33 @@ void PSTBDialog::release()
             releaseAt = f.releaseAt;
             value = f.amount;
         }
+    // Legacy Key Migration Safety, before anything else: an incomplete
+    // migration needs an explicit confirmation.
+    bool allowIncomplete = false;
+    {
+        QString why;
+        try {
+            LOCK2(cs_main, pwalletMain->cs_wallet);
+            lkmswallet::CheckReleaseSafety(r.info, value + r.info.inputTotal - r.info.outputValue, false, true, nullptr);
+        } catch (const UniValue& e) {
+            why = ErrorText(e);
+        }
+        if (!why.isEmpty()) {
+            if (!why.contains(QString::fromStdString(lkmswallet::INCOMPLETE_WARNING))) {
+                QMessageBox::critical(this, windowTitle(), why);
+                return;
+            }
+            QMessageBox box(QMessageBox::Warning, windowTitle(),
+                            tr("%1<br><br>Release anyway? The other coins of these keys stay behind, and their "
+                               "public key will be on the chain.").arg(GUIUtil::HtmlEscape(why)),
+                            QMessageBox::Cancel, this);
+            QPushButton* anyway = box.addButton(tr("Release anyway"), QMessageBox::DestructiveRole);
+            box.setDefaultButton(QMessageBox::Cancel);
+            box.exec();
+            if (box.clickedButton() != anyway) return;
+            allowIncomplete = true;
+        }
+    }
     // The sweep is fixed by the plan: the coins go to the migration key and
     // the fee is the commitment (plus any part of the coins the plan leaves out).
     if (QMessageBox::question(this, windowTitle(),
@@ -661,18 +936,22 @@ void PSTBDialog::release()
     WalletModel::UnlockContext ctx(model->requestUnlock());
     if (!ctx.isValid()) return;
     QString done; // shown after the locks are released
-    try {
-        LOCK2(cs_main, pwalletMain->cs_wallet);
-        if (Next() < releaseAt) throw JSONRPCError(RPC_MISC_ERROR, strprintf("The sweep is not valid yet; ready at block %d", releaseAt));
-        bool valid = false;
-        CAmount planFee = 0;
-        const CMutableTransaction tx = dipwallet::ReleasePSTB(r.info.id, funding, planFee, valid);
-        std::string error;
-        if (!valid) throw JSONRPCError(RPC_MISC_ERROR, strprintf("The sweep is not valid yet; ready at block %d", releaseAt));
-        if (!dipwallet::CommitSend(tx, error)) throw JSONRPCError(RPC_MISC_ERROR, error);
-        done = tr("Released. Transaction id:<br>%1").arg(QString::fromStdString(tx.GetHash().GetHex()));
-    } catch (const UniValue& e) {
-        QMessageBox::critical(this, windowTitle(), ErrorText(e));
+    {
+        QString error;
+        try {
+            LOCK2(cs_main, pwalletMain->cs_wallet);
+            if (Next() < releaseAt) throw JSONRPCError(RPC_MISC_ERROR, strprintf("The sweep is not valid yet; ready at block %d", releaseAt));
+            bool valid = false;
+            CAmount planFee = 0;
+            const CMutableTransaction tx = dipwallet::ReleasePSTB(r.info.id, funding, planFee, valid, false, allowIncomplete);
+            std::string commitError;
+            if (!valid) throw JSONRPCError(RPC_MISC_ERROR, strprintf("The sweep is not valid yet; ready at block %d", releaseAt));
+            if (!dipwallet::CommitSend(tx, commitError)) throw JSONRPCError(RPC_MISC_ERROR, commitError);
+            done = tr("Released. Transaction id:<br>%1").arg(QString::fromStdString(tx.GetHash().GetHex()));
+        } catch (const UniValue& e) {
+            error = ErrorText(e);
+        }
+        if (!error.isEmpty()) QMessageBox::critical(this, windowTitle(), error);
     }
     if (!done.isEmpty()) QMessageBox::information(this, windowTitle(), done);
     refresh();

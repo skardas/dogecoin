@@ -33,12 +33,17 @@ private Q_SLOTS:
     void refund();
     void updateButtons();
     void pollTip();
+    void releaseGroup();
+    void cancelGroup();
 
 private:
     enum Column { PLAN, INPUTS, COMMITMENT, STATUS, COLUMNS };
     void showDetails(int row);
+    void showSafety();
     WalletModel* model;
     QLabel* phase;
+    QLabel* warning;    // shown when a migration leaves coins of its key uncovered
+    QTextEdit* safety;  // legacy keys, coverage, exposure and groups of the wallet
     QTableWidget* table;
     QTextEdit* details; // the selected plan in full, selectable
     QPushButton* newButton;
@@ -46,6 +51,8 @@ private:
     QPushButton* copyButton;
     QPushButton* releaseButton;
     QPushButton* refundButton;
+    QPushButton* groupButton;
+    QPushButton* cancelGroupButton;
     QTimer* timer;
     int shownHeight = -1; // tip height of the last refresh
     int ticks = 0;
