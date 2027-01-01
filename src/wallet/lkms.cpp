@@ -9,6 +9,8 @@
 #include <map>
 #include <set>
 #include <tuple>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace lkms {
 
@@ -29,14 +31,47 @@ bool OutpointLess(const COutPoint& a, const COutPoint& b)
 
 bool NoSigner(const Coin& c) { return c.watchOnly && c.signer == Signer::NONE; }
 
-std::map<COutPoint, std::set<std::string> > Covering(const Input& in)
-{
-    std::map<COutPoint, std::set<std::string> > covering;
-    for (const Plan& p : in.plans)
-        if (p.active)
-            for (const COutPoint& o : p.inputs) covering[o].insert(p.id);
-    return covering;
-}
+struct OutpointHash {
+    size_t operator()(const COutPoint& o) const { return o.hash.GetCheapHash() ^ ((uint64_t)o.n * 0x9e3779b97f4a7c15ULL); }
+};
+template <typename V>
+using OutpointMap = std::unordered_map<COutPoint, V, OutpointHash>;
+using OutpointSet = std::unordered_set<COutPoint, OutpointHash>;
+
+std::set<std::string> Targets(const Input& in);
+
+// Everything EvaluateKey needs that does not depend on the key, built once
+// per report: hash lookups, coins grouped by key (no keys x coins scans).
+struct Context {
+    int next = 0;
+    OutpointMap<std::vector<size_t> > covering; // outpoint -> indexes of active plans
+    std::vector<bool> planInTarget;             // by plan index
+    OutpointMap<std::string> excluded;
+    std::unordered_map<std::string, std::vector<const Coin*> > coinsByKey;
+
+    explicit Context(const Input& in)
+    {
+        next = in.chain.tip + 1;
+        const std::set<std::string> targets = Targets(in);
+        planInTarget.resize(in.plans.size());
+        size_t total = 0;
+        for (const Plan& p : in.plans) total += p.active ? p.inputs.size() : 0;
+        covering.reserve(total);
+        for (size_t i = 0; i < in.plans.size(); ++i) {
+            const Plan& p = in.plans[i];
+            planInTarget[i] = targets.count(p.id) > 0;
+            if (!p.active) continue;
+            for (const COutPoint& o : p.inputs) {
+                std::vector<size_t>& v = covering[o];
+                if (v.empty() || v.back() != i) v.push_back(i);
+            }
+        }
+        for (const Exclusion& x : in.exclusions) excluded[x.outpoint] = x.reason;
+        for (const Coin& c : in.coins) coinsByKey[c.key].push_back(&c);
+    }
+};
+
+KeyReport EvaluateKeyIn(const Input& in, const Context& ctx, const Key& key);
 
 std::set<std::string> Targets(const Input& in)
 {
@@ -98,20 +133,26 @@ std::string OutpointText(const COutPoint& p) { return p.hash.GetHex() + ":" + st
 
 KeyReport EvaluateKey(const Input& in, const Key& key)
 {
-    const int next = in.chain.tip + 1;
-    const auto covering = Covering(in);
-    const std::set<std::string> targets = Targets(in);
-    std::map<COutPoint, std::string> excluded;
-    for (const Exclusion& x : in.exclusions) excluded[x.outpoint] = x.reason;
+    const Context ctx(in);
+    return EvaluateKeyIn(in, ctx, key);
+}
+
+namespace {
+KeyReport EvaluateKeyIn(const Input& in, const Context& ctx, const Key& key)
+{
+    const int next = ctx.next;
+    const auto& covering = ctx.covering;
+    const auto& excluded = ctx.excluded;
 
     KeyReport r;
     r.keyId = key.ref;
     r.addresses = key.addresses;
-    std::vector<Coin> coins;
-    for (const Coin& c : in.coins)
-        if (c.key == key.ref) coins.push_back(c);
-    std::sort(coins.begin(), coins.end(), CoinLess);
-    for (const Coin& c : coins) {
+    std::vector<const Coin*> coins;
+    const auto mine = ctx.coinsByKey.find(key.ref);
+    if (mine != ctx.coinsByKey.end()) coins = mine->second;
+    std::sort(coins.begin(), coins.end(), [](const Coin* a, const Coin* b) { return CoinLess(*a, *b); });
+    for (const Coin* pc : coins) {
+        const Coin& c = *pc;
         if (c.conflicted) {
             r.conflicted.push_back(c.outpoint);
             continue;
@@ -131,7 +172,7 @@ KeyReport EvaluateKey(const Input& in, const Key& key)
             ++r.coveredUtxos;
             r.coveredAmount += c.value;
             bool inTarget = false;
-            for (const std::string& id : cov->second) inTarget = inTarget || targets.count(id);
+            for (size_t i : cov->second) inTarget = inTarget || ctx.planInTarget[i];
             if (!inTarget) ++r.coveredByOtherPlans;
             continue;
         }
@@ -171,14 +212,15 @@ KeyReport EvaluateKey(const Input& in, const Key& key)
     }
     return r;
 }
+} // namespace
 
 std::vector<Coin> Eligible(const Input& in)
 {
-    std::set<COutPoint> covered, excluded;
+    OutpointSet covered, excluded;
     for (const Plan& p : in.plans)
         if (p.active) covered.insert(p.inputs.begin(), p.inputs.end());
     for (const Exclusion& x : in.exclusions) excluded.insert(x.outpoint);
-    std::set<std::string> refs;
+    std::unordered_set<std::string> refs;
     for (const Key& k : in.keys)
         if (k.pubkeyKnown) refs.insert(k.ref);
     std::vector<Coin> out;
@@ -219,8 +261,10 @@ Report Evaluate(const Input& in)
 {
     Report rep;
     std::set<std::string> coverages, exposures;
+    const Context ctx(in);
+    rep.keys.reserve(in.keys.size());
     for (const Key& k : in.keys) {
-        rep.keys.push_back(EvaluateKey(in, k));
+        rep.keys.push_back(EvaluateKeyIn(in, ctx, k));
         coverages.insert(rep.keys.back().coverage);
         exposures.insert(rep.keys.back().exposure);
     }
@@ -257,9 +301,10 @@ Report Evaluate(const Input& in)
     }
 
     const int next = in.chain.tip + 1;
-    std::map<std::string, const Plan*> plans;
+    std::unordered_map<std::string, const Plan*> plans;
     for (const Plan& p : in.plans) plans[p.id] = &p;
-    std::map<COutPoint, const Coin*> coins;
+    OutpointMap<const Coin*> coins;
+    coins.reserve(in.coins.size());
     for (const Coin& c : in.coins) coins[c.outpoint] = &c;
     for (const Batch& b : in.group.batches) {
         std::vector<Coin> inputs;

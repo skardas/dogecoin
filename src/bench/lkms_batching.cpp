@@ -86,12 +86,46 @@ void Evaluate(benchmark::State& state, size_t count)
     }
 }
 
+// Many keys with a few coins each, all in one active plan: the wallet-wide
+// report (getlegacymigrationinfo) must not grow with keys x coins.
+void EvaluateKeys(benchmark::State& state, size_t keys, size_t perKey)
+{
+    Params();
+    lkms::Input in;
+    in.chain.tip = 200;
+    in.chain.activationHeight = 130;
+    in.chain.commitHeight = 118;
+    in.chain.delay = 10;
+    in.chain.refundDelay = 300;
+    in.chain.coinbaseMaturity = 60;
+    in.coins = Coins(keys * perKey, "");
+    std::vector<COutPoint> ops;
+    for (size_t i = 0; i < in.coins.size(); ++i) {
+        in.coins[i].key = "k" + std::to_string(i % keys);
+        ops.push_back(in.coins[i].outpoint);
+    }
+    for (size_t k = 0; k < keys; ++k) {
+        lkms::Key key;
+        key.ref = "k" + std::to_string(k);
+        key.addresses = {"c", "u"};
+        in.keys.push_back(key);
+    }
+    in.plans.push_back(lkms::Plan("p", ops, true));
+    while (state.KeepRunning()) {
+        const lkms::Report r = lkms::Evaluate(in);
+        if (r.coverage != "complete") throw std::runtime_error("coverage");
+    }
+}
+
 void LKMSPlan1000(benchmark::State& state) { Plan(state, 1000); }
 void LKMSPlan10000(benchmark::State& state) { Plan(state, 10000); }
 void LKMSPlan100000(benchmark::State& state) { Plan(state, 100000); }
 void LKMSEvaluate1000(benchmark::State& state) { Evaluate(state, 1000); }
 void LKMSEvaluate10000(benchmark::State& state) { Evaluate(state, 10000); }
 void LKMSEvaluate100000(benchmark::State& state) { Evaluate(state, 100000); }
+void LKMSEvaluateKeys100x10(benchmark::State& state) { EvaluateKeys(state, 100, 10); }
+void LKMSEvaluateKeys1000x10(benchmark::State& state) { EvaluateKeys(state, 1000, 10); }
+void LKMSEvaluateKeys10000x10(benchmark::State& state) { EvaluateKeys(state, 10000, 10); }
 } // namespace
 
 BENCHMARK(LKMSPlan1000);
@@ -100,3 +134,6 @@ BENCHMARK(LKMSPlan100000);
 BENCHMARK(LKMSEvaluate1000);
 BENCHMARK(LKMSEvaluate10000);
 BENCHMARK(LKMSEvaluate100000);
+BENCHMARK(LKMSEvaluateKeys100x10);
+BENCHMARK(LKMSEvaluateKeys1000x10);
+BENCHMARK(LKMSEvaluateKeys10000x10);

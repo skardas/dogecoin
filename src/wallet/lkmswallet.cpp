@@ -361,23 +361,6 @@ bool P2PKHHash(const CScript& script, uint160& hash)
     return true;
 }
 
-// The pubkey pushed by a P2PKH scriptSig, if it hashes to `hash`.
-bool RevealedPubKey(const CScript& scriptSig, const uint160& hash, CPubKey& out)
-{
-    CScript::const_iterator pc = scriptSig.begin();
-    opcodetype op;
-    Bytes data, last;
-    while (pc < scriptSig.end()) {
-        if (!scriptSig.GetOp(pc, op, data)) return false;
-        last = data;
-    }
-    if (last.size() != 33 && last.size() != 65) return false;
-    CPubKey pub(last.begin(), last.end());
-    if (!pub.IsValid() || pub.GetID() != CKeyID(hash)) return false;
-    out = pub;
-    return true;
-}
-
 // Cached wallet index: P2PKH hash -> wallet outputs, rebuilt when the wallet's
 // transactions, the tip or the local records change. One pass over the
 // wallet, never over the chain or the UTXO set.
@@ -390,7 +373,11 @@ struct Index {
     std::map<COutPoint, std::set<uint256> > locked;
     std::set<uint160> protectedHashes;
     std::vector<dipwallet::PSTBPlanInfo> plans;
+    std::map<uint256, size_t> planIndex;              // plan id -> index in plans
     std::set<uint256> activePlans;
+    // Public keys shown by the scriptSigs of wallet transactions, by key hash
+    // (one pass over the wallet, so KeyFor never scans it per key).
+    std::map<uint160, CPubKey> revealed;
 };
 Index cache;
 
@@ -415,8 +402,20 @@ void Rebuild()
             uint160 h;
             if (P2PKHHash(wtx.tx->vout[i].scriptPubKey, h)) next.byHash[h].push_back(COutPoint(item.first, i));
         }
+        for (const CTxIn& in : wtx.tx->vin) {
+            CScript::const_iterator pc = in.scriptSig.begin();
+            opcodetype op;
+            Bytes data, last;
+            bool ok = true;
+            while (pc < in.scriptSig.end())
+                if (!in.scriptSig.GetOp(pc, op, data)) { ok = false; break; } else last = data;
+            if (!ok || (last.size() != 33 && last.size() != 65)) continue;
+            CPubKey pub(last.begin(), last.end());
+            if (pub.IsValid()) next.revealed.emplace(uint160(pub.GetID()), pub);
+        }
     }
     next.plans = dipwallet::LoadPSTBPlans();
+    for (size_t i = 0; i < next.plans.size(); ++i) next.planIndex[next.plans[i].id] = i;
     for (const dipwallet::PSTBPlanInfo& p : next.plans) {
         if (IsPlanCancelled(p.id)) continue;
         const dipwallet::PSTBState s = dipwallet::GetPSTBState(p);
@@ -427,12 +426,13 @@ void Rebuild()
     cache = next;
     // The keys of locked coins are protected: a normal spend of any of
     // their coins would show the public key.
-    std::set<uint160> hashes;
+    std::set<uint160> hashes, done;
     for (const auto& l : cache.locked) {
         auto it = pwalletMain->mapWallet.find(l.first.hash);
         if (it == pwalletMain->mapWallet.end() || l.first.n >= it->second.tx->vout.size()) continue;
         uint160 h;
         if (!P2PKHHash(it->second.tx->vout[l.first.n].scriptPubKey, h)) continue;
+        if (!done.insert(h).second) continue; // one key lookup per address
         KeyInfo k;
         KeyFor(h, k);
         hashes.insert(k.hashes.begin(), k.hashes.end());
@@ -445,14 +445,12 @@ bool KeyFor(const uint160& hash, KeyInfo& k)
     CPubKey pub;
     bool known = pwalletMain->GetPubKey(CKeyID(hash), pub);
     if (!known) {
-        // A public key shown on chain by a wallet transaction.
-        for (const auto& item : pwalletMain->mapWallet) {
-            for (const CTxIn& in : item.second.tx->vin)
-                if (RevealedPubKey(in.scriptSig, hash, pub)) {
-                    known = true;
-                    break;
-                }
-            if (known) break;
+        // A public key shown on chain by a wallet transaction (indexed by Rebuild).
+        Rebuild();
+        auto it = cache.revealed.find(hash);
+        if (it != cache.revealed.end()) {
+            pub = it->second;
+            known = true;
         }
     }
     k = KeyInfo();
@@ -695,19 +693,20 @@ std::vector<KeyInfo> KeysOfOutpoints(const std::vector<COutPoint>& ops)
 
 std::vector<lkms::Coin> CoinsByOutpoint(const lkms::Input& in, const std::vector<COutPoint>& ops)
 {
-    std::map<COutPoint, lkms::Coin> all;
-    for (const lkms::Coin& c : in.coins) all[c.outpoint] = c;
+    std::map<COutPoint, const lkms::Coin*> all;
+    for (const lkms::Coin& c : in.coins) all[c.outpoint] = &c;
     std::vector<lkms::Coin> out;
-    for (const COutPoint& o : ops)
-        if (all.count(o)) out.push_back(all[o]);
+    for (const COutPoint& o : ops) {
+        auto it = all.find(o);
+        if (it != all.end()) out.push_back(*it->second);
+    }
     return out;
 }
 
 const dipwallet::PSTBPlanInfo* CachedPlan(const uint256& id)
 {
-    for (const dipwallet::PSTBPlanInfo& p : cache.plans)
-        if (p.id == id) return &p;
-    return nullptr;
+    auto it = cache.planIndex.find(id);
+    return it == cache.planIndex.end() ? nullptr : &cache.plans[it->second];
 }
 
 lkms::Batch ModelBatch(const dipwallet::PSTBPlanInfo& plan, const BatchRecord* rec)
