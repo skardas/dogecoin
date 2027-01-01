@@ -10,6 +10,7 @@ class WalletModel;
 class QLabel;
 class QPushButton;
 class QTableWidget;
+class QTextEdit;
 class QTimer;
 
 /** Migrates the wallet's legacy P2PKH coins under DIP-PSTB: sign a plan,
@@ -34,9 +35,11 @@ private Q_SLOTS:
 
 private:
     enum Column { PLAN, INPUTS, COMMITMENT, STATUS, COLUMNS };
+    void showDetails(int row);
     WalletModel* model;
     QLabel* phase;
     QTableWidget* table;
+    QTextEdit* details; // the selected plan in full, selectable
     QPushButton* newButton;
     QPushButton* fundButton;
     QPushButton* copyButton;

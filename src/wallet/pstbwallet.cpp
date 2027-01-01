@@ -151,6 +151,9 @@ PSTBPlanInfo Info(const Plan& plan)
     info.root = plan.Root();
     info.amount = plan.amount;
     info.locktime = plan.t0.nLockTime;
+    info.migrationRoot = plan.migrationRoot;
+    Entry migration;
+    info.stateful = LoadEntry(plan.migrationRoot, migration) && migration.UsesStateful();
     for (const CTxIn& txin : plan.t0.vin) {
         info.inputs.push_back(txin.prevout);
         // Inputs may be spent already; take the value from the wallet.
@@ -189,6 +192,36 @@ bool Ready(const CMutableTransaction& tx)
         ready = CheckFinalTx(final_tx) && CheckSequenceLocks(final_tx, STANDARD_LOCKTIME_VERIFY_FLAGS);
     }
     return ready;
+}
+
+// Refuse before signing if a transaction that spends one of the inputs is
+// already in the wallet or the mempool: signing again would use another
+// stateful SHRINCS position for a transaction that the node rejects.
+void CheckNotSent(const CMutableTransaction& tx)
+{
+    for (const CTxIn& txin : tx.vin)
+        if (SpentInMempool(txin.prevout) || pwalletMain->IsSpent(txin.prevout.hash, txin.prevout.n))
+            throw JSONRPCError(RPC_WALLET_ERROR, "Already sent, waiting for confirmation: a transaction spends " +
+                                                     txin.prevout.hash.GetHex() + ":" + std::to_string(txin.prevout.n));
+}
+
+// The plan's sweep: the signed template plus the commitment input.
+bool IsSweep(const PSTBPlanInfo& plan, const CTransaction& tx)
+{
+    if (tx.vin.size() != plan.inputs.size() + 1 || tx.vout.size() != 1 ||
+        tx.vout[0].scriptPubKey != CScript() << OP_2 << Bytes(plan.migrationRoot.begin(), plan.migrationRoot.end()))
+        return false;
+    for (size_t i = 0; i < plan.inputs.size(); ++i)
+        if (tx.vin[i].prevout != plan.inputs[i]) return false;
+    return true;
+}
+
+// No new P2PKH outputs from H_S, as in dip::Check.
+std::string NoLegacyOutputs(const CScript& script)
+{
+    if (dip::Legacy(script) && PSTBPhaseAt(chainActive.Height() + 1) == PSTBPhase::MANDATORY)
+        return strprintf("From block %d new P2PKH outputs are not allowed. Send to a P2MR address.", PSTBHeight());
+    return std::string();
 }
 
 UniValue Signed(const CMutableTransaction& tx, bool ready)
@@ -301,6 +334,7 @@ CMutableTransaction ReleasePSTB(const uint256& id, const COutPoint& p, CAmount& 
             throw JSONRPCError(RPC_INVALID_PARAMETER, "Input already spent: " + txin.prevout.ToString());
         in += view.GetOutputFor(txin).nValue;
     }
+    CheckNotSent(tx);
     fee = in - tx.vout[0].nValue;
     dip::Buffer release;
     release << Params().GetConsensus(0).hashGenesisBlock << CTransaction(tx).GetHash();
@@ -330,6 +364,7 @@ CMutableTransaction RefundPSTB(const uint256& id, const COutPoint& p, CAmount fe
     tx.nLockTime = 0;
     tx.vin.push_back(CTxIn(p, CScript(), RefundDelay()));
     tx.vout.push_back(CTxOut(funding.nValue - fee, CScript() << OP_2 << Bytes(plan.migrationRoot.begin(), plan.migrationRoot.end())));
+    CheckNotSent(tx);
     dip::Buffer msg;
     msg << Params().GetConsensus(0).hashGenesisBlock << CTransaction(tx).GetHash() << funding;
     Bytes sig;
@@ -368,6 +403,47 @@ bool FindPSTBFunding(const PSTBPlanInfo& plan, COutPoint& funding, int& height)
         }
     }
     return found;
+}
+
+bool SpentInMempool(const COutPoint& p)
+{
+    LOCK(mempool.cs);
+    return mempool.mapNextTx.count(p) > 0;
+}
+
+PSTBState GetPSTBState(const PSTBPlanInfo& plan)
+{
+    AssertLockHeld(cs_main);
+    AssertLockHeld(pwalletMain->cs_wallet);
+    bool released = false, pending = false;
+    for (const COutPoint& p : plan.inputs) {
+        const CCoins* coins = pcoinsTip->AccessCoins(p.hash);
+        if (coins && coins->IsAvailable(p.n)) {
+            if (SpentInMempool(p)) pending = true;
+            continue;
+        }
+        // Spent in the chain: by the plan's sweep or by another transaction.
+        bool sweep = false;
+        for (const auto& item : pwalletMain->mapWallet) {
+            const CWalletTx& wtx = item.second;
+            if (wtx.GetDepthInMainChain() <= 0) continue;
+            for (const CTxIn& txin : wtx.tx->vin)
+                if (txin.prevout == p) sweep = IsSweep(plan, *wtx.tx);
+        }
+        if (!sweep) return PSTBState::CANCELLED;
+        released = true;
+    }
+    return released ? PSTBState::RELEASED : pending ? PSTBState::PENDING : PSTBState::OPEN;
+}
+
+const char* PSTBStateName(PSTBState state)
+{
+    switch (state) {
+    case PSTBState::PENDING: return "pending";
+    case PSTBState::RELEASED: return "released";
+    case PSTBState::CANCELLED: return "cancelled";
+    default: return "open";
+    }
 }
 
 namespace {
@@ -428,7 +504,8 @@ UniValue pstbrelease(const JSONRPCRequest& request)
             "signed template, then the migration key signs. The one output pays all the legacy\n"
             "coins to the migration key's own P2MR address; spend them from there with sendp2mr.\n"
             "The fee is the commitment value. The transaction is not broadcast. Each call uses\n"
-            "one more SHRINCS signature.\n"
+            "one more SHRINCS signature. Refused while a transaction that spends the plan's coins\n"
+            "is in the wallet or the mempool.\n"
             + HelpRequiringPassphrase() + "\n"
             "\nArguments:\n"
             "1. plan       (string, required) plan id from pstbprepare\n"
@@ -470,7 +547,10 @@ UniValue listpstbplans(const JSONRPCRequest& request)
         throw std::runtime_error(
             "listpstbplans\n"
             "\nList the wallet's PSTB plans with the funding this wallet knows about.\n"
-            "\nResult: [{plan, address, amount, locktime, inputs, input_total, funding, funding_height}]\n");
+            "\nResult: [{plan, address, amount, locktime, inputs, input_total, migration_root, stateful,\n"
+            "          status, funding, funding_height}]\n"
+            "status: open, pending (a spend of the legacy coins waits in the mempool), released (the\n"
+            "plan's sweep confirmed) or cancelled (a legacy coin was spent by another transaction).\n");
     LOCK2(cs_main, pwalletMain->cs_wallet);
     UniValue result(UniValue::VARR);
     for (const PSTBPlanInfo& info : ListPSTBPlans()) {
@@ -483,6 +563,9 @@ UniValue listpstbplans(const JSONRPCRequest& request)
         for (const COutPoint& p : info.inputs) ins.push_back(p.hash.GetHex() + ":" + std::to_string(p.n));
         o.pushKV("inputs", ins);
         o.pushKV("input_total", ValueFromAmount(info.inputTotal));
+        o.pushKV("migration_root", HexStr(info.migrationRoot.begin(), info.migrationRoot.end()));
+        o.pushKV("stateful", info.stateful);
+        o.pushKV("status", PSTBStateName(GetPSTBState(info)));
         COutPoint funding;
         int height = 0;
         if (FindPSTBFunding(info, funding, height)) {
@@ -506,5 +589,6 @@ void RegisterPSTBRPCCommands(CRPCTable& t)
 {
     for (const CRPCCommand& c : commands) t.appendCommand(c.name, &c);
     AddLoadHook(RelockPSTB);
+    SetOutputRule(NoLegacyOutputs);
 }
 } // namespace dipwallet

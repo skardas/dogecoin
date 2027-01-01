@@ -17,6 +17,7 @@
 #include "wallet/dipwallet.h"
 #include "wallet/wallet.h"
 
+#include <algorithm>
 #include <map>
 
 #include <QApplication>
@@ -44,13 +45,35 @@ const char* POLICY_NAMES[] = {
     QT_TRANSLATE_NOOP("P2MRDialog", "C: Falcon-1024"),
     QT_TRANSLATE_NOOP("P2MRDialog", "D: SHRINCS and Falcon-1024"),
 };
+
+// A stable order: receive, change, then PSTB migration keys; each by policy
+// and seed index.
+int PurposeRank(const std::string& purpose)
+{
+    return purpose == "receive" ? 0 : purpose == "change" ? 1 : 2;
+}
+
+bool RowOrder(const dipwallet::Entry& a, const dipwallet::Entry& b)
+{
+    const int ra = PurposeRank(a.purpose), rb = PurposeRank(b.purpose);
+    if (ra != rb) return ra < rb;
+    if (a.policy != b.policy) return a.policy < b.policy;
+    if (a.seedIndex != b.seedIndex) return a.seedIndex < b.seedIndex;
+    return a.Root() < b.Root();
+}
+
+QString RootHex(const uint256& root)
+{
+    // Same byte order as listp2mraddresses.
+    return QString::fromStdString(HexStr(root.begin(), root.end()));
+}
 } // namespace
 
 P2MRDialog::P2MRDialog(WalletModel* _model, QWidget* parent)
     : QDialog(parent), model(_model)
 {
     setWindowTitle(tr("Post-quantum (P2MR) addresses"));
-    resize(980, 420);
+    resize(1000, 420);
 
     policy = new QComboBox(this);
     for (const char* name : POLICY_NAMES) policy->addItem(tr(name));
@@ -80,7 +103,10 @@ P2MRDialog::P2MRDialog(WalletModel* _model, QWidget* parent)
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->verticalHeader()->hide();
     table->horizontalHeader()->setStretchLastSection(true);
-    table->setColumnWidth(ADDRESS, 470);
+    table->setColumnWidth(ADDRESS, 500);
+    table->setColumnWidth(POLICY, 60);
+    table->setColumnWidth(PURPOSE, 120);
+    table->setColumnWidth(STATEFUL, 100);
     table->setColumnWidth(AMOUNT, 160);
 
     QHBoxLayout* top = new QHBoxLayout();
@@ -141,6 +167,7 @@ void P2MRDialog::refresh()
         haveSeed = dipseed::HaveSeed();
         account = dipseed::Account();
         entries = dipwallet::ListEntries();
+        std::sort(entries.begin(), entries.end(), RowOrder);
         for (const dipwallet::Unspent& u : dipwallet::ListUnspent(1, false)) confirmed += u.txout.nValue;
         for (const dipwallet::Unspent& u : dipwallet::ListUnspent(0, true)) {
             uint256 root;
@@ -159,24 +186,50 @@ void P2MRDialog::refresh()
 
     const int unit = model && model->getOptionsModel() ? model->getOptionsModel()->getDisplayUnit() : BitcoinUnits::BTC;
     CAmount total = 0;
+    const QString selected = selectedRoot();
     table->setRowCount(0);
     for (const dipwallet::Entry& e : entries) {
         const uint256 root = e.Root();
         const int row = table->rowCount();
         table->insertRow(row);
         const QString address = e.purpose == "receive" ? QString::fromStdString(dipwallet::EncodeAddress(root))
-                                                       : QString::fromStdString(root.GetHex());
+                                                       : RootHex(root);
         const CAmount amount = unspent.count(root) ? unspent[root] : 0;
         total += amount;
         QString left = "-";
         if (e.UsesStateful()) left = QString::number(e.nextCounter >= 9 ? 0 : 9 - (int)e.nextCounter);
-        table->setItem(row, ADDRESS, new QTableWidgetItem(address));
+        QTableWidgetItem* item = new QTableWidgetItem(address);
+        item->setData(Qt::UserRole, RootHex(root));
+        item->setToolTip(e.purpose == "receive" ? tr("%1\nroot %2").arg(address, RootHex(root)) : tr("root %1").arg(address));
+        table->setItem(row, ADDRESS, item);
         table->setItem(row, POLICY, new QTableWidgetItem(QString::fromStdString(e.policy)));
         table->setItem(row, PURPOSE, new QTableWidgetItem(QString::fromStdString(e.purpose)));
         table->setItem(row, STATEFUL, new QTableWidgetItem(left));
         table->setItem(row, AMOUNT, new QTableWidgetItem(BitcoinUnits::formatWithUnit(unit, amount)));
     }
     balance->setText(tr("P2MR unspent: %1").arg(BitcoinUnits::formatWithUnit(unit, total)));
+    selectRoot(selected);
+}
+
+QString P2MRDialog::selectedRoot() const
+{
+    const QList<QTableWidgetItem*> items = table->selectedItems();
+    if (items.isEmpty()) return QString();
+    const QTableWidgetItem* item = table->item(items.first()->row(), ADDRESS);
+    return item ? item->data(Qt::UserRole).toString() : QString();
+}
+
+void P2MRDialog::selectRoot(const QString& root)
+{
+    if (root.isEmpty()) return;
+    for (int row = 0; row < table->rowCount(); ++row) {
+        QTableWidgetItem* item = table->item(row, ADDRESS);
+        if (item && item->data(Qt::UserRole).toString() == root) {
+            table->selectRow(row);
+            table->scrollToItem(item);
+            return;
+        }
+    }
 }
 
 void P2MRDialog::updateStateful(int index)
@@ -205,7 +258,7 @@ void P2MRDialog::newAddress()
         return;
     }
     refresh();
-    table->selectRow(table->rowCount() - 1);
+    selectRoot(RootHex(entry.Root()));
     QMessageBox::information(this, windowTitle(),
                              tr("New address created. Back up your wallet: the post-quantum keys are derived "
                                 "from new wallet keys."));
@@ -215,7 +268,8 @@ void P2MRDialog::copyAddress()
 {
     const QList<QTableWidgetItem*> selected = table->selectedItems();
     if (selected.isEmpty()) return;
-    GUIUtil::setClipboard(table->item(selected.first()->row(), ADDRESS)->text());
+    const QTableWidgetItem* item = table->item(selected.first()->row(), ADDRESS);
+    if (item) GUIUtil::setClipboard(item->text());
 }
 
 namespace {
@@ -343,14 +397,16 @@ void P2MRDialog::sendCoins()
     if (!model) return;
     const int unit = model->getOptionsModel() ? model->getOptionsModel()->getDisplayUnit() : BitcoinUnits::BTC;
     CAmount available = 0;
+    std::string legacyRule; // why P2PKH outputs are refused now, if they are
     {
         LOCK2(cs_main, pwalletMain->cs_wallet);
         for (const dipwallet::Unspent& u : dipwallet::ListUnspent(1, false)) available += u.txout.nValue;
+        legacyRule = dipwallet::CheckOutput(GetScriptForDestination(CKeyID()));
     }
     QDialog dlg(this);
     dlg.setWindowTitle(tr("Send from P2MR"));
     QLineEdit* payTo = new QLineEdit(&dlg);
-    payTo->setPlaceholderText(tr("P2MR or Dogecoin address"));
+    payTo->setPlaceholderText(legacyRule.empty() ? tr("P2MR or Dogecoin address") : tr("P2MR address"));
     payTo->setValidator(new BitcoinAddressEntryValidator(&dlg));
     payTo->setFont(GUIUtil::fixedPitchFont());
     BitcoinAmountField* amount = new BitcoinAmountField(&dlg);
@@ -358,8 +414,10 @@ void P2MRDialog::sendCoins()
     QFormLayout* form = new QFormLayout();
     form->addRow(tr("Pay to:"), payTo);
     form->addRow(tr("Amount:"), amount);
-    QLabel* note = new QLabel(tr("Available: %1 in confirmed P2MR coins. Change goes to a new policy B address.")
-                                  .arg(BitcoinUnits::formatWithUnit(unit, available)), &dlg);
+    QString noteText = tr("Available: %1 in confirmed P2MR coins. Change goes to a new policy B address.")
+                           .arg(BitcoinUnits::formatWithUnit(unit, available));
+    if (!legacyRule.empty()) noteText += " " + QString::fromStdString(legacyRule);
+    QLabel* note = new QLabel(noteText, &dlg);
     note->setWordWrap(true);
     QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
     buttons->button(QDialogButtonBox::Ok)->setText(tr("&Send"));

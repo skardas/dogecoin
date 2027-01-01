@@ -34,6 +34,8 @@ private Q_SLOTS:
     void sendCoins();
 
 private:
+    QString selectedRoot() const;
+    void selectRoot(const QString& root);
     WalletModel* model;
     QComboBox* policy;
     QCheckBox* stateful;

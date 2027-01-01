@@ -137,6 +137,9 @@ try:
     node.walletpassphrase("pw", 60)
     total = sum(u["amount"] for u in tracked)
     expect_error(lambda: node.sendp2mr({dest: total}), "Insufficient P2MR funds")
+    # Refused before a change key or a signature position is used.
+    expect_error(lambda: node.sendp2mr({dest: Decimal("0.00001")}), "dust")
+    assert len(node.listp2mraddresses()) == keys
     sent = node.sendp2mr({dest: Decimal("5")})
     tx = node.decoderawtransaction(sent["hex"])
     spent = {(v["txid"], v["vout"]) for v in tx["vin"]}

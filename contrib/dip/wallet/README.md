@@ -114,6 +114,11 @@ It selects the largest coins first, sizes the fee for the stateless witness
 - `Insufficient P2MR funds`: the confirmed P2MR coins do not cover the
   amount and fee.
 - `walletpassphrase`: an encrypted wallet must be unlocked.
+- `dust` or `-maxtxfee`: an amount is too small, or the fee is too high.
+- `From block <H_S> new P2PKH outputs are not allowed`: from the PSTB height
+  pay P2MR addresses only.
+
+These checks run before a change key or a stateful position is used.
 
 ## 5. Spending with raw transactions
 
@@ -351,7 +356,11 @@ height H_S at least N blocks later). N is 10 on regtest, 144 on testnet and
 In the GUI, File > Migrate legacy coins (PSTB)... does the same steps. The
 top line shows the phase and how many blocks are left. Each plan is a row
 with its legacy coins, commitment and status: waiting for funding, funded
-(release from block X), ready to release, refund available, or done. The
+(release from block X), ready to release, refund available, sent (waiting
+for confirmation), done, or cancelled (a legacy coin was spent by another
+transaction). The box under the table shows the selected plan in full: plan
+id, commitment address, migration key and its address, stateful or
+stateless, legacy coins and funding. The
 New plan lists the confirmed
 legacy coins (all ticked) and the commitment, which is also the sweep fee;
 it signs the legacy inputs. Fund
@@ -361,11 +370,15 @@ key. The dialog finds only funding that this wallet sent; for funding by a
 sponsor, use `pstbrelease` with the outpoint. Release asks you to
 confirm the amount and the fee. Release and Refund
 sign and broadcast; the buttons are enabled only when the result is valid in the
-next block. The status is computed from block heights, so no signature is
+next block, and stay disabled while a release or refund waits for
+confirmation. The status is computed from block heights, so no signature is
 spent to check it. `listpstbplans` lists the same plans in the console.
 
 The RPCs do not broadcast. Each call signs again, so with a stateful release
-key every call uses a new position (check `stateful_remaining`). The sweep
+key every call uses a new position (check `stateful_remaining`). A call is
+refused (`Already sent`) without signing while a transaction that spends the
+plan's coins is in the wallet or the mempool. `listpstbplans` shows each
+plan's `status`: open, pending, released or cancelled. The sweep
 and refund outputs are ordinary wallet P2MR coins, spendable with
 `sendp2mr`. Errors you may see: `not protected yet` (before H_C),
 `commitment` (the outpoint is not this plan's commitment) and `Unknown PSTB

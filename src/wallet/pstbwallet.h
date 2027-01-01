@@ -23,6 +23,8 @@ struct PSTBPlanInfo {
     uint32_t locktime = 0;   // H_S - 1
     std::vector<COutPoint> inputs;
     CAmount inputTotal = 0;
+    uint256 migrationRoot;   // the sweep and the refund pay OP_2 <migrationRoot>
+    bool stateful = false;   // the migration key may sign statefully
     CScript Script() const { return CScript() << OP_2 << std::vector<unsigned char>(root.begin(), root.end()); }
 };
 
@@ -36,6 +38,15 @@ CMutableTransaction RefundPSTB(const uint256& id, const COutPoint& funding, CAmo
 // An unspent output paying the plan's commitment that this wallet knows
 // about; height is 0 while it is unconfirmed.
 bool FindPSTBFunding(const PSTBPlanInfo& plan, COutPoint& funding, int& height);
+
+// What happened to the plan's legacy coins: OPEN (all unspent), PENDING (a
+// spend waits in the mempool), RELEASED (the plan's sweep confirmed) or
+// CANCELLED (a legacy coin was spent by another transaction).
+enum class PSTBState { OPEN, PENDING, RELEASED, CANCELLED };
+PSTBState GetPSTBState(const PSTBPlanInfo& plan);
+const char* PSTBStateName(PSTBState state);
+// True if an unconfirmed transaction in the mempool spends `p`.
+bool SpentInMempool(const COutPoint& p);
 } // namespace dipwallet
 
 #endif

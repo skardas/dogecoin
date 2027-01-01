@@ -63,6 +63,21 @@ try:
     expect_error(lambda: node.pstbrelease("00" * 32, commit(p1)), "Unknown PSTB plan")
     expect_error(lambda: node.pstbrelease(p1["plan"], commit(p1), {dest: 1}), "")  # no chosen outputs
 
+    # Plan 4 is cancelled: its legacy coin is spent by another transaction before H_S.
+    status = lambda p: [x for x in node.listpstbplans() if x["plan"] == p["plan"]][0]["status"]
+    a5 = node.getnewaddress()
+    t5 = fund(node, {a5: Decimal("4")})
+    node.generate(1)
+    n5 = [o["n"] for o in node.getrawtransaction(t5, 1)["vout"] if o["scriptPubKey"].get("addresses") == [a5]][0]
+    p4 = node.pstbprepare(["%s:%d" % (t5, n5)], Decimal("1"))
+    assert status(p4) == "open"
+    node.lockunspent(True, [{"txid": t5, "vout": n5}])
+    other = node.signrawtransaction(node.createrawtransaction([{"txid": t5, "vout": n5}], {node.getnewaddress(): Decimal("3.9")}))
+    node.sendrawtransaction(other["hex"])
+    assert status(p4) == "pending"
+    node.generate(1)
+    assert status(p4) == "cancelled" and status(p1) == "open", node.listpstbplans()
+
     # Sweep shape: 0x81 legacy signatures made at prepare, and exactly one output
     # that hands all the coins to the plan's migration key.
     d = node.decoderawtransaction(early["hex"])
@@ -102,7 +117,12 @@ try:
     export("release", r3["hex"])
     s1 = node.sendrawtransaction(r1["hex"])
     s3 = node.sendrawtransaction(r3["hex"])
+    # A second release of a sent plan is refused before it signs.
+    expect_error(lambda: node.pstbrelease(p1["plan"], commit(p1)), "Already sent, waiting for confirmation")
+    assert status(p1) == "pending"
     node.generatetoaddress(1, dest)
+    assert status(p1) == "released" and status(p3) == "released" and status(p2) == "open"
+    assert status(p4) == "cancelled"
     assert node.getblockcount() == 130 and node.getrawmempool() == []
     assert node.getrawtransaction(s1, 1)["confirmations"] == 1
     assert node.getrawtransaction(s3, 1)["confirmations"] == 1
@@ -111,6 +131,14 @@ try:
     assert moved[s1]["purpose"] == "pstb-migration" and moved[s1]["amount"] == Decimal("12"), moved
     entry = [e for e in node.listp2mraddresses() if e["purpose"] == "pstb-migration" and e["stateful"]][0]
     assert entry["stateful_remaining"] == 7, entry  # two releases of plan 1 used two positions
+    plan1 = [x for x in node.listpstbplans() if x["plan"] == p1["plan"]][0]
+    assert plan1["stateful"] and plan1["migration_root"] == p1["migration_root"] == entry["root"], plan1
+
+    # From H_S sendp2mr refuses new P2PKH outputs before it signs.
+    expect_error(lambda: node.sendp2mr({node.getnewaddress(): Decimal("1")}),
+                 "From block 130 new P2PKH outputs are not allowed. Send to a P2MR address.")
+    again = [e for e in node.listp2mraddresses() if e["root"] == entry["root"]][0]
+    assert again["stateful_remaining"] == 7, again
 
     # Plan 2 is refunded instead: 300 blocks after the commitment confirmed at 120.
     rf = node.pstbrefund(p2["plan"], commit(p2), Decimal("0.01"))
