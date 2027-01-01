@@ -102,6 +102,20 @@ identifies the first failure reported by that engine.
   shared coin, refunded at 420 and 425) and `refund-overlapping-plan`. The
   audit also checks these links.
 
+## Legacy key coverage (wallet policy)
+
+[coverage/pstb-coverage.json](coverage/pstb-coverage.json) holds synthetic
+cases for Legacy Key Migration Safety: does a migration cover every known
+coin of the same legacy key (both P2PKH address forms), was the key already
+exposed, what is the group status, and how are many coins split into sweeps.
+It is in its own folder because it is not a transaction vector file. There
+are no real keys: public keys come from fixed test seeds, outpoints are
+hashes of labels. The rules are listed in the file's `rules` object.
+`python3 -B wallet-vectors/coverage/coverage.py` recomputes every expected
+value with the standard library only. Core (`lkms_tests`) and DogeGo must reproduce all
+of them. These are wallet rules only: nodes still accept every
+consensus-valid sweep, also one that leaves coins of its key behind.
+
 The P2MR examples were signed with the Go test harness and the PSTB
 chain with the Core wallet. Both nodes independently validate the spends. This
 suite does not establish exhaustive wallet, network or code coverage.

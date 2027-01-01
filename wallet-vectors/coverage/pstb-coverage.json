@@ -1,0 +1,5829 @@
+{
+ "version": 1,
+ "description": "Legacy Key Migration Safety (LKMS) wallet fixtures. Synthetic: no real keys, no real coins. Wallet policy only; nodes accept every consensus-valid sweep. Check with coverage.py.",
+ "network": {
+  "name": "regtest",
+  "p2pkh_version": 111
+ },
+ "rules": {
+  "key_seed": "secret = SHA256('lkms-fixture/' || seed) as a big-endian integer mod n; key_id = hex of the 33-byte compressed public key; addresses = [P2PKH(compressed), P2PKH(uncompressed)]",
+  "address_only": "key 'addr:<address>': the public key is unknown, so coverage and exposure are unknown",
+  "covered": "a coin is covered if it is an input of at least one active plan; each outpoint counts once",
+  "total": "all known coins of the key except conflicted ones and unconfirmed spends by a transaction that is not an active plan",
+  "uncovered_reason": "first match of: excluded, unconfirmed, locked_by_user, watch_only (no signer), not_in_plan",
+  "coverage_status": "unknown if not synced, rescan incomplete, pruned history or public key unknown; else incomplete if any coin is uncovered; else complete. Group: unknown > incomplete > complete",
+  "exposure_status": "known_exposed if any evidence (never cleared); else unknown if history incomplete, public key unknown, not synced, rescan incomplete or pruned; else no_known_exposure",
+  "covered_by_other_plans": "covered coins of the key that are in no target plan (the group's plans, else target_plans, else all active plans)",
+  "immature_coinbase": "coinbase coin with (tip + 1) - height < coinbase_maturity",
+  "coverage_percent": "floor(100 * covered_amount / total_amount) over all keys; 100 if total_amount is 0",
+  "eligible": "coins of keys with a known public key that are confirmed, not pending, not conflicted, not covered, not excluded, not locked by the user and not watch-only without a signer; sorted by (height, txid display hex, vout)",
+  "chosen_funding": "usable = unspent, confirmed, height >= commit_height, and every legacy coin of the batch confirmed below that height (input_not_older if a confirmed funding fails only this). The user's chosen usable funding, else the oldest ready one (tip + 1 >= max(activation_height, height + delay)), else the oldest usable one; ties by outpoint",
+  "group_status": "first match: cancelled; completed (every sweep confirmed); conflicted; reorg_pending; partially_released (a sweep confirmed or in the mempool); awaiting_funding (coverage incomplete or a remaining batch without a chosen funding); awaiting_maturity (a chosen funding not mature or activation not reached); awaiting_coinbase_maturity; awaiting_maturity (coverage unknown); ready",
+  "group_status_note": "group_status is the lifecycle word only. A group can be ready and still blocked (template_missing, signing_capacity, fee_limit); auto release needs release_ready",
+  "blocking_reasons": "in this order: not_synced, scan_incomplete, pruned_history, pubkey_unknown, coverage_incomplete, coverage_unknown, no_group, cancelled, conflicted, reorg_pending, nothing_to_release, batch_unfunded, funding_immature, activation_not_reached, coinbase_immature, input_not_older, template_missing, signing_capacity, fee_limit. release_ready is true only when the list is empty",
+  "batch_fee": "fee = legacy inputs + chosen funding - output value; fee_limit if above the group's max_fee",
+  "weight": "4 * (4 + CS(n+1) + sum(input bytes) + 41 + 1 + 43 + 4) + 2 + n + release_witness_bytes",
+  "partition": "greedy over eligible coins in order: add while weight <= max_weight, release_cost + n <= max_cost and n * input_sigops_cost <= max_sigops_cost; else start a new batch",
+  "est_fee": "max(min_commitment, ceil(fee_rate * vsize / 1000), ceil(fee_rate * refund_vsize / 1000) + dust); refund_vsize = ceil((4 * 94 + 2 + release_witness_bytes) / 4); fee_rate in koinu per 1000 vbytes",
+  "group_id": "SHA256(legacy outpoints sorted by (txid display hex, vout), each as 32-byte txid in wire order || 4-byte little-endian vout, then the 32-byte migration root as shown in hex); shown as hex. Deterministic, not random",
+  "synthetic": "coin i: txid = SHA256('lkms-utxo/' || decimal i) hex, vout = i mod 3, height = 1 + (i * 7919) mod 5000, value = 1e8 + i, uncompressed if i mod 5 == 0"
+ },
+ "keys": {
+  "k1": {
+   "seed": "k1",
+   "key_id": "03b2c39be1c87be2a0be7d664e8450def2cdd54467c54956473896c674a09bac61",
+   "pubkey_uncompressed": "04b2c39be1c87be2a0be7d664e8450def2cdd54467c54956473896c674a09bac61aea5b346b057cb2cf34f3969a54a3aa21c1785651579989ee2006e9cc13b4419",
+   "addresses": [
+    "mnR1ZnnZ6LvD5WMSmAkuVEMEuHGJFkftCj",
+    "miXsZvUYWvPTyiDSjS1uqGfnn349Gy3dj2"
+   ]
+  },
+  "k2": {
+   "seed": "k2",
+   "key_id": "029e9130721b8ed491c8271ab460b09de0afbef876be92487d8982d9fe96bd185d",
+   "pubkey_uncompressed": "049e9130721b8ed491c8271ab460b09de0afbef876be92487d8982d9fe96bd185d632de239d238c46722d1d8706fc48535f61dc8d2594d15da9ed20a08ad90bbe6",
+   "addresses": [
+    "mq1LJdLBEpn3vHg8GEiy4pXgBsPdJsRXLc",
+    "mr9MtBvPC2Tpoq8UeJWT746TLizhAmS4Qt"
+   ]
+  },
+  "k3": {
+   "seed": "k3",
+   "key_id": "033a34500fafe972e5ce2aca0f714fcfcbdf3abaa7fdf763196622a9300acf89ba",
+   "pubkey_uncompressed": "043a34500fafe972e5ce2aca0f714fcfcbdf3abaa7fdf763196622a9300acf89ba4ab9d9d0a78fa64b01b16b306155872063c4e2771c538bed13c5d174048cc86f",
+   "addresses": [
+    "my4YyxzZ3B46ymKanDwjmKGw33W913khxr",
+    "mff5qjCL27NYRzb7nePzoNaTjeWtRoS8Ws"
+   ]
+  },
+  "k4": {
+   "seed": "k4",
+   "key_id": "038e6aea7c85b361aff708cce74677d1da24df8b890e3eb4d3ca2d30e1160f5c4c",
+   "pubkey_uncompressed": "048e6aea7c85b361aff708cce74677d1da24df8b890e3eb4d3ca2d30e1160f5c4c0c7695babe958b7d753b729fffcd3224510094f7d5862ab375d82e5b9e1152e9",
+   "addresses": [
+    "mm49Y4wRJSJpX6kiz41cr2CG42LRvvb1K1",
+    "mvi4Uz6NwG1e3V4S7ZQjq4EuzbdGZJguSf"
+   ]
+  },
+  "k5": {
+   "seed": "k5",
+   "key_id": "02df65484ba31b765f81a6e6a7d53a24d30ac63f24b75bb2ae439f5f6103968eba",
+   "pubkey_uncompressed": "04df65484ba31b765f81a6e6a7d53a24d30ac63f24b75bb2ae439f5f6103968ebab056d507750652f2f978a1eeab8fe60db6e2d8ee24680c4b609ce3659988e21c",
+   "addresses": [
+    "mrAE8Q5PxvMhAg65Y54okLyaJX2e2532Aw",
+    "mkKkCZ3NV7J5YGsYE4gWUGM1bEuosBs2Gc"
+   ]
+  }
+ },
+ "batch_params": {
+  "regtest_stateless": {
+   "max_weight": 399999,
+   "max_cost": 40000,
+   "release_cost": 750,
+   "release_witness_bytes": 5864,
+   "max_sigops_cost": 16000,
+   "input_sigops_cost": 0,
+   "input_bytes_compressed": 149,
+   "input_bytes_uncompressed": 181,
+   "fee_rate": 1000000,
+   "min_commitment": 1000000,
+   "dust": 1000000
+  },
+  "regtest_stateful": {
+   "max_weight": 399999,
+   "max_cost": 40000,
+   "release_cost": 200,
+   "release_witness_bytes": 747,
+   "max_sigops_cost": 16000,
+   "input_sigops_cost": 0,
+   "input_bytes_compressed": 149,
+   "input_bytes_uncompressed": 181,
+   "fee_rate": 1000000,
+   "min_commitment": 1000000,
+   "dust": 1000000
+  },
+  "small_weight": {
+   "max_weight": 8757,
+   "max_cost": 40000,
+   "release_cost": 750,
+   "release_witness_bytes": 5864,
+   "max_sigops_cost": 16000,
+   "input_sigops_cost": 0,
+   "input_bytes_compressed": 149,
+   "input_bytes_uncompressed": 181,
+   "fee_rate": 1000000,
+   "min_commitment": 1000000,
+   "dust": 1000000
+  },
+  "small_weight_stateful": {
+   "max_weight": 8757,
+   "max_cost": 40000,
+   "release_cost": 200,
+   "release_witness_bytes": 747,
+   "max_sigops_cost": 16000,
+   "input_sigops_cost": 0,
+   "input_bytes_compressed": 149,
+   "input_bytes_uncompressed": 181,
+   "fee_rate": 1000000,
+   "min_commitment": 1000000,
+   "dust": 1000000
+  },
+  "small_cost": {
+   "max_weight": 399999,
+   "max_cost": 753,
+   "release_cost": 750,
+   "release_witness_bytes": 5864,
+   "max_sigops_cost": 16000,
+   "input_sigops_cost": 0,
+   "input_bytes_compressed": 149,
+   "input_bytes_uncompressed": 181,
+   "fee_rate": 1000000,
+   "min_commitment": 1000000,
+   "dust": 1000000
+  }
+ },
+ "cases": [
+  {
+   "name": "single_key_single_utxo_ready",
+   "note": "One legacy key with one coin in one batch. The chosen funding is mature: the group is ready.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k1",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "d6d5309215c31fe4da2b14208c491c0bd706e6558f7ce9e9e3ab9ad89e5d79fe:0",
+     "key": "k1",
+     "form": "compressed",
+     "value": 500000000,
+     "height": 120,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "p1",
+     "inputs": [
+      "d6d5309215c31fe4da2b14208c491c0bd706e6558f7ce9e9e3ab9ad89e5d79fe:0"
+     ],
+     "active": true
+    }
+   ],
+   "group": {
+    "batches": [
+     {
+      "plan_id": "p1",
+      "fundings": [
+       {
+        "outpoint": "3324d3bfc8e84b86ce3a9c3f276930a58ef63df95c56fb4ea3b4a1b85da1f590:0",
+        "amount": 100000000,
+        "height": 121,
+        "state": "unspent"
+       }
+      ],
+      "output_value": 500000000,
+      "sweep": null,
+      "template_valid": true
+     }
+    ]
+   },
+   "batch_params": "regtest_stateless",
+   "expected": {
+    "keys": [
+     {
+      "key_id": "03b2c39be1c87be2a0be7d664e8450def2cdd54467c54956473896c674a09bac61",
+      "addresses": [
+       "mnR1ZnnZ6LvD5WMSmAkuVEMEuHGJFkftCj",
+       "miXsZvUYWvPTyiDSjS1uqGfnn349Gy3dj2"
+      ],
+      "coverage_status": "complete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 1,
+      "total_amount": 500000000,
+      "covered_utxos": 1,
+      "covered_amount": 500000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "complete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 1,
+     "covered_utxos": 1,
+     "uncovered_utxos": 0,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "complete",
+     "coverage_percent": 100,
+     "total_batches": 1,
+     "funded_batches": 1,
+     "mature_batches": 1,
+     "ready_batches": 1,
+     "group_status": "ready",
+     "release_ready": true,
+     "blocking_reasons": []
+    },
+    "batches": [
+     {
+      "plan_id": "p1",
+      "chosen_funding": "3324d3bfc8e84b86ce3a9c3f276930a58ef63df95c56fb4ea3b4a1b85da1f590:0",
+      "funded": true,
+      "mature": true,
+      "ready": true,
+      "fee": 100000000
+     }
+    ],
+    "eligible": [],
+    "partition": []
+   }
+  },
+  {
+   "name": "single_key_multi_utxo_incomplete",
+   "note": "The plan covers one of three coins of the key. Two coins are not in any plan.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k1",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "4d4b0687ba1ba4b16e7c457af963e26b62b10a3a245efb49a33e45b3073f5fc2:0",
+     "key": "k1",
+     "form": "compressed",
+     "value": 500000000,
+     "height": 120,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "4d4b0687ba1ba4b16e7c457af963e26b62b10a3a245efb49a33e45b3073f5fc2:1",
+     "key": "k1",
+     "form": "compressed",
+     "value": 200000000,
+     "height": 125,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "4d4b0687ba1ba4b16e7c457af963e26b62b10a3a245efb49a33e45b3073f5fc2:2",
+     "key": "k1",
+     "form": "compressed",
+     "value": 300000000,
+     "height": 122,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "p1",
+     "inputs": [
+      "4d4b0687ba1ba4b16e7c457af963e26b62b10a3a245efb49a33e45b3073f5fc2:0"
+     ],
+     "active": true
+    }
+   ],
+   "group": {
+    "batches": [
+     {
+      "plan_id": "p1",
+      "fundings": [
+       {
+        "outpoint": "2f8c0844d8932c27dcdfcac82922b6c90a47857eb53191f7c11e1e68221d77cb:0",
+        "amount": 100000000,
+        "height": 126,
+        "state": "unspent"
+       }
+      ],
+      "output_value": 500000000,
+      "sweep": null,
+      "template_valid": true
+     }
+    ]
+   },
+   "batch_params": "regtest_stateless",
+   "expected": {
+    "keys": [
+     {
+      "key_id": "03b2c39be1c87be2a0be7d664e8450def2cdd54467c54956473896c674a09bac61",
+      "addresses": [
+       "mnR1ZnnZ6LvD5WMSmAkuVEMEuHGJFkftCj",
+       "miXsZvUYWvPTyiDSjS1uqGfnn349Gy3dj2"
+      ],
+      "coverage_status": "incomplete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 3,
+      "total_amount": 1000000000,
+      "covered_utxos": 1,
+      "covered_amount": 500000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [
+       {
+        "outpoint": "4d4b0687ba1ba4b16e7c457af963e26b62b10a3a245efb49a33e45b3073f5fc2:2",
+        "amount": 300000000,
+        "reason": "not_in_plan"
+       },
+       {
+        "outpoint": "4d4b0687ba1ba4b16e7c457af963e26b62b10a3a245efb49a33e45b3073f5fc2:1",
+        "amount": 200000000,
+        "reason": "not_in_plan"
+       }
+      ],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "incomplete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 3,
+     "covered_utxos": 1,
+     "uncovered_utxos": 2,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "incomplete",
+     "coverage_percent": 50,
+     "total_batches": 1,
+     "funded_batches": 1,
+     "mature_batches": 1,
+     "ready_batches": 1,
+     "group_status": "awaiting_funding",
+     "release_ready": false,
+     "blocking_reasons": [
+      "coverage_incomplete"
+     ]
+    },
+    "batches": [
+     {
+      "plan_id": "p1",
+      "chosen_funding": "2f8c0844d8932c27dcdfcac82922b6c90a47857eb53191f7c11e1e68221d77cb:0",
+      "funded": true,
+      "mature": true,
+      "ready": true,
+      "fee": 100000000
+     }
+    ],
+    "eligible": [
+     "4d4b0687ba1ba4b16e7c457af963e26b62b10a3a245efb49a33e45b3073f5fc2:2",
+     "4d4b0687ba1ba4b16e7c457af963e26b62b10a3a245efb49a33e45b3073f5fc2:1"
+    ],
+    "partition": [
+     {
+      "outpoints": [
+       "4d4b0687ba1ba4b16e7c457af963e26b62b10a3a245efb49a33e45b3073f5fc2:2",
+       "4d4b0687ba1ba4b16e7c457af963e26b62b10a3a245efb49a33e45b3073f5fc2:1"
+      ],
+      "legacy_total": 500000000,
+      "weight": 7436,
+      "vsize": 1859,
+      "cost": 752,
+      "est_fee": 2561000
+     }
+    ]
+   }
+  },
+  {
+   "name": "two_keys_complete_waiting",
+   "note": "Two keys, all coins in one batch. The funding is 5 blocks old: it must wait N = 10 blocks.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k1",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    },
+    {
+     "ref": "k2",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "15a8119a12c5e6c19defa322ea51734711baef77f4d673638da5c76e921bef53:0",
+     "key": "k1",
+     "form": "compressed",
+     "value": 400000000,
+     "height": 200,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "15a8119a12c5e6c19defa322ea51734711baef77f4d673638da5c76e921bef53:1",
+     "key": "k2",
+     "form": "compressed",
+     "value": 600000000,
+     "height": 201,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "15a8119a12c5e6c19defa322ea51734711baef77f4d673638da5c76e921bef53:2",
+     "key": "k2",
+     "form": "compressed",
+     "value": 100000000,
+     "height": 199,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "p1",
+     "inputs": [
+      "15a8119a12c5e6c19defa322ea51734711baef77f4d673638da5c76e921bef53:0",
+      "15a8119a12c5e6c19defa322ea51734711baef77f4d673638da5c76e921bef53:1",
+      "15a8119a12c5e6c19defa322ea51734711baef77f4d673638da5c76e921bef53:2"
+     ],
+     "active": true
+    }
+   ],
+   "group": {
+    "batches": [
+     {
+      "plan_id": "p1",
+      "fundings": [
+       {
+        "outpoint": "66659fdcce120db07a36e4cdbcc6b6784a1f73757c95be2050215428a8a4d475:0",
+        "amount": 100000000,
+        "height": 296,
+        "state": "unspent"
+       }
+      ],
+      "output_value": 1100000000,
+      "sweep": null,
+      "template_valid": true
+     }
+    ]
+   },
+   "expected": {
+    "keys": [
+     {
+      "key_id": "03b2c39be1c87be2a0be7d664e8450def2cdd54467c54956473896c674a09bac61",
+      "addresses": [
+       "mnR1ZnnZ6LvD5WMSmAkuVEMEuHGJFkftCj",
+       "miXsZvUYWvPTyiDSjS1uqGfnn349Gy3dj2"
+      ],
+      "coverage_status": "complete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 1,
+      "total_amount": 400000000,
+      "covered_utxos": 1,
+      "covered_amount": 400000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     },
+     {
+      "key_id": "029e9130721b8ed491c8271ab460b09de0afbef876be92487d8982d9fe96bd185d",
+      "addresses": [
+       "mq1LJdLBEpn3vHg8GEiy4pXgBsPdJsRXLc",
+       "mr9MtBvPC2Tpoq8UeJWT746TLizhAmS4Qt"
+      ],
+      "coverage_status": "complete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 2,
+      "total_amount": 700000000,
+      "covered_utxos": 2,
+      "covered_amount": 700000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "complete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 2,
+     "total_utxos": 3,
+     "covered_utxos": 3,
+     "uncovered_utxos": 0,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "complete",
+     "coverage_percent": 100,
+     "total_batches": 1,
+     "funded_batches": 1,
+     "mature_batches": 0,
+     "ready_batches": 0,
+     "group_status": "awaiting_maturity",
+     "release_ready": false,
+     "blocking_reasons": [
+      "funding_immature"
+     ]
+    },
+    "batches": [
+     {
+      "plan_id": "p1",
+      "chosen_funding": "66659fdcce120db07a36e4cdbcc6b6784a1f73757c95be2050215428a8a4d475:0",
+      "funded": true,
+      "mature": false,
+      "ready": false,
+      "fee": 100000000
+     }
+    ],
+    "eligible": []
+   }
+  },
+  {
+   "name": "compressed_and_uncompressed_incomplete",
+   "note": "The key has coins on both P2PKH addresses. The plan covers only the compressed one.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k3",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "ee6aeba0785f8c2b6918cdf5588bb400ed73134d501a399da87fcfe845fd714a:0",
+     "key": "k3",
+     "form": "compressed",
+     "value": 200000000,
+     "height": 150,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "ee6aeba0785f8c2b6918cdf5588bb400ed73134d501a399da87fcfe845fd714a:1",
+     "key": "k3",
+     "form": "uncompressed",
+     "value": 300000000,
+     "height": 151,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "e03d2985ecc6e2f3be45d52825a0860c1ebac34c03f7127258c10a82e0430a88:0",
+     "key": "k3",
+     "form": "uncompressed",
+     "value": 100000000,
+     "height": 152,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "p1",
+     "inputs": [
+      "ee6aeba0785f8c2b6918cdf5588bb400ed73134d501a399da87fcfe845fd714a:0"
+     ],
+     "active": true
+    }
+   ],
+   "batch_params": "regtest_stateless",
+   "expected": {
+    "keys": [
+     {
+      "key_id": "033a34500fafe972e5ce2aca0f714fcfcbdf3abaa7fdf763196622a9300acf89ba",
+      "addresses": [
+       "my4YyxzZ3B46ymKanDwjmKGw33W913khxr",
+       "mff5qjCL27NYRzb7nePzoNaTjeWtRoS8Ws"
+      ],
+      "coverage_status": "incomplete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 3,
+      "total_amount": 600000000,
+      "covered_utxos": 1,
+      "covered_amount": 200000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [
+       {
+        "outpoint": "ee6aeba0785f8c2b6918cdf5588bb400ed73134d501a399da87fcfe845fd714a:1",
+        "amount": 300000000,
+        "reason": "not_in_plan"
+       },
+       {
+        "outpoint": "e03d2985ecc6e2f3be45d52825a0860c1ebac34c03f7127258c10a82e0430a88:0",
+        "amount": 100000000,
+        "reason": "not_in_plan"
+       }
+      ],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "incomplete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 3,
+     "covered_utxos": 1,
+     "uncovered_utxos": 2,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "incomplete",
+     "coverage_percent": 33,
+     "total_batches": 0,
+     "funded_batches": 0,
+     "mature_batches": 0,
+     "ready_batches": 0,
+     "group_status": null,
+     "release_ready": false,
+     "blocking_reasons": [
+      "coverage_incomplete",
+      "no_group"
+     ]
+    },
+    "eligible": [
+     "ee6aeba0785f8c2b6918cdf5588bb400ed73134d501a399da87fcfe845fd714a:1",
+     "e03d2985ecc6e2f3be45d52825a0860c1ebac34c03f7127258c10a82e0430a88:0"
+    ],
+    "partition": [
+     {
+      "outpoints": [
+       "ee6aeba0785f8c2b6918cdf5588bb400ed73134d501a399da87fcfe845fd714a:1",
+       "e03d2985ecc6e2f3be45d52825a0860c1ebac34c03f7127258c10a82e0430a88:0"
+      ],
+      "legacy_total": 400000000,
+      "weight": 7692,
+      "vsize": 1923,
+      "cost": 752,
+      "est_fee": 2561000
+     }
+    ]
+   }
+  },
+  {
+   "name": "compressed_and_uncompressed_complete",
+   "note": "Both address forms of the key are in one batch.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k3",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "ee6aeba0785f8c2b6918cdf5588bb400ed73134d501a399da87fcfe845fd714a:0",
+     "key": "k3",
+     "form": "compressed",
+     "value": 200000000,
+     "height": 150,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "ee6aeba0785f8c2b6918cdf5588bb400ed73134d501a399da87fcfe845fd714a:1",
+     "key": "k3",
+     "form": "uncompressed",
+     "value": 300000000,
+     "height": 151,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "p1",
+     "inputs": [
+      "ee6aeba0785f8c2b6918cdf5588bb400ed73134d501a399da87fcfe845fd714a:0",
+      "ee6aeba0785f8c2b6918cdf5588bb400ed73134d501a399da87fcfe845fd714a:1"
+     ],
+     "active": true
+    }
+   ],
+   "group": {
+    "batches": [
+     {
+      "plan_id": "p1",
+      "fundings": [
+       {
+        "outpoint": "54e64ebd8ec217d4288de066bdd4f049400d84df384e1ce146ee8fb9d3db4e70:0",
+        "amount": 100000000,
+        "height": 160,
+        "state": "unspent"
+       }
+      ],
+      "output_value": 500000000,
+      "sweep": null,
+      "template_valid": true
+     }
+    ]
+   },
+   "expected": {
+    "keys": [
+     {
+      "key_id": "033a34500fafe972e5ce2aca0f714fcfcbdf3abaa7fdf763196622a9300acf89ba",
+      "addresses": [
+       "my4YyxzZ3B46ymKanDwjmKGw33W913khxr",
+       "mff5qjCL27NYRzb7nePzoNaTjeWtRoS8Ws"
+      ],
+      "coverage_status": "complete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 2,
+      "total_amount": 500000000,
+      "covered_utxos": 2,
+      "covered_amount": 500000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "complete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 2,
+     "covered_utxos": 2,
+     "uncovered_utxos": 0,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "complete",
+     "coverage_percent": 100,
+     "total_batches": 1,
+     "funded_batches": 1,
+     "mature_batches": 1,
+     "ready_batches": 1,
+     "group_status": "ready",
+     "release_ready": true,
+     "blocking_reasons": []
+    },
+    "batches": [
+     {
+      "plan_id": "p1",
+      "chosen_funding": "54e64ebd8ec217d4288de066bdd4f049400d84df384e1ce146ee8fb9d3db4e70:0",
+      "funded": true,
+      "mature": true,
+      "ready": true,
+      "fee": 100000000
+     }
+    ],
+    "eligible": []
+   }
+  },
+  {
+   "name": "not_synced_unknown",
+   "note": "The node is still syncing. Coverage and exposure are unknown, never complete.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": false,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k1",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "d6d5309215c31fe4da2b14208c491c0bd706e6558f7ce9e9e3ab9ad89e5d79fe:0",
+     "key": "k1",
+     "form": "compressed",
+     "value": 500000000,
+     "height": 120,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "p1",
+     "inputs": [
+      "d6d5309215c31fe4da2b14208c491c0bd706e6558f7ce9e9e3ab9ad89e5d79fe:0"
+     ],
+     "active": true
+    }
+   ],
+   "group": {
+    "batches": [
+     {
+      "plan_id": "p1",
+      "fundings": [
+       {
+        "outpoint": "3324d3bfc8e84b86ce3a9c3f276930a58ef63df95c56fb4ea3b4a1b85da1f590:0",
+        "amount": 100000000,
+        "height": 121,
+        "state": "unspent"
+       }
+      ],
+      "output_value": 500000000,
+      "sweep": null,
+      "template_valid": true
+     }
+    ]
+   },
+   "expected": {
+    "keys": [
+     {
+      "key_id": "03b2c39be1c87be2a0be7d664e8450def2cdd54467c54956473896c674a09bac61",
+      "addresses": [
+       "mnR1ZnnZ6LvD5WMSmAkuVEMEuHGJFkftCj",
+       "miXsZvUYWvPTyiDSjS1uqGfnn349Gy3dj2"
+      ],
+      "coverage_status": "unknown",
+      "exposure_status": "unknown",
+      "first_exposed_txid": null,
+      "total_utxos": 1,
+      "total_amount": 500000000,
+      "covered_utxos": 1,
+      "covered_amount": 500000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": false,
+      "unknown_reasons": [
+       "not_synced"
+      ]
+     }
+    ],
+    "coverage_status": "unknown",
+    "exposure_status": "unknown",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 1,
+     "covered_utxos": 1,
+     "uncovered_utxos": 0,
+     "exposure_status": "unknown",
+     "coverage_status": "unknown",
+     "coverage_percent": 100,
+     "total_batches": 1,
+     "funded_batches": 1,
+     "mature_batches": 1,
+     "ready_batches": 1,
+     "group_status": "awaiting_maturity",
+     "release_ready": false,
+     "blocking_reasons": [
+      "not_synced",
+      "coverage_unknown"
+     ]
+    },
+    "batches": [
+     {
+      "plan_id": "p1",
+      "chosen_funding": "3324d3bfc8e84b86ce3a9c3f276930a58ef63df95c56fb4ea3b4a1b85da1f590:0",
+      "funded": true,
+      "mature": true,
+      "ready": true,
+      "fee": 100000000
+     }
+    ],
+    "eligible": []
+   }
+  },
+  {
+   "name": "rescan_incomplete_unknown",
+   "note": "A rescan is still running: coins may be missing.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": false,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k1",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "d6d5309215c31fe4da2b14208c491c0bd706e6558f7ce9e9e3ab9ad89e5d79fe:0",
+     "key": "k1",
+     "form": "compressed",
+     "value": 500000000,
+     "height": 120,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "p1",
+     "inputs": [
+      "d6d5309215c31fe4da2b14208c491c0bd706e6558f7ce9e9e3ab9ad89e5d79fe:0"
+     ],
+     "active": true
+    }
+   ],
+   "expected": {
+    "keys": [
+     {
+      "key_id": "03b2c39be1c87be2a0be7d664e8450def2cdd54467c54956473896c674a09bac61",
+      "addresses": [
+       "mnR1ZnnZ6LvD5WMSmAkuVEMEuHGJFkftCj",
+       "miXsZvUYWvPTyiDSjS1uqGfnn349Gy3dj2"
+      ],
+      "coverage_status": "unknown",
+      "exposure_status": "unknown",
+      "first_exposed_txid": null,
+      "total_utxos": 1,
+      "total_amount": 500000000,
+      "covered_utxos": 1,
+      "covered_amount": 500000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": false,
+      "unknown_reasons": [
+       "scan_incomplete"
+      ]
+     }
+    ],
+    "coverage_status": "unknown",
+    "exposure_status": "unknown",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 1,
+     "covered_utxos": 1,
+     "uncovered_utxos": 0,
+     "exposure_status": "unknown",
+     "coverage_status": "unknown",
+     "coverage_percent": 100,
+     "total_batches": 0,
+     "funded_batches": 0,
+     "mature_batches": 0,
+     "ready_batches": 0,
+     "group_status": null,
+     "release_ready": false,
+     "blocking_reasons": [
+      "scan_incomplete",
+      "coverage_unknown",
+      "no_group"
+     ]
+    },
+    "eligible": []
+   }
+  },
+  {
+   "name": "pruned_history_unknown",
+   "note": "The node pruned blocks below the wallet birth: coins and exposure may be hidden.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": true
+   },
+   "keys": [
+    {
+     "ref": "k1",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "d6d5309215c31fe4da2b14208c491c0bd706e6558f7ce9e9e3ab9ad89e5d79fe:0",
+     "key": "k1",
+     "form": "compressed",
+     "value": 500000000,
+     "height": 120,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "p1",
+     "inputs": [
+      "d6d5309215c31fe4da2b14208c491c0bd706e6558f7ce9e9e3ab9ad89e5d79fe:0"
+     ],
+     "active": true
+    }
+   ],
+   "expected": {
+    "keys": [
+     {
+      "key_id": "03b2c39be1c87be2a0be7d664e8450def2cdd54467c54956473896c674a09bac61",
+      "addresses": [
+       "mnR1ZnnZ6LvD5WMSmAkuVEMEuHGJFkftCj",
+       "miXsZvUYWvPTyiDSjS1uqGfnn349Gy3dj2"
+      ],
+      "coverage_status": "unknown",
+      "exposure_status": "unknown",
+      "first_exposed_txid": null,
+      "total_utxos": 1,
+      "total_amount": 500000000,
+      "covered_utxos": 1,
+      "covered_amount": 500000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": false,
+      "unknown_reasons": [
+       "pruned_history"
+      ]
+     }
+    ],
+    "coverage_status": "unknown",
+    "exposure_status": "unknown",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 1,
+     "covered_utxos": 1,
+     "uncovered_utxos": 0,
+     "exposure_status": "unknown",
+     "coverage_status": "unknown",
+     "coverage_percent": 100,
+     "total_batches": 0,
+     "funded_batches": 0,
+     "mature_batches": 0,
+     "ready_batches": 0,
+     "group_status": null,
+     "release_ready": false,
+     "blocking_reasons": [
+      "pruned_history",
+      "coverage_unknown",
+      "no_group"
+     ]
+    },
+    "eligible": []
+   }
+  },
+  {
+   "name": "address_only_watch_key",
+   "note": "A watch-only address without a public key. The other address form cannot be derived, so coverage is unknown.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "addr:n2xHVxqd1aqnmjKxDH2yjgyu9727pTW4p1",
+     "pubkey_known": false,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "d9a941bffab94e2c56615f5e614668c6d902c9c6cf7b75951fecb8ac56981ecd:0",
+     "key": "addr:n2xHVxqd1aqnmjKxDH2yjgyu9727pTW4p1",
+     "form": "compressed",
+     "value": 100000000,
+     "height": 140,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": true,
+     "signer": "none",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [],
+   "expected": {
+    "keys": [
+     {
+      "key_id": "addr:n2xHVxqd1aqnmjKxDH2yjgyu9727pTW4p1",
+      "addresses": [
+       "n2xHVxqd1aqnmjKxDH2yjgyu9727pTW4p1"
+      ],
+      "coverage_status": "unknown",
+      "exposure_status": "unknown",
+      "first_exposed_txid": null,
+      "total_utxos": 1,
+      "total_amount": 100000000,
+      "covered_utxos": 0,
+      "covered_amount": 0,
+      "covered_by_other_plans": 0,
+      "uncovered": [
+       {
+        "outpoint": "d9a941bffab94e2c56615f5e614668c6d902c9c6cf7b75951fecb8ac56981ecd:0",
+        "amount": 100000000,
+        "reason": "watch_only"
+       }
+      ],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [
+       "d9a941bffab94e2c56615f5e614668c6d902c9c6cf7b75951fecb8ac56981ecd:0"
+      ],
+      "scan_complete": false,
+      "unknown_reasons": [
+       "pubkey_unknown"
+      ]
+     }
+    ],
+    "coverage_status": "unknown",
+    "exposure_status": "unknown",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 1,
+     "covered_utxos": 0,
+     "uncovered_utxos": 1,
+     "exposure_status": "unknown",
+     "coverage_status": "unknown",
+     "coverage_percent": 0,
+     "total_batches": 0,
+     "funded_batches": 0,
+     "mature_batches": 0,
+     "ready_batches": 0,
+     "group_status": null,
+     "release_ready": false,
+     "blocking_reasons": [
+      "pubkey_unknown",
+      "coverage_unknown",
+      "no_group"
+     ]
+    },
+    "eligible": []
+   }
+  },
+  {
+   "name": "watch_only_without_signer",
+   "note": "The wallet knows the public key but holds no signer for one coin: it stays uncovered.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k4",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "6e6630a22d458e2f54854d295198f0ca81d1c0c2d2adcee64fb5166426ef74dd:0",
+     "key": "k4",
+     "form": "compressed",
+     "value": 200000000,
+     "height": 141,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "6e6630a22d458e2f54854d295198f0ca81d1c0c2d2adcee64fb5166426ef74dd:1",
+     "key": "k4",
+     "form": "compressed",
+     "value": 100000000,
+     "height": 142,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": true,
+     "signer": "none",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "p1",
+     "inputs": [
+      "6e6630a22d458e2f54854d295198f0ca81d1c0c2d2adcee64fb5166426ef74dd:0"
+     ],
+     "active": true
+    }
+   ],
+   "batch_params": "regtest_stateless",
+   "expected": {
+    "keys": [
+     {
+      "key_id": "038e6aea7c85b361aff708cce74677d1da24df8b890e3eb4d3ca2d30e1160f5c4c",
+      "addresses": [
+       "mm49Y4wRJSJpX6kiz41cr2CG42LRvvb1K1",
+       "mvi4Uz6NwG1e3V4S7ZQjq4EuzbdGZJguSf"
+      ],
+      "coverage_status": "incomplete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 2,
+      "total_amount": 300000000,
+      "covered_utxos": 1,
+      "covered_amount": 200000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [
+       {
+        "outpoint": "6e6630a22d458e2f54854d295198f0ca81d1c0c2d2adcee64fb5166426ef74dd:1",
+        "amount": 100000000,
+        "reason": "watch_only"
+       }
+      ],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [
+       "6e6630a22d458e2f54854d295198f0ca81d1c0c2d2adcee64fb5166426ef74dd:1"
+      ],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "incomplete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 2,
+     "covered_utxos": 1,
+     "uncovered_utxos": 1,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "incomplete",
+     "coverage_percent": 66,
+     "total_batches": 0,
+     "funded_batches": 0,
+     "mature_batches": 0,
+     "ready_batches": 0,
+     "group_status": null,
+     "release_ready": false,
+     "blocking_reasons": [
+      "coverage_incomplete",
+      "no_group"
+     ]
+    },
+    "eligible": [],
+    "partition": []
+   }
+  },
+  {
+   "name": "watch_only_external_signer",
+   "note": "Watch-only coins with an external signer path are eligible and can be covered.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k4",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "6e6630a22d458e2f54854d295198f0ca81d1c0c2d2adcee64fb5166426ef74dd:0",
+     "key": "k4",
+     "form": "compressed",
+     "value": 200000000,
+     "height": 141,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": true,
+     "signer": "external",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "6e6630a22d458e2f54854d295198f0ca81d1c0c2d2adcee64fb5166426ef74dd:1",
+     "key": "k4",
+     "form": "compressed",
+     "value": 100000000,
+     "height": 142,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": true,
+     "signer": "external",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "p1",
+     "inputs": [
+      "6e6630a22d458e2f54854d295198f0ca81d1c0c2d2adcee64fb5166426ef74dd:0",
+      "6e6630a22d458e2f54854d295198f0ca81d1c0c2d2adcee64fb5166426ef74dd:1"
+     ],
+     "active": true
+    }
+   ],
+   "group": {
+    "batches": [
+     {
+      "plan_id": "p1",
+      "fundings": [
+       {
+        "outpoint": "980387f420e566a5d16ce0dc0a58d975098a10842cec88a5ed29f26096f03d0f:0",
+        "amount": 100000000,
+        "height": 150,
+        "state": "unspent"
+       }
+      ],
+      "output_value": 300000000,
+      "sweep": null,
+      "template_valid": true
+     }
+    ]
+   },
+   "expected": {
+    "keys": [
+     {
+      "key_id": "038e6aea7c85b361aff708cce74677d1da24df8b890e3eb4d3ca2d30e1160f5c4c",
+      "addresses": [
+       "mm49Y4wRJSJpX6kiz41cr2CG42LRvvb1K1",
+       "mvi4Uz6NwG1e3V4S7ZQjq4EuzbdGZJguSf"
+      ],
+      "coverage_status": "complete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 2,
+      "total_amount": 300000000,
+      "covered_utxos": 2,
+      "covered_amount": 300000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "complete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 2,
+     "covered_utxos": 2,
+     "uncovered_utxos": 0,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "complete",
+     "coverage_percent": 100,
+     "total_batches": 1,
+     "funded_batches": 1,
+     "mature_batches": 1,
+     "ready_batches": 1,
+     "group_status": "ready",
+     "release_ready": true,
+     "blocking_reasons": []
+    },
+    "batches": [
+     {
+      "plan_id": "p1",
+      "chosen_funding": "980387f420e566a5d16ce0dc0a58d975098a10842cec88a5ed29f26096f03d0f:0",
+      "funded": true,
+      "mature": true,
+      "ready": true,
+      "fee": 100000000
+     }
+    ],
+    "eligible": []
+   }
+  },
+  {
+   "name": "immature_coinbase_in_plan",
+   "note": "A coinbase coin in the batch matures at 310 (60 blocks). The funding is mature already.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k5",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "bddc1ffb6d438990ce66c46ac2d2e2aa6340c22910ecb2e32c53b72ce64b546b:0",
+     "key": "k5",
+     "form": "compressed",
+     "value": 1000000000,
+     "height": 250,
+     "coinbase": true,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "bbc2dcfd39fdcf73feb607269e5f5b5992e8e6040d368f6aeeb3959d2f53d025:0",
+     "key": "k5",
+     "form": "compressed",
+     "value": 100000000,
+     "height": 240,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "p1",
+     "inputs": [
+      "bbc2dcfd39fdcf73feb607269e5f5b5992e8e6040d368f6aeeb3959d2f53d025:0",
+      "bddc1ffb6d438990ce66c46ac2d2e2aa6340c22910ecb2e32c53b72ce64b546b:0"
+     ],
+     "active": true
+    }
+   ],
+   "group": {
+    "batches": [
+     {
+      "plan_id": "p1",
+      "fundings": [
+       {
+        "outpoint": "7c4dc6789a2ba4a06c857eedfc290f1cb4f5ea67ddcbe42cc44708bb7fedc76c:0",
+        "amount": 100000000,
+        "height": 280,
+        "state": "unspent"
+       }
+      ],
+      "output_value": 1100000000,
+      "sweep": null,
+      "template_valid": true
+     }
+    ]
+   },
+   "expected": {
+    "keys": [
+     {
+      "key_id": "02df65484ba31b765f81a6e6a7d53a24d30ac63f24b75bb2ae439f5f6103968eba",
+      "addresses": [
+       "mrAE8Q5PxvMhAg65Y54okLyaJX2e2532Aw",
+       "mkKkCZ3NV7J5YGsYE4gWUGM1bEuosBs2Gc"
+      ],
+      "coverage_status": "complete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 2,
+      "total_amount": 1100000000,
+      "covered_utxos": 2,
+      "covered_amount": 1100000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [],
+      "immature_coinbase": [
+       "bddc1ffb6d438990ce66c46ac2d2e2aa6340c22910ecb2e32c53b72ce64b546b:0"
+      ],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "complete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 2,
+     "covered_utxos": 2,
+     "uncovered_utxos": 0,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "complete",
+     "coverage_percent": 100,
+     "total_batches": 1,
+     "funded_batches": 1,
+     "mature_batches": 1,
+     "ready_batches": 0,
+     "group_status": "awaiting_coinbase_maturity",
+     "release_ready": false,
+     "blocking_reasons": [
+      "coinbase_immature"
+     ]
+    },
+    "batches": [
+     {
+      "plan_id": "p1",
+      "chosen_funding": "7c4dc6789a2ba4a06c857eedfc290f1cb4f5ea67ddcbe42cc44708bb7fedc76c:0",
+      "funded": true,
+      "mature": true,
+      "ready": false,
+      "fee": 100000000
+     }
+    ],
+    "eligible": []
+   }
+  },
+  {
+   "name": "immature_coinbase_uncovered",
+   "note": "An immature coinbase coin is a future coin: it must be covered too, and it is eligible.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k5",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "bddc1ffb6d438990ce66c46ac2d2e2aa6340c22910ecb2e32c53b72ce64b546b:0",
+     "key": "k5",
+     "form": "compressed",
+     "value": 1000000000,
+     "height": 250,
+     "coinbase": true,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "bbc2dcfd39fdcf73feb607269e5f5b5992e8e6040d368f6aeeb3959d2f53d025:0",
+     "key": "k5",
+     "form": "compressed",
+     "value": 100000000,
+     "height": 240,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "p1",
+     "inputs": [
+      "bbc2dcfd39fdcf73feb607269e5f5b5992e8e6040d368f6aeeb3959d2f53d025:0"
+     ],
+     "active": true
+    }
+   ],
+   "batch_params": "regtest_stateless",
+   "expected": {
+    "keys": [
+     {
+      "key_id": "02df65484ba31b765f81a6e6a7d53a24d30ac63f24b75bb2ae439f5f6103968eba",
+      "addresses": [
+       "mrAE8Q5PxvMhAg65Y54okLyaJX2e2532Aw",
+       "mkKkCZ3NV7J5YGsYE4gWUGM1bEuosBs2Gc"
+      ],
+      "coverage_status": "incomplete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 2,
+      "total_amount": 1100000000,
+      "covered_utxos": 1,
+      "covered_amount": 100000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [
+       {
+        "outpoint": "bddc1ffb6d438990ce66c46ac2d2e2aa6340c22910ecb2e32c53b72ce64b546b:0",
+        "amount": 1000000000,
+        "reason": "not_in_plan"
+       }
+      ],
+      "immature_coinbase": [
+       "bddc1ffb6d438990ce66c46ac2d2e2aa6340c22910ecb2e32c53b72ce64b546b:0"
+      ],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "incomplete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 2,
+     "covered_utxos": 1,
+     "uncovered_utxos": 1,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "incomplete",
+     "coverage_percent": 9,
+     "total_batches": 0,
+     "funded_batches": 0,
+     "mature_batches": 0,
+     "ready_batches": 0,
+     "group_status": null,
+     "release_ready": false,
+     "blocking_reasons": [
+      "coverage_incomplete",
+      "no_group"
+     ]
+    },
+    "eligible": [
+     "bddc1ffb6d438990ce66c46ac2d2e2aa6340c22910ecb2e32c53b72ce64b546b:0"
+    ],
+    "partition": [
+     {
+      "outpoints": [
+       "bddc1ffb6d438990ce66c46ac2d2e2aa6340c22910ecb2e32c53b72ce64b546b:0"
+      ],
+      "legacy_total": 1000000000,
+      "weight": 6839,
+      "vsize": 1710,
+      "cost": 751,
+      "est_fee": 2561000
+     }
+    ]
+   }
+  },
+  {
+   "name": "manually_locked_coin",
+   "note": "A coin locked by the user (lockunspent) is never added automatically. It is reported separately.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k1",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "acfcc57868f8d7ca0491f544e5d3e3de5f17807f97e4858b195fb7864a0a2916:0",
+     "key": "k1",
+     "form": "compressed",
+     "value": 100000000,
+     "height": 130,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "acfcc57868f8d7ca0491f544e5d3e3de5f17807f97e4858b195fb7864a0a2916:1",
+     "key": "k1",
+     "form": "compressed",
+     "value": 200000000,
+     "height": 131,
+     "coinbase": false,
+     "user_locked": true,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "p1",
+     "inputs": [
+      "acfcc57868f8d7ca0491f544e5d3e3de5f17807f97e4858b195fb7864a0a2916:0"
+     ],
+     "active": true
+    }
+   ],
+   "batch_params": "regtest_stateless",
+   "expected": {
+    "keys": [
+     {
+      "key_id": "03b2c39be1c87be2a0be7d664e8450def2cdd54467c54956473896c674a09bac61",
+      "addresses": [
+       "mnR1ZnnZ6LvD5WMSmAkuVEMEuHGJFkftCj",
+       "miXsZvUYWvPTyiDSjS1uqGfnn349Gy3dj2"
+      ],
+      "coverage_status": "incomplete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 2,
+      "total_amount": 300000000,
+      "covered_utxos": 1,
+      "covered_amount": 100000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [
+       {
+        "outpoint": "acfcc57868f8d7ca0491f544e5d3e3de5f17807f97e4858b195fb7864a0a2916:1",
+        "amount": 200000000,
+        "reason": "locked_by_user"
+       }
+      ],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [
+       "acfcc57868f8d7ca0491f544e5d3e3de5f17807f97e4858b195fb7864a0a2916:1"
+      ],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "incomplete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 2,
+     "covered_utxos": 1,
+     "uncovered_utxos": 1,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "incomplete",
+     "coverage_percent": 33,
+     "total_batches": 0,
+     "funded_batches": 0,
+     "mature_batches": 0,
+     "ready_batches": 0,
+     "group_status": null,
+     "release_ready": false,
+     "blocking_reasons": [
+      "coverage_incomplete",
+      "no_group"
+     ]
+    },
+    "eligible": [],
+    "partition": []
+   }
+  },
+  {
+   "name": "overlapping_plans_counted_once",
+   "note": "Two plans share a coin (alternative templates). Each coin counts once. The target plan p1 covers two coins; one more is only in p2.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k2",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "6fe79cff525d94b835276df9a2eb58d542a395a78f463261bc85cbed94e87078:0",
+     "key": "k2",
+     "form": "compressed",
+     "value": 100000000,
+     "height": 160,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "6fe79cff525d94b835276df9a2eb58d542a395a78f463261bc85cbed94e87078:1",
+     "key": "k2",
+     "form": "compressed",
+     "value": 100000000,
+     "height": 161,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "6fe79cff525d94b835276df9a2eb58d542a395a78f463261bc85cbed94e87078:2",
+     "key": "k2",
+     "form": "compressed",
+     "value": 100000000,
+     "height": 162,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "p1",
+     "inputs": [
+      "6fe79cff525d94b835276df9a2eb58d542a395a78f463261bc85cbed94e87078:0",
+      "6fe79cff525d94b835276df9a2eb58d542a395a78f463261bc85cbed94e87078:1"
+     ],
+     "active": true
+    },
+    {
+     "id": "p2",
+     "inputs": [
+      "6fe79cff525d94b835276df9a2eb58d542a395a78f463261bc85cbed94e87078:1",
+      "6fe79cff525d94b835276df9a2eb58d542a395a78f463261bc85cbed94e87078:2"
+     ],
+     "active": true
+    },
+    {
+     "id": "p3",
+     "inputs": [
+      "6fe79cff525d94b835276df9a2eb58d542a395a78f463261bc85cbed94e87078:2"
+     ],
+     "active": false
+    }
+   ],
+   "target_plans": [
+    "p1"
+   ],
+   "expected": {
+    "keys": [
+     {
+      "key_id": "029e9130721b8ed491c8271ab460b09de0afbef876be92487d8982d9fe96bd185d",
+      "addresses": [
+       "mq1LJdLBEpn3vHg8GEiy4pXgBsPdJsRXLc",
+       "mr9MtBvPC2Tpoq8UeJWT746TLizhAmS4Qt"
+      ],
+      "coverage_status": "complete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 3,
+      "total_amount": 300000000,
+      "covered_utxos": 3,
+      "covered_amount": 300000000,
+      "covered_by_other_plans": 1,
+      "uncovered": [],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "complete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 3,
+     "covered_utxos": 3,
+     "uncovered_utxos": 0,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "complete",
+     "coverage_percent": 100,
+     "total_batches": 0,
+     "funded_batches": 0,
+     "mature_batches": 0,
+     "ready_batches": 0,
+     "group_status": null,
+     "release_ready": false,
+     "blocking_reasons": [
+      "no_group"
+     ]
+    },
+    "eligible": []
+   }
+  },
+  {
+   "name": "same_template_several_fundings",
+   "note": "One batch with several commitment outputs. The oldest ready one is chosen; unconfirmed, too-early (before H_C) and spent ones are skipped.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k1",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "d6d5309215c31fe4da2b14208c491c0bd706e6558f7ce9e9e3ab9ad89e5d79fe:0",
+     "key": "k1",
+     "form": "compressed",
+     "value": 500000000,
+     "height": 120,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "p1",
+     "inputs": [
+      "d6d5309215c31fe4da2b14208c491c0bd706e6558f7ce9e9e3ab9ad89e5d79fe:0"
+     ],
+     "active": true
+    }
+   ],
+   "group": {
+    "batches": [
+     {
+      "plan_id": "p1",
+      "fundings": [
+       {
+        "outpoint": "cd8422a2514804aefdc500425c8ed40dcfa72c9f7f5b37a005795a6c89bac222:0",
+        "amount": 100000000,
+        "height": 150,
+        "state": "unspent"
+       },
+       {
+        "outpoint": "dfa0d389f68ac0f61475dd10a4c405714cbc71f85fac6f8d2f1e952fe93dcbda:0",
+        "amount": 200000000,
+        "height": 295,
+        "state": "unspent"
+       },
+       {
+        "outpoint": "7acc0e27126ae1d14a4ddb7cc7fa06de95be92e5a373769af76737aa44951dc5:0",
+        "amount": 50000000,
+        "height": 0,
+        "state": "unspent"
+       },
+       {
+        "outpoint": "563fd7294d2e142e16e159d2d1a5179d742f04e2a367e93f85d809afb693eb25:0",
+        "amount": 300000000,
+        "height": 100,
+        "state": "unspent"
+       },
+       {
+        "outpoint": "108adfc2ef47eb7598e2e6d2db6018744dc23a816e936e35ec8783fba15c1c59:0",
+        "amount": 100000000,
+        "height": 140,
+        "state": "spent_refund"
+       }
+      ],
+      "output_value": 500000000,
+      "sweep": null,
+      "template_valid": true
+     }
+    ]
+   },
+   "expected": {
+    "keys": [
+     {
+      "key_id": "03b2c39be1c87be2a0be7d664e8450def2cdd54467c54956473896c674a09bac61",
+      "addresses": [
+       "mnR1ZnnZ6LvD5WMSmAkuVEMEuHGJFkftCj",
+       "miXsZvUYWvPTyiDSjS1uqGfnn349Gy3dj2"
+      ],
+      "coverage_status": "complete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 1,
+      "total_amount": 500000000,
+      "covered_utxos": 1,
+      "covered_amount": 500000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "complete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 1,
+     "covered_utxos": 1,
+     "uncovered_utxos": 0,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "complete",
+     "coverage_percent": 100,
+     "total_batches": 1,
+     "funded_batches": 1,
+     "mature_batches": 1,
+     "ready_batches": 1,
+     "group_status": "ready",
+     "release_ready": true,
+     "blocking_reasons": []
+    },
+    "batches": [
+     {
+      "plan_id": "p1",
+      "chosen_funding": "cd8422a2514804aefdc500425c8ed40dcfa72c9f7f5b37a005795a6c89bac222:0",
+      "funded": true,
+      "mature": true,
+      "ready": true,
+      "fee": 100000000
+     }
+    ],
+    "eligible": []
+   }
+  },
+  {
+   "name": "alternative_funding_chosen_by_user",
+   "note": "The user picked the younger funding: the group waits for it, even though another one is mature.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k1",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "d6d5309215c31fe4da2b14208c491c0bd706e6558f7ce9e9e3ab9ad89e5d79fe:0",
+     "key": "k1",
+     "form": "compressed",
+     "value": 500000000,
+     "height": 120,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "p1",
+     "inputs": [
+      "d6d5309215c31fe4da2b14208c491c0bd706e6558f7ce9e9e3ab9ad89e5d79fe:0"
+     ],
+     "active": true
+    }
+   ],
+   "group": {
+    "batches": [
+     {
+      "plan_id": "p1",
+      "fundings": [
+       {
+        "outpoint": "cd8422a2514804aefdc500425c8ed40dcfa72c9f7f5b37a005795a6c89bac222:0",
+        "amount": 100000000,
+        "height": 150,
+        "state": "unspent"
+       },
+       {
+        "outpoint": "dfa0d389f68ac0f61475dd10a4c405714cbc71f85fac6f8d2f1e952fe93dcbda:0",
+        "amount": 200000000,
+        "height": 295,
+        "state": "unspent",
+        "chosen": true
+       }
+      ],
+      "output_value": 500000000,
+      "sweep": null,
+      "template_valid": true
+     }
+    ]
+   },
+   "expected": {
+    "keys": [
+     {
+      "key_id": "03b2c39be1c87be2a0be7d664e8450def2cdd54467c54956473896c674a09bac61",
+      "addresses": [
+       "mnR1ZnnZ6LvD5WMSmAkuVEMEuHGJFkftCj",
+       "miXsZvUYWvPTyiDSjS1uqGfnn349Gy3dj2"
+      ],
+      "coverage_status": "complete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 1,
+      "total_amount": 500000000,
+      "covered_utxos": 1,
+      "covered_amount": 500000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "complete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 1,
+     "covered_utxos": 1,
+     "uncovered_utxos": 0,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "complete",
+     "coverage_percent": 100,
+     "total_batches": 1,
+     "funded_batches": 1,
+     "mature_batches": 0,
+     "ready_batches": 0,
+     "group_status": "awaiting_maturity",
+     "release_ready": false,
+     "blocking_reasons": [
+      "funding_immature"
+     ]
+    },
+    "batches": [
+     {
+      "plan_id": "p1",
+      "chosen_funding": "dfa0d389f68ac0f61475dd10a4c405714cbc71f85fac6f8d2f1e952fe93dcbda:0",
+      "funded": true,
+      "mature": false,
+      "ready": false,
+      "fee": 200000000
+     }
+    ],
+    "eligible": []
+   }
+  },
+  {
+   "name": "pending_receive_and_spend",
+   "note": "An unconfirmed receive is uncovered (it cannot be in a template yet). An unconfirmed spend by another transaction leaves the count; one by the plan's sweep stays covered.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k1",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "5026fd432c89561a2f393a61168f8a14a4d747eae3760f38fef2943e3df04d4b:0",
+     "key": "k1",
+     "form": "compressed",
+     "value": 100000000,
+     "height": 0,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": "receive",
+     "conflicted": false
+    },
+    {
+     "outpoint": "5026fd432c89561a2f393a61168f8a14a4d747eae3760f38fef2943e3df04d4b:1",
+     "key": "k1",
+     "form": "compressed",
+     "value": 100000000,
+     "height": 170,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": "spend",
+     "conflicted": false
+    },
+    {
+     "outpoint": "5026fd432c89561a2f393a61168f8a14a4d747eae3760f38fef2943e3df04d4b:2",
+     "key": "k1",
+     "form": "compressed",
+     "value": 200000000,
+     "height": 171,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": "spend",
+     "conflicted": false
+    },
+    {
+     "outpoint": "5026fd432c89561a2f393a61168f8a14a4d747eae3760f38fef2943e3df04d4b:3",
+     "key": "k1",
+     "form": "compressed",
+     "value": 300000000,
+     "height": 172,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "p1",
+     "inputs": [
+      "5026fd432c89561a2f393a61168f8a14a4d747eae3760f38fef2943e3df04d4b:2",
+      "5026fd432c89561a2f393a61168f8a14a4d747eae3760f38fef2943e3df04d4b:3"
+     ],
+     "active": true
+    }
+   ],
+   "batch_params": "regtest_stateless",
+   "expected": {
+    "keys": [
+     {
+      "key_id": "03b2c39be1c87be2a0be7d664e8450def2cdd54467c54956473896c674a09bac61",
+      "addresses": [
+       "mnR1ZnnZ6LvD5WMSmAkuVEMEuHGJFkftCj",
+       "miXsZvUYWvPTyiDSjS1uqGfnn349Gy3dj2"
+      ],
+      "coverage_status": "incomplete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 3,
+      "total_amount": 600000000,
+      "covered_utxos": 2,
+      "covered_amount": 500000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [
+       {
+        "outpoint": "5026fd432c89561a2f393a61168f8a14a4d747eae3760f38fef2943e3df04d4b:0",
+        "amount": 100000000,
+        "reason": "unconfirmed"
+       }
+      ],
+      "immature_coinbase": [],
+      "pending": [
+       {
+        "outpoint": "5026fd432c89561a2f393a61168f8a14a4d747eae3760f38fef2943e3df04d4b:0",
+        "kind": "receive"
+       },
+       {
+        "outpoint": "5026fd432c89561a2f393a61168f8a14a4d747eae3760f38fef2943e3df04d4b:1",
+        "kind": "spend"
+       },
+       {
+        "outpoint": "5026fd432c89561a2f393a61168f8a14a4d747eae3760f38fef2943e3df04d4b:2",
+        "kind": "spend"
+       }
+      ],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "incomplete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 3,
+     "covered_utxos": 2,
+     "uncovered_utxos": 1,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "incomplete",
+     "coverage_percent": 83,
+     "total_batches": 0,
+     "funded_batches": 0,
+     "mature_batches": 0,
+     "ready_batches": 0,
+     "group_status": null,
+     "release_ready": false,
+     "blocking_reasons": [
+      "coverage_incomplete",
+      "no_group"
+     ]
+    },
+    "eligible": [],
+    "partition": []
+   }
+  },
+  {
+   "name": "conflicted_coin_ignored",
+   "note": "An output of a conflicted transaction is listed but not counted.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k1",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "b844485edbb4d79181fd2da74940e950fdfc0dd1ead29efed1d5666747e9fc0e:0",
+     "key": "k1",
+     "form": "compressed",
+     "value": 100000000,
+     "height": 0,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": true
+    },
+    {
+     "outpoint": "b844485edbb4d79181fd2da74940e950fdfc0dd1ead29efed1d5666747e9fc0e:1",
+     "key": "k1",
+     "form": "compressed",
+     "value": 100000000,
+     "height": 180,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "p1",
+     "inputs": [
+      "b844485edbb4d79181fd2da74940e950fdfc0dd1ead29efed1d5666747e9fc0e:1"
+     ],
+     "active": true
+    }
+   ],
+   "expected": {
+    "keys": [
+     {
+      "key_id": "03b2c39be1c87be2a0be7d664e8450def2cdd54467c54956473896c674a09bac61",
+      "addresses": [
+       "mnR1ZnnZ6LvD5WMSmAkuVEMEuHGJFkftCj",
+       "miXsZvUYWvPTyiDSjS1uqGfnn349Gy3dj2"
+      ],
+      "coverage_status": "complete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 1,
+      "total_amount": 100000000,
+      "covered_utxos": 1,
+      "covered_amount": 100000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [
+       "b844485edbb4d79181fd2da74940e950fdfc0dd1ead29efed1d5666747e9fc0e:0"
+      ],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "complete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 1,
+     "covered_utxos": 1,
+     "uncovered_utxos": 0,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "complete",
+     "coverage_percent": 100,
+     "total_batches": 0,
+     "funded_batches": 0,
+     "mature_batches": 0,
+     "ready_batches": 0,
+     "group_status": null,
+     "release_ready": false,
+     "blocking_reasons": [
+      "no_group"
+     ]
+    },
+    "eligible": []
+   }
+  },
+  {
+   "name": "excluded_dust_stays_incomplete",
+   "note": "The user explicitly excluded a dust coin with a reason. Coverage stays incomplete and shows the reason.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k2",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "75b16e88b3c4af42780e2648fda06d9f85d79138e0b81469dfc5b864afd55c3e:0",
+     "key": "k2",
+     "form": "compressed",
+     "value": 500000000,
+     "height": 180,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "75b16e88b3c4af42780e2648fda06d9f85d79138e0b81469dfc5b864afd55c3e:1",
+     "key": "k2",
+     "form": "compressed",
+     "value": 50000,
+     "height": 181,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "p1",
+     "inputs": [
+      "75b16e88b3c4af42780e2648fda06d9f85d79138e0b81469dfc5b864afd55c3e:0"
+     ],
+     "active": true
+    }
+   ],
+   "exclusions": [
+    {
+     "outpoint": "75b16e88b3c4af42780e2648fda06d9f85d79138e0b81469dfc5b864afd55c3e:1",
+     "reason": "dust, excluded by the user"
+    }
+   ],
+   "batch_params": "regtest_stateless",
+   "expected": {
+    "keys": [
+     {
+      "key_id": "029e9130721b8ed491c8271ab460b09de0afbef876be92487d8982d9fe96bd185d",
+      "addresses": [
+       "mq1LJdLBEpn3vHg8GEiy4pXgBsPdJsRXLc",
+       "mr9MtBvPC2Tpoq8UeJWT746TLizhAmS4Qt"
+      ],
+      "coverage_status": "incomplete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 2,
+      "total_amount": 500050000,
+      "covered_utxos": 1,
+      "covered_amount": 500000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [
+       {
+        "outpoint": "75b16e88b3c4af42780e2648fda06d9f85d79138e0b81469dfc5b864afd55c3e:1",
+        "amount": 50000,
+        "reason": "excluded",
+        "note": "dust, excluded by the user"
+       }
+      ],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "incomplete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 2,
+     "covered_utxos": 1,
+     "uncovered_utxos": 1,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "incomplete",
+     "coverage_percent": 99,
+     "total_batches": 0,
+     "funded_batches": 0,
+     "mature_batches": 0,
+     "ready_batches": 0,
+     "group_status": null,
+     "release_ready": false,
+     "blocking_reasons": [
+      "coverage_incomplete",
+      "no_group"
+     ]
+    },
+    "eligible": [],
+    "partition": []
+   }
+  },
+  {
+   "name": "known_exposed_key",
+   "note": "A wallet transaction spent from the key, so its public key is on chain. This stays known even after a reorg.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k1",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": [
+      {
+       "txid": "518174d9c0b93097566748318acd97bca3676213c225d151f6bd5874edf11837",
+       "kind": "wallet_spend"
+      },
+      {
+       "txid": "2c4d51075498ff88a504fce6f97e73f6c38e7edff0e66e49769e8d6d319abb81",
+       "kind": "reorged_out"
+      }
+     ]
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "d6d5309215c31fe4da2b14208c491c0bd706e6558f7ce9e9e3ab9ad89e5d79fe:0",
+     "key": "k1",
+     "form": "compressed",
+     "value": 500000000,
+     "height": 120,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "p1",
+     "inputs": [
+      "d6d5309215c31fe4da2b14208c491c0bd706e6558f7ce9e9e3ab9ad89e5d79fe:0"
+     ],
+     "active": true
+    }
+   ],
+   "expected": {
+    "keys": [
+     {
+      "key_id": "03b2c39be1c87be2a0be7d664e8450def2cdd54467c54956473896c674a09bac61",
+      "addresses": [
+       "mnR1ZnnZ6LvD5WMSmAkuVEMEuHGJFkftCj",
+       "miXsZvUYWvPTyiDSjS1uqGfnn349Gy3dj2"
+      ],
+      "coverage_status": "complete",
+      "exposure_status": "known_exposed",
+      "first_exposed_txid": "518174d9c0b93097566748318acd97bca3676213c225d151f6bd5874edf11837",
+      "total_utxos": 1,
+      "total_amount": 500000000,
+      "covered_utxos": 1,
+      "covered_amount": 500000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "complete",
+    "exposure_status": "known_exposed",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 1,
+     "covered_utxos": 1,
+     "uncovered_utxos": 0,
+     "exposure_status": "known_exposed",
+     "coverage_status": "complete",
+     "coverage_percent": 100,
+     "total_batches": 0,
+     "funded_batches": 0,
+     "mature_batches": 0,
+     "ready_batches": 0,
+     "group_status": null,
+     "release_ready": false,
+     "blocking_reasons": [
+      "no_group"
+     ]
+    },
+    "eligible": []
+   }
+  },
+  {
+   "name": "exposure_unknown_history",
+   "note": "The key was imported without a full rescan. Coverage of the known coins is complete, exposure is unknown.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k2",
+     "pubkey_known": true,
+     "history_complete": false,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "492e5f2a0b1d7bc9ca05ef2217dae837f9a66d1cf3402f31887588206b1832b4:0",
+     "key": "k2",
+     "form": "compressed",
+     "value": 100000000,
+     "height": 190,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "p1",
+     "inputs": [
+      "492e5f2a0b1d7bc9ca05ef2217dae837f9a66d1cf3402f31887588206b1832b4:0"
+     ],
+     "active": true
+    }
+   ],
+   "expected": {
+    "keys": [
+     {
+      "key_id": "029e9130721b8ed491c8271ab460b09de0afbef876be92487d8982d9fe96bd185d",
+      "addresses": [
+       "mq1LJdLBEpn3vHg8GEiy4pXgBsPdJsRXLc",
+       "mr9MtBvPC2Tpoq8UeJWT746TLizhAmS4Qt"
+      ],
+      "coverage_status": "complete",
+      "exposure_status": "unknown",
+      "first_exposed_txid": null,
+      "total_utxos": 1,
+      "total_amount": 100000000,
+      "covered_utxos": 1,
+      "covered_amount": 100000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "complete",
+    "exposure_status": "unknown",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 1,
+     "covered_utxos": 1,
+     "uncovered_utxos": 0,
+     "exposure_status": "unknown",
+     "coverage_status": "complete",
+     "coverage_percent": 100,
+     "total_batches": 0,
+     "funded_batches": 0,
+     "mature_batches": 0,
+     "ready_batches": 0,
+     "group_status": null,
+     "release_ready": false,
+     "blocking_reasons": [
+      "no_group"
+     ]
+    },
+    "eligible": []
+   }
+  },
+  {
+   "name": "partially_released",
+   "note": "Two batches of one group share a legacy key. One sweep confirmed, the other batch is ready: keep releasing it.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k1",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "84782b9cf4a65d0ebce503f53a56068d27a5b5192348ea1023e2ce130f19de24:1",
+     "key": "k1",
+     "form": "compressed",
+     "value": 200000000,
+     "height": 151,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "b1",
+     "inputs": [
+      "84782b9cf4a65d0ebce503f53a56068d27a5b5192348ea1023e2ce130f19de24:0"
+     ],
+     "active": true
+    },
+    {
+     "id": "b2",
+     "inputs": [
+      "84782b9cf4a65d0ebce503f53a56068d27a5b5192348ea1023e2ce130f19de24:1"
+     ],
+     "active": true
+    }
+   ],
+   "group": {
+    "batches": [
+     {
+      "plan_id": "b1",
+      "fundings": [
+       {
+        "outpoint": "147550aa947e8b50119b7ee8529352496d589138d1a0c3568d55bf7625f30f12:0",
+        "amount": 100000000,
+        "height": 160,
+        "state": "spent_sweep"
+       }
+      ],
+      "output_value": 100000000,
+      "sweep": "confirmed",
+      "template_valid": true
+     },
+     {
+      "plan_id": "b2",
+      "fundings": [
+       {
+        "outpoint": "02c51551e20f9a7362450b63d915cbe7f531a571b3765f39293a901c34f5de39:0",
+        "amount": 100000000,
+        "height": 161,
+        "state": "unspent"
+       }
+      ],
+      "output_value": 200000000,
+      "sweep": null,
+      "template_valid": true
+     }
+    ]
+   },
+   "expected": {
+    "keys": [
+     {
+      "key_id": "03b2c39be1c87be2a0be7d664e8450def2cdd54467c54956473896c674a09bac61",
+      "addresses": [
+       "mnR1ZnnZ6LvD5WMSmAkuVEMEuHGJFkftCj",
+       "miXsZvUYWvPTyiDSjS1uqGfnn349Gy3dj2"
+      ],
+      "coverage_status": "complete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 1,
+      "total_amount": 200000000,
+      "covered_utxos": 1,
+      "covered_amount": 200000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "complete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 1,
+     "covered_utxos": 1,
+     "uncovered_utxos": 0,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "complete",
+     "coverage_percent": 100,
+     "total_batches": 2,
+     "funded_batches": 2,
+     "mature_batches": 2,
+     "ready_batches": 1,
+     "group_status": "partially_released",
+     "release_ready": true,
+     "blocking_reasons": []
+    },
+    "batches": [
+     {
+      "plan_id": "b1",
+      "chosen_funding": null,
+      "funded": true,
+      "mature": true,
+      "ready": false,
+      "fee": null
+     },
+     {
+      "plan_id": "b2",
+      "chosen_funding": "02c51551e20f9a7362450b63d915cbe7f531a571b3765f39293a901c34f5de39:0",
+      "funded": true,
+      "mature": true,
+      "ready": true,
+      "fee": 100000000
+     }
+    ],
+    "eligible": []
+   }
+  },
+  {
+   "name": "completed",
+   "note": "Every batch sweep confirmed.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k1",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [],
+   "plans": [
+    {
+     "id": "b1",
+     "inputs": [
+      "84782b9cf4a65d0ebce503f53a56068d27a5b5192348ea1023e2ce130f19de24:0"
+     ],
+     "active": true
+    },
+    {
+     "id": "b2",
+     "inputs": [
+      "84782b9cf4a65d0ebce503f53a56068d27a5b5192348ea1023e2ce130f19de24:1"
+     ],
+     "active": true
+    }
+   ],
+   "group": {
+    "batches": [
+     {
+      "plan_id": "b1",
+      "fundings": [
+       {
+        "outpoint": "147550aa947e8b50119b7ee8529352496d589138d1a0c3568d55bf7625f30f12:0",
+        "amount": 100000000,
+        "height": 160,
+        "state": "spent_sweep"
+       }
+      ],
+      "output_value": 100000000,
+      "sweep": "confirmed",
+      "template_valid": true
+     },
+     {
+      "plan_id": "b2",
+      "fundings": [
+       {
+        "outpoint": "02c51551e20f9a7362450b63d915cbe7f531a571b3765f39293a901c34f5de39:0",
+        "amount": 100000000,
+        "height": 161,
+        "state": "spent_sweep"
+       }
+      ],
+      "output_value": 200000000,
+      "sweep": "confirmed",
+      "template_valid": true
+     }
+    ]
+   },
+   "expected": {
+    "keys": [
+     {
+      "key_id": "03b2c39be1c87be2a0be7d664e8450def2cdd54467c54956473896c674a09bac61",
+      "addresses": [
+       "mnR1ZnnZ6LvD5WMSmAkuVEMEuHGJFkftCj",
+       "miXsZvUYWvPTyiDSjS1uqGfnn349Gy3dj2"
+      ],
+      "coverage_status": "complete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 0,
+      "total_amount": 0,
+      "covered_utxos": 0,
+      "covered_amount": 0,
+      "covered_by_other_plans": 0,
+      "uncovered": [],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "complete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 0,
+     "covered_utxos": 0,
+     "uncovered_utxos": 0,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "complete",
+     "coverage_percent": 100,
+     "total_batches": 2,
+     "funded_batches": 2,
+     "mature_batches": 2,
+     "ready_batches": 0,
+     "group_status": "completed",
+     "release_ready": false,
+     "blocking_reasons": [
+      "nothing_to_release"
+     ]
+    },
+    "batches": [
+     {
+      "plan_id": "b1",
+      "chosen_funding": null,
+      "funded": true,
+      "mature": true,
+      "ready": false,
+      "fee": null
+     },
+     {
+      "plan_id": "b2",
+      "chosen_funding": null,
+      "funded": true,
+      "mature": true,
+      "ready": false,
+      "fee": null
+     }
+    ],
+    "eligible": []
+   }
+  },
+  {
+   "name": "conflicted_group",
+   "note": "A legacy coin of batch b2 was spent by another transaction.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k1",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "84782b9cf4a65d0ebce503f53a56068d27a5b5192348ea1023e2ce130f19de24:0",
+     "key": "k1",
+     "form": "compressed",
+     "value": 100000000,
+     "height": 150,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "b1",
+     "inputs": [
+      "84782b9cf4a65d0ebce503f53a56068d27a5b5192348ea1023e2ce130f19de24:0"
+     ],
+     "active": true
+    },
+    {
+     "id": "b2",
+     "inputs": [
+      "84782b9cf4a65d0ebce503f53a56068d27a5b5192348ea1023e2ce130f19de24:1"
+     ],
+     "active": true
+    }
+   ],
+   "group": {
+    "batches": [
+     {
+      "plan_id": "b1",
+      "fundings": [
+       {
+        "outpoint": "147550aa947e8b50119b7ee8529352496d589138d1a0c3568d55bf7625f30f12:0",
+        "amount": 100000000,
+        "height": 160,
+        "state": "unspent"
+       }
+      ],
+      "output_value": 100000000,
+      "sweep": null,
+      "template_valid": true
+     },
+     {
+      "plan_id": "b2",
+      "fundings": [
+       {
+        "outpoint": "02c51551e20f9a7362450b63d915cbe7f531a571b3765f39293a901c34f5de39:0",
+        "amount": 100000000,
+        "height": 161,
+        "state": "unspent"
+       }
+      ],
+      "output_value": 200000000,
+      "sweep": null,
+      "template_valid": true,
+      "legacy_spent_elsewhere": true
+     }
+    ]
+   },
+   "expected": {
+    "keys": [
+     {
+      "key_id": "03b2c39be1c87be2a0be7d664e8450def2cdd54467c54956473896c674a09bac61",
+      "addresses": [
+       "mnR1ZnnZ6LvD5WMSmAkuVEMEuHGJFkftCj",
+       "miXsZvUYWvPTyiDSjS1uqGfnn349Gy3dj2"
+      ],
+      "coverage_status": "complete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 1,
+      "total_amount": 100000000,
+      "covered_utxos": 1,
+      "covered_amount": 100000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "complete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 1,
+     "covered_utxos": 1,
+     "uncovered_utxos": 0,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "complete",
+     "coverage_percent": 100,
+     "total_batches": 2,
+     "funded_batches": 2,
+     "mature_batches": 2,
+     "ready_batches": 1,
+     "group_status": "conflicted",
+     "release_ready": false,
+     "blocking_reasons": [
+      "conflicted"
+     ]
+    },
+    "batches": [
+     {
+      "plan_id": "b1",
+      "chosen_funding": "147550aa947e8b50119b7ee8529352496d589138d1a0c3568d55bf7625f30f12:0",
+      "funded": true,
+      "mature": true,
+      "ready": true,
+      "fee": 100000000
+     },
+     {
+      "plan_id": "b2",
+      "chosen_funding": "02c51551e20f9a7362450b63d915cbe7f531a571b3765f39293a901c34f5de39:0",
+      "funded": true,
+      "mature": true,
+      "ready": false,
+      "fee": -100000000
+     }
+    ],
+    "eligible": []
+   }
+  },
+  {
+   "name": "reorg_pending",
+   "note": "A confirmed funding of the group went back to the mempool in a reorg.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k1",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "d6d5309215c31fe4da2b14208c491c0bd706e6558f7ce9e9e3ab9ad89e5d79fe:0",
+     "key": "k1",
+     "form": "compressed",
+     "value": 500000000,
+     "height": 120,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "p1",
+     "inputs": [
+      "d6d5309215c31fe4da2b14208c491c0bd706e6558f7ce9e9e3ab9ad89e5d79fe:0"
+     ],
+     "active": true
+    }
+   ],
+   "group": {
+    "reorg_pending": true,
+    "batches": [
+     {
+      "plan_id": "p1",
+      "fundings": [
+       {
+        "outpoint": "3324d3bfc8e84b86ce3a9c3f276930a58ef63df95c56fb4ea3b4a1b85da1f590:0",
+        "amount": 100000000,
+        "height": 0,
+        "state": "unspent"
+       }
+      ],
+      "output_value": 500000000,
+      "sweep": null,
+      "template_valid": true
+     }
+    ]
+   },
+   "expected": {
+    "keys": [
+     {
+      "key_id": "03b2c39be1c87be2a0be7d664e8450def2cdd54467c54956473896c674a09bac61",
+      "addresses": [
+       "mnR1ZnnZ6LvD5WMSmAkuVEMEuHGJFkftCj",
+       "miXsZvUYWvPTyiDSjS1uqGfnn349Gy3dj2"
+      ],
+      "coverage_status": "complete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 1,
+      "total_amount": 500000000,
+      "covered_utxos": 1,
+      "covered_amount": 500000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "complete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 1,
+     "covered_utxos": 1,
+     "uncovered_utxos": 0,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "complete",
+     "coverage_percent": 100,
+     "total_batches": 1,
+     "funded_batches": 0,
+     "mature_batches": 0,
+     "ready_batches": 0,
+     "group_status": "reorg_pending",
+     "release_ready": false,
+     "blocking_reasons": [
+      "reorg_pending",
+      "batch_unfunded"
+     ]
+    },
+    "batches": [
+     {
+      "plan_id": "p1",
+      "chosen_funding": null,
+      "funded": false,
+      "mature": false,
+      "ready": false,
+      "fee": null
+     }
+    ],
+    "eligible": []
+   }
+  },
+  {
+   "name": "cancelled",
+   "note": "The user cancelled the group. Its plans are no longer active, so the coins are uncovered again.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k1",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "d6d5309215c31fe4da2b14208c491c0bd706e6558f7ce9e9e3ab9ad89e5d79fe:0",
+     "key": "k1",
+     "form": "compressed",
+     "value": 500000000,
+     "height": 120,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "p1",
+     "inputs": [
+      "d6d5309215c31fe4da2b14208c491c0bd706e6558f7ce9e9e3ab9ad89e5d79fe:0"
+     ],
+     "active": false
+    }
+   ],
+   "group": {
+    "cancelled": true,
+    "batches": [
+     {
+      "plan_id": "p1",
+      "fundings": [
+       {
+        "outpoint": "3324d3bfc8e84b86ce3a9c3f276930a58ef63df95c56fb4ea3b4a1b85da1f590:0",
+        "amount": 100000000,
+        "height": 121,
+        "state": "unspent"
+       }
+      ],
+      "output_value": 500000000,
+      "sweep": null,
+      "template_valid": true
+     }
+    ]
+   },
+   "expected": {
+    "keys": [
+     {
+      "key_id": "03b2c39be1c87be2a0be7d664e8450def2cdd54467c54956473896c674a09bac61",
+      "addresses": [
+       "mnR1ZnnZ6LvD5WMSmAkuVEMEuHGJFkftCj",
+       "miXsZvUYWvPTyiDSjS1uqGfnn349Gy3dj2"
+      ],
+      "coverage_status": "incomplete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 1,
+      "total_amount": 500000000,
+      "covered_utxos": 0,
+      "covered_amount": 0,
+      "covered_by_other_plans": 0,
+      "uncovered": [
+       {
+        "outpoint": "d6d5309215c31fe4da2b14208c491c0bd706e6558f7ce9e9e3ab9ad89e5d79fe:0",
+        "amount": 500000000,
+        "reason": "not_in_plan"
+       }
+      ],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "incomplete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 1,
+     "covered_utxos": 0,
+     "uncovered_utxos": 1,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "incomplete",
+     "coverage_percent": 0,
+     "total_batches": 1,
+     "funded_batches": 1,
+     "mature_batches": 1,
+     "ready_batches": 1,
+     "group_status": "cancelled",
+     "release_ready": false,
+     "blocking_reasons": [
+      "coverage_incomplete",
+      "cancelled"
+     ]
+    },
+    "batches": [
+     {
+      "plan_id": "p1",
+      "chosen_funding": "3324d3bfc8e84b86ce3a9c3f276930a58ef63df95c56fb4ea3b4a1b85da1f590:0",
+      "funded": true,
+      "mature": true,
+      "ready": true,
+      "fee": 100000000
+     }
+    ],
+    "eligible": [
+     "d6d5309215c31fe4da2b14208c491c0bd706e6558f7ce9e9e3ab9ad89e5d79fe:0"
+    ]
+   }
+  },
+  {
+   "name": "new_utxo_after_commitment",
+   "note": "A new payment to the key arrived after the commitment. Auto release stops until an extra batch covers it and matures.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k1",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "6b930bad4f3ff60e8434e73f422804ca63edff77dbffb15cc61b886a1d759050:0",
+     "key": "k1",
+     "form": "compressed",
+     "value": 500000000,
+     "height": 120,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "6b930bad4f3ff60e8434e73f422804ca63edff77dbffb15cc61b886a1d759050:1",
+     "key": "k1",
+     "form": "compressed",
+     "value": 100000000,
+     "height": 299,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "p1",
+     "inputs": [
+      "6b930bad4f3ff60e8434e73f422804ca63edff77dbffb15cc61b886a1d759050:0"
+     ],
+     "active": true
+    }
+   ],
+   "group": {
+    "batches": [
+     {
+      "plan_id": "p1",
+      "fundings": [
+       {
+        "outpoint": "deea6569a6880440fcbb7083dfc3fabc10bde28a4fd5a1079ff13992edbdef5e:0",
+        "amount": 100000000,
+        "height": 125,
+        "state": "unspent"
+       }
+      ],
+      "output_value": 500000000,
+      "sweep": null,
+      "template_valid": true
+     }
+    ]
+   },
+   "batch_params": "regtest_stateless",
+   "expected": {
+    "keys": [
+     {
+      "key_id": "03b2c39be1c87be2a0be7d664e8450def2cdd54467c54956473896c674a09bac61",
+      "addresses": [
+       "mnR1ZnnZ6LvD5WMSmAkuVEMEuHGJFkftCj",
+       "miXsZvUYWvPTyiDSjS1uqGfnn349Gy3dj2"
+      ],
+      "coverage_status": "incomplete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 2,
+      "total_amount": 600000000,
+      "covered_utxos": 1,
+      "covered_amount": 500000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [
+       {
+        "outpoint": "6b930bad4f3ff60e8434e73f422804ca63edff77dbffb15cc61b886a1d759050:1",
+        "amount": 100000000,
+        "reason": "not_in_plan"
+       }
+      ],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "incomplete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 2,
+     "covered_utxos": 1,
+     "uncovered_utxos": 1,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "incomplete",
+     "coverage_percent": 83,
+     "total_batches": 1,
+     "funded_batches": 1,
+     "mature_batches": 1,
+     "ready_batches": 1,
+     "group_status": "awaiting_funding",
+     "release_ready": false,
+     "blocking_reasons": [
+      "coverage_incomplete"
+     ]
+    },
+    "batches": [
+     {
+      "plan_id": "p1",
+      "chosen_funding": "deea6569a6880440fcbb7083dfc3fabc10bde28a4fd5a1079ff13992edbdef5e:0",
+      "funded": true,
+      "mature": true,
+      "ready": true,
+      "fee": 100000000
+     }
+    ],
+    "eligible": [
+     "6b930bad4f3ff60e8434e73f422804ca63edff77dbffb15cc61b886a1d759050:1"
+    ],
+    "partition": [
+     {
+      "outpoints": [
+       "6b930bad4f3ff60e8434e73f422804ca63edff77dbffb15cc61b886a1d759050:1"
+      ],
+      "legacy_total": 100000000,
+      "weight": 6839,
+      "vsize": 1710,
+      "cost": 751,
+      "est_fee": 2561000
+     }
+    ]
+   }
+  },
+  {
+   "name": "input_not_older_than_commitment",
+   "note": "A legacy coin confirmed after the chosen commitment: that sweep can never be valid.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k2",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "9c9b806097f1d17b3643e15f7d928b32f1780795557c62067e6348c1ec058fcb:0",
+     "key": "k2",
+     "form": "compressed",
+     "value": 100000000,
+     "height": 200,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "p1",
+     "inputs": [
+      "9c9b806097f1d17b3643e15f7d928b32f1780795557c62067e6348c1ec058fcb:0"
+     ],
+     "active": true
+    }
+   ],
+   "group": {
+    "batches": [
+     {
+      "plan_id": "p1",
+      "fundings": [
+       {
+        "outpoint": "26cbf0e90710d21aca95d584613b8bd59b081aa1af26ed9102a4602bbf4948e7:0",
+        "amount": 100000000,
+        "height": 150,
+        "state": "unspent"
+       }
+      ],
+      "output_value": 100000000,
+      "sweep": null,
+      "template_valid": true
+     }
+    ]
+   },
+   "expected": {
+    "keys": [
+     {
+      "key_id": "029e9130721b8ed491c8271ab460b09de0afbef876be92487d8982d9fe96bd185d",
+      "addresses": [
+       "mq1LJdLBEpn3vHg8GEiy4pXgBsPdJsRXLc",
+       "mr9MtBvPC2Tpoq8UeJWT746TLizhAmS4Qt"
+      ],
+      "coverage_status": "complete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 1,
+      "total_amount": 100000000,
+      "covered_utxos": 1,
+      "covered_amount": 100000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "complete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 1,
+     "covered_utxos": 1,
+     "uncovered_utxos": 0,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "complete",
+     "coverage_percent": 100,
+     "total_batches": 1,
+     "funded_batches": 0,
+     "mature_batches": 0,
+     "ready_batches": 0,
+     "group_status": "awaiting_funding",
+     "release_ready": false,
+     "blocking_reasons": [
+      "batch_unfunded",
+      "input_not_older"
+     ]
+    },
+    "batches": [
+     {
+      "plan_id": "p1",
+      "chosen_funding": null,
+      "funded": false,
+      "mature": false,
+      "ready": false,
+      "fee": null
+     }
+    ],
+    "eligible": []
+   }
+  },
+  {
+   "name": "fee_limit",
+   "note": "The chosen commitment pays 50 DOGE of fee; the user limit is 10 DOGE.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k1",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "d6d5309215c31fe4da2b14208c491c0bd706e6558f7ce9e9e3ab9ad89e5d79fe:0",
+     "key": "k1",
+     "form": "compressed",
+     "value": 500000000,
+     "height": 120,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "p1",
+     "inputs": [
+      "d6d5309215c31fe4da2b14208c491c0bd706e6558f7ce9e9e3ab9ad89e5d79fe:0"
+     ],
+     "active": true
+    }
+   ],
+   "group": {
+    "max_fee": 1000000000,
+    "batches": [
+     {
+      "plan_id": "p1",
+      "fundings": [
+       {
+        "outpoint": "c775ca4d943ed1c5a1d3a7ebbb22c010d0fac3073e104d8116fce168e4389df1:0",
+        "amount": 5000000000,
+        "height": 150,
+        "state": "unspent"
+       }
+      ],
+      "output_value": 500000000,
+      "sweep": null,
+      "template_valid": true
+     }
+    ]
+   },
+   "expected": {
+    "keys": [
+     {
+      "key_id": "03b2c39be1c87be2a0be7d664e8450def2cdd54467c54956473896c674a09bac61",
+      "addresses": [
+       "mnR1ZnnZ6LvD5WMSmAkuVEMEuHGJFkftCj",
+       "miXsZvUYWvPTyiDSjS1uqGfnn349Gy3dj2"
+      ],
+      "coverage_status": "complete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 1,
+      "total_amount": 500000000,
+      "covered_utxos": 1,
+      "covered_amount": 500000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "complete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 1,
+     "covered_utxos": 1,
+     "uncovered_utxos": 0,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "complete",
+     "coverage_percent": 100,
+     "total_batches": 1,
+     "funded_batches": 1,
+     "mature_batches": 1,
+     "ready_batches": 0,
+     "group_status": "ready",
+     "release_ready": false,
+     "blocking_reasons": [
+      "fee_limit"
+     ]
+    },
+    "batches": [
+     {
+      "plan_id": "p1",
+      "chosen_funding": "c775ca4d943ed1c5a1d3a7ebbb22c010d0fac3073e104d8116fce168e4389df1:0",
+      "funded": true,
+      "mature": true,
+      "ready": false,
+      "fee": 5000000000
+     }
+    ],
+    "eligible": []
+   }
+  },
+  {
+   "name": "stateful_capacity_short",
+   "note": "The batches were sized for stateful signatures, but the migration key has one position left for two batches.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k2",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "66bab4db0f395bbab61002f0f3e374df9db62553a14f8e70360abb658d906f61:0",
+     "key": "k2",
+     "form": "compressed",
+     "value": 100000000,
+     "height": 150,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "66bab4db0f395bbab61002f0f3e374df9db62553a14f8e70360abb658d906f61:1",
+     "key": "k2",
+     "form": "compressed",
+     "value": 100000000,
+     "height": 151,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "b1",
+     "inputs": [
+      "66bab4db0f395bbab61002f0f3e374df9db62553a14f8e70360abb658d906f61:0"
+     ],
+     "active": true
+    },
+    {
+     "id": "b2",
+     "inputs": [
+      "66bab4db0f395bbab61002f0f3e374df9db62553a14f8e70360abb658d906f61:1"
+     ],
+     "active": true
+    }
+   ],
+   "group": {
+    "stateful": true,
+    "sized_for_stateful": true,
+    "stateful_remaining": 1,
+    "batches": [
+     {
+      "plan_id": "b1",
+      "fundings": [
+       {
+        "outpoint": "3afcfd3954c13faa588608350be4a8655b3d4993e8882fdc1e1a28c0287ef339:0",
+        "amount": 100000000,
+        "height": 160,
+        "state": "unspent"
+       }
+      ],
+      "output_value": 100000000,
+      "sweep": null,
+      "template_valid": true
+     },
+     {
+      "plan_id": "b2",
+      "fundings": [
+       {
+        "outpoint": "0ed194ab19b032330cb8bd4b0d90f4dfb6945a27cb7db3e47c0d07ebed3568cf:0",
+        "amount": 100000000,
+        "height": 160,
+        "state": "unspent"
+       }
+      ],
+      "output_value": 100000000,
+      "sweep": null,
+      "template_valid": true
+     }
+    ]
+   },
+   "expected": {
+    "keys": [
+     {
+      "key_id": "029e9130721b8ed491c8271ab460b09de0afbef876be92487d8982d9fe96bd185d",
+      "addresses": [
+       "mq1LJdLBEpn3vHg8GEiy4pXgBsPdJsRXLc",
+       "mr9MtBvPC2Tpoq8UeJWT746TLizhAmS4Qt"
+      ],
+      "coverage_status": "complete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 2,
+      "total_amount": 200000000,
+      "covered_utxos": 2,
+      "covered_amount": 200000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "complete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 2,
+     "covered_utxos": 2,
+     "uncovered_utxos": 0,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "complete",
+     "coverage_percent": 100,
+     "total_batches": 2,
+     "funded_batches": 2,
+     "mature_batches": 2,
+     "ready_batches": 2,
+     "group_status": "ready",
+     "release_ready": false,
+     "blocking_reasons": [
+      "signing_capacity"
+     ]
+    },
+    "batches": [
+     {
+      "plan_id": "b1",
+      "chosen_funding": "3afcfd3954c13faa588608350be4a8655b3d4993e8882fdc1e1a28c0287ef339:0",
+      "funded": true,
+      "mature": true,
+      "ready": true,
+      "fee": 100000000
+     },
+     {
+      "plan_id": "b2",
+      "chosen_funding": "0ed194ab19b032330cb8bd4b0d90f4dfb6945a27cb7db3e47c0d07ebed3568cf:0",
+      "funded": true,
+      "mature": true,
+      "ready": true,
+      "fee": 100000000
+     }
+    ],
+    "eligible": []
+   }
+  },
+  {
+   "name": "activation_not_reached",
+   "note": "The funding is old enough but H_S = 130 is not reached: the release waits for max(H_S, h + N).",
+   "tip": 125,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k1",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "d6d5309215c31fe4da2b14208c491c0bd706e6558f7ce9e9e3ab9ad89e5d79fe:0",
+     "key": "k1",
+     "form": "compressed",
+     "value": 500000000,
+     "height": 120,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "p1",
+     "inputs": [
+      "d6d5309215c31fe4da2b14208c491c0bd706e6558f7ce9e9e3ab9ad89e5d79fe:0"
+     ],
+     "active": true
+    }
+   ],
+   "group": {
+    "batches": [
+     {
+      "plan_id": "p1",
+      "fundings": [
+       {
+        "outpoint": "3324d3bfc8e84b86ce3a9c3f276930a58ef63df95c56fb4ea3b4a1b85da1f590:0",
+        "amount": 100000000,
+        "height": 121,
+        "state": "unspent"
+       }
+      ],
+      "output_value": 500000000,
+      "sweep": null,
+      "template_valid": true
+     }
+    ]
+   },
+   "expected": {
+    "keys": [
+     {
+      "key_id": "03b2c39be1c87be2a0be7d664e8450def2cdd54467c54956473896c674a09bac61",
+      "addresses": [
+       "mnR1ZnnZ6LvD5WMSmAkuVEMEuHGJFkftCj",
+       "miXsZvUYWvPTyiDSjS1uqGfnn349Gy3dj2"
+      ],
+      "coverage_status": "complete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 1,
+      "total_amount": 500000000,
+      "covered_utxos": 1,
+      "covered_amount": 500000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "complete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 1,
+     "covered_utxos": 1,
+     "uncovered_utxos": 0,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "complete",
+     "coverage_percent": 100,
+     "total_batches": 1,
+     "funded_batches": 1,
+     "mature_batches": 0,
+     "ready_batches": 0,
+     "group_status": "awaiting_maturity",
+     "release_ready": false,
+     "blocking_reasons": [
+      "funding_immature",
+      "activation_not_reached"
+     ]
+    },
+    "batches": [
+     {
+      "plan_id": "p1",
+      "chosen_funding": "3324d3bfc8e84b86ce3a9c3f276930a58ef63df95c56fb4ea3b4a1b85da1f590:0",
+      "funded": true,
+      "mature": false,
+      "ready": false,
+      "fee": 100000000
+     }
+    ],
+    "eligible": []
+   }
+  },
+  {
+   "name": "template_missing",
+   "note": "The signed template of a batch is missing or does not verify.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k1",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "d6d5309215c31fe4da2b14208c491c0bd706e6558f7ce9e9e3ab9ad89e5d79fe:0",
+     "key": "k1",
+     "form": "compressed",
+     "value": 500000000,
+     "height": 120,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [
+    {
+     "id": "p1",
+     "inputs": [
+      "d6d5309215c31fe4da2b14208c491c0bd706e6558f7ce9e9e3ab9ad89e5d79fe:0"
+     ],
+     "active": true
+    }
+   ],
+   "group": {
+    "batches": [
+     {
+      "plan_id": "p1",
+      "fundings": [
+       {
+        "outpoint": "3324d3bfc8e84b86ce3a9c3f276930a58ef63df95c56fb4ea3b4a1b85da1f590:0",
+        "amount": 100000000,
+        "height": 121,
+        "state": "unspent"
+       }
+      ],
+      "output_value": 500000000,
+      "sweep": null,
+      "template_valid": false
+     }
+    ]
+   },
+   "expected": {
+    "keys": [
+     {
+      "key_id": "03b2c39be1c87be2a0be7d664e8450def2cdd54467c54956473896c674a09bac61",
+      "addresses": [
+       "mnR1ZnnZ6LvD5WMSmAkuVEMEuHGJFkftCj",
+       "miXsZvUYWvPTyiDSjS1uqGfnn349Gy3dj2"
+      ],
+      "coverage_status": "complete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 1,
+      "total_amount": 500000000,
+      "covered_utxos": 1,
+      "covered_amount": 500000000,
+      "covered_by_other_plans": 0,
+      "uncovered": [],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "complete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 1,
+     "total_utxos": 1,
+     "covered_utxos": 1,
+     "uncovered_utxos": 0,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "complete",
+     "coverage_percent": 100,
+     "total_batches": 1,
+     "funded_batches": 1,
+     "mature_batches": 1,
+     "ready_batches": 0,
+     "group_status": "ready",
+     "release_ready": false,
+     "blocking_reasons": [
+      "template_missing"
+     ]
+    },
+    "batches": [
+     {
+      "plan_id": "p1",
+      "chosen_funding": "3324d3bfc8e84b86ce3a9c3f276930a58ef63df95c56fb4ea3b4a1b85da1f590:0",
+      "funded": true,
+      "mature": true,
+      "ready": false,
+      "fee": 100000000
+     }
+    ],
+    "eligible": []
+   }
+  },
+  {
+   "name": "batching_weight_limit",
+   "note": "Small weight limit: the greedy planner fills each batch in (height, txid, vout) order while the weight fits.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k1",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    },
+    {
+     "ref": "k2",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:0",
+     "key": "k2",
+     "form": "uncompressed",
+     "value": 100000000,
+     "height": 150,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:1",
+     "key": "k1",
+     "form": "compressed",
+     "value": 100000001,
+     "height": 153,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:2",
+     "key": "k2",
+     "form": "compressed",
+     "value": 100000002,
+     "height": 156,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:3",
+     "key": "k1",
+     "form": "uncompressed",
+     "value": 100000003,
+     "height": 152,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:4",
+     "key": "k2",
+     "form": "compressed",
+     "value": 100000004,
+     "height": 155,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:5",
+     "key": "k1",
+     "form": "compressed",
+     "value": 100000005,
+     "height": 151,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:6",
+     "key": "k2",
+     "form": "uncompressed",
+     "value": 100000006,
+     "height": 154,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:7",
+     "key": "k1",
+     "form": "compressed",
+     "value": 100000007,
+     "height": 150,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:8",
+     "key": "k2",
+     "form": "compressed",
+     "value": 100000008,
+     "height": 153,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [],
+   "batch_params": "small_weight",
+   "expected": {
+    "keys": [
+     {
+      "key_id": "03b2c39be1c87be2a0be7d664e8450def2cdd54467c54956473896c674a09bac61",
+      "addresses": [
+       "mnR1ZnnZ6LvD5WMSmAkuVEMEuHGJFkftCj",
+       "miXsZvUYWvPTyiDSjS1uqGfnn349Gy3dj2"
+      ],
+      "coverage_status": "incomplete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 4,
+      "total_amount": 400000016,
+      "covered_utxos": 0,
+      "covered_amount": 0,
+      "covered_by_other_plans": 0,
+      "uncovered": [
+       {
+        "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:7",
+        "amount": 100000007,
+        "reason": "not_in_plan"
+       },
+       {
+        "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:5",
+        "amount": 100000005,
+        "reason": "not_in_plan"
+       },
+       {
+        "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:3",
+        "amount": 100000003,
+        "reason": "not_in_plan"
+       },
+       {
+        "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:1",
+        "amount": 100000001,
+        "reason": "not_in_plan"
+       }
+      ],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     },
+     {
+      "key_id": "029e9130721b8ed491c8271ab460b09de0afbef876be92487d8982d9fe96bd185d",
+      "addresses": [
+       "mq1LJdLBEpn3vHg8GEiy4pXgBsPdJsRXLc",
+       "mr9MtBvPC2Tpoq8UeJWT746TLizhAmS4Qt"
+      ],
+      "coverage_status": "incomplete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 5,
+      "total_amount": 500000020,
+      "covered_utxos": 0,
+      "covered_amount": 0,
+      "covered_by_other_plans": 0,
+      "uncovered": [
+       {
+        "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:0",
+        "amount": 100000000,
+        "reason": "not_in_plan"
+       },
+       {
+        "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:8",
+        "amount": 100000008,
+        "reason": "not_in_plan"
+       },
+       {
+        "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:6",
+        "amount": 100000006,
+        "reason": "not_in_plan"
+       },
+       {
+        "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:4",
+        "amount": 100000004,
+        "reason": "not_in_plan"
+       },
+       {
+        "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:2",
+        "amount": 100000002,
+        "reason": "not_in_plan"
+       }
+      ],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "incomplete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 2,
+     "total_utxos": 9,
+     "covered_utxos": 0,
+     "uncovered_utxos": 9,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "incomplete",
+     "coverage_percent": 0,
+     "total_batches": 0,
+     "funded_batches": 0,
+     "mature_batches": 0,
+     "ready_batches": 0,
+     "group_status": null,
+     "release_ready": false,
+     "blocking_reasons": [
+      "coverage_incomplete",
+      "no_group"
+     ]
+    },
+    "eligible": [
+     "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:0",
+     "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:7",
+     "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:5",
+     "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:3",
+     "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:1",
+     "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:8",
+     "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:6",
+     "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:4",
+     "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:2"
+    ],
+    "partition": [
+     {
+      "outpoints": [
+       "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:0",
+       "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:7",
+       "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:5"
+      ],
+      "legacy_total": 300000012,
+      "weight": 8161,
+      "vsize": 2041,
+      "cost": 753,
+      "est_fee": 2561000
+     },
+     {
+      "outpoints": [
+       "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:3",
+       "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:1",
+       "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:8"
+      ],
+      "legacy_total": 300000012,
+      "weight": 8161,
+      "vsize": 2041,
+      "cost": 753,
+      "est_fee": 2561000
+     },
+     {
+      "outpoints": [
+       "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:6",
+       "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:4",
+       "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:2"
+      ],
+      "legacy_total": 300000012,
+      "weight": 8161,
+      "vsize": 2041,
+      "cost": 753,
+      "est_fee": 2561000
+     }
+    ]
+   }
+  },
+  {
+   "name": "batching_cost_limit",
+   "note": "Small verification budget: release cost + one per legacy input must stay within max_cost.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k1",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    },
+    {
+     "ref": "k2",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:0",
+     "key": "k2",
+     "form": "uncompressed",
+     "value": 100000000,
+     "height": 150,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:1",
+     "key": "k1",
+     "form": "compressed",
+     "value": 100000001,
+     "height": 153,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:2",
+     "key": "k2",
+     "form": "compressed",
+     "value": 100000002,
+     "height": 156,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:3",
+     "key": "k1",
+     "form": "uncompressed",
+     "value": 100000003,
+     "height": 152,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:4",
+     "key": "k2",
+     "form": "compressed",
+     "value": 100000004,
+     "height": 155,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:5",
+     "key": "k1",
+     "form": "compressed",
+     "value": 100000005,
+     "height": 151,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:6",
+     "key": "k2",
+     "form": "uncompressed",
+     "value": 100000006,
+     "height": 154,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:7",
+     "key": "k1",
+     "form": "compressed",
+     "value": 100000007,
+     "height": 150,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:8",
+     "key": "k2",
+     "form": "compressed",
+     "value": 100000008,
+     "height": 153,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [],
+   "batch_params": "small_cost",
+   "expected": {
+    "keys": [
+     {
+      "key_id": "03b2c39be1c87be2a0be7d664e8450def2cdd54467c54956473896c674a09bac61",
+      "addresses": [
+       "mnR1ZnnZ6LvD5WMSmAkuVEMEuHGJFkftCj",
+       "miXsZvUYWvPTyiDSjS1uqGfnn349Gy3dj2"
+      ],
+      "coverage_status": "incomplete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 4,
+      "total_amount": 400000016,
+      "covered_utxos": 0,
+      "covered_amount": 0,
+      "covered_by_other_plans": 0,
+      "uncovered": [
+       {
+        "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:7",
+        "amount": 100000007,
+        "reason": "not_in_plan"
+       },
+       {
+        "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:5",
+        "amount": 100000005,
+        "reason": "not_in_plan"
+       },
+       {
+        "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:3",
+        "amount": 100000003,
+        "reason": "not_in_plan"
+       },
+       {
+        "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:1",
+        "amount": 100000001,
+        "reason": "not_in_plan"
+       }
+      ],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     },
+     {
+      "key_id": "029e9130721b8ed491c8271ab460b09de0afbef876be92487d8982d9fe96bd185d",
+      "addresses": [
+       "mq1LJdLBEpn3vHg8GEiy4pXgBsPdJsRXLc",
+       "mr9MtBvPC2Tpoq8UeJWT746TLizhAmS4Qt"
+      ],
+      "coverage_status": "incomplete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 5,
+      "total_amount": 500000020,
+      "covered_utxos": 0,
+      "covered_amount": 0,
+      "covered_by_other_plans": 0,
+      "uncovered": [
+       {
+        "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:0",
+        "amount": 100000000,
+        "reason": "not_in_plan"
+       },
+       {
+        "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:8",
+        "amount": 100000008,
+        "reason": "not_in_plan"
+       },
+       {
+        "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:6",
+        "amount": 100000006,
+        "reason": "not_in_plan"
+       },
+       {
+        "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:4",
+        "amount": 100000004,
+        "reason": "not_in_plan"
+       },
+       {
+        "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:2",
+        "amount": 100000002,
+        "reason": "not_in_plan"
+       }
+      ],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "incomplete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 2,
+     "total_utxos": 9,
+     "covered_utxos": 0,
+     "uncovered_utxos": 9,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "incomplete",
+     "coverage_percent": 0,
+     "total_batches": 0,
+     "funded_batches": 0,
+     "mature_batches": 0,
+     "ready_batches": 0,
+     "group_status": null,
+     "release_ready": false,
+     "blocking_reasons": [
+      "coverage_incomplete",
+      "no_group"
+     ]
+    },
+    "eligible": [
+     "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:0",
+     "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:7",
+     "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:5",
+     "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:3",
+     "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:1",
+     "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:8",
+     "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:6",
+     "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:4",
+     "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:2"
+    ],
+    "partition": [
+     {
+      "outpoints": [
+       "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:0",
+       "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:7",
+       "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:5"
+      ],
+      "legacy_total": 300000012,
+      "weight": 8161,
+      "vsize": 2041,
+      "cost": 753,
+      "est_fee": 2561000
+     },
+     {
+      "outpoints": [
+       "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:3",
+       "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:1",
+       "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:8"
+      ],
+      "legacy_total": 300000012,
+      "weight": 8161,
+      "vsize": 2041,
+      "cost": 753,
+      "est_fee": 2561000
+     },
+     {
+      "outpoints": [
+       "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:6",
+       "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:4",
+       "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:2"
+      ],
+      "legacy_total": 300000012,
+      "weight": 8161,
+      "vsize": 2041,
+      "cost": 753,
+      "est_fee": 2561000
+     }
+    ]
+   }
+  },
+  {
+   "name": "batching_stateful_size",
+   "note": "The same coins with the smaller stateful release signature.",
+   "tip": 300,
+   "activation_height": 130,
+   "commit_height": 118,
+   "delay": 10,
+   "refund_delay": 300,
+   "coinbase_maturity": 60,
+   "facts": {
+    "synced": true,
+    "scan_complete": true,
+    "pruned_history": false
+   },
+   "keys": [
+    {
+     "ref": "k1",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    },
+    {
+     "ref": "k2",
+     "pubkey_known": true,
+     "history_complete": true,
+     "exposure_evidence": []
+    }
+   ],
+   "utxos": [
+    {
+     "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:0",
+     "key": "k2",
+     "form": "uncompressed",
+     "value": 100000000,
+     "height": 150,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:1",
+     "key": "k1",
+     "form": "compressed",
+     "value": 100000001,
+     "height": 153,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:2",
+     "key": "k2",
+     "form": "compressed",
+     "value": 100000002,
+     "height": 156,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:3",
+     "key": "k1",
+     "form": "uncompressed",
+     "value": 100000003,
+     "height": 152,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:4",
+     "key": "k2",
+     "form": "compressed",
+     "value": 100000004,
+     "height": 155,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:5",
+     "key": "k1",
+     "form": "compressed",
+     "value": 100000005,
+     "height": 151,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:6",
+     "key": "k2",
+     "form": "uncompressed",
+     "value": 100000006,
+     "height": 154,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:7",
+     "key": "k1",
+     "form": "compressed",
+     "value": 100000007,
+     "height": 150,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    },
+    {
+     "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:8",
+     "key": "k2",
+     "form": "compressed",
+     "value": 100000008,
+     "height": 153,
+     "coinbase": false,
+     "user_locked": false,
+     "watch_only": false,
+     "signer": "wallet",
+     "pending": null,
+     "conflicted": false
+    }
+   ],
+   "plans": [],
+   "batch_params": "small_weight_stateful",
+   "expected": {
+    "keys": [
+     {
+      "key_id": "03b2c39be1c87be2a0be7d664e8450def2cdd54467c54956473896c674a09bac61",
+      "addresses": [
+       "mnR1ZnnZ6LvD5WMSmAkuVEMEuHGJFkftCj",
+       "miXsZvUYWvPTyiDSjS1uqGfnn349Gy3dj2"
+      ],
+      "coverage_status": "incomplete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 4,
+      "total_amount": 400000016,
+      "covered_utxos": 0,
+      "covered_amount": 0,
+      "covered_by_other_plans": 0,
+      "uncovered": [
+       {
+        "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:7",
+        "amount": 100000007,
+        "reason": "not_in_plan"
+       },
+       {
+        "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:5",
+        "amount": 100000005,
+        "reason": "not_in_plan"
+       },
+       {
+        "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:3",
+        "amount": 100000003,
+        "reason": "not_in_plan"
+       },
+       {
+        "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:1",
+        "amount": 100000001,
+        "reason": "not_in_plan"
+       }
+      ],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     },
+     {
+      "key_id": "029e9130721b8ed491c8271ab460b09de0afbef876be92487d8982d9fe96bd185d",
+      "addresses": [
+       "mq1LJdLBEpn3vHg8GEiy4pXgBsPdJsRXLc",
+       "mr9MtBvPC2Tpoq8UeJWT746TLizhAmS4Qt"
+      ],
+      "coverage_status": "incomplete",
+      "exposure_status": "no_known_exposure",
+      "first_exposed_txid": null,
+      "total_utxos": 5,
+      "total_amount": 500000020,
+      "covered_utxos": 0,
+      "covered_amount": 0,
+      "covered_by_other_plans": 0,
+      "uncovered": [
+       {
+        "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:0",
+        "amount": 100000000,
+        "reason": "not_in_plan"
+       },
+       {
+        "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:8",
+        "amount": 100000008,
+        "reason": "not_in_plan"
+       },
+       {
+        "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:6",
+        "amount": 100000006,
+        "reason": "not_in_plan"
+       },
+       {
+        "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:4",
+        "amount": 100000004,
+        "reason": "not_in_plan"
+       },
+       {
+        "outpoint": "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:2",
+        "amount": 100000002,
+        "reason": "not_in_plan"
+       }
+      ],
+      "immature_coinbase": [],
+      "pending": [],
+      "conflicted": [],
+      "locked_by_user": [],
+      "watch_only": [],
+      "scan_complete": true,
+      "unknown_reasons": []
+     }
+    ],
+    "coverage_status": "incomplete",
+    "exposure_status": "no_known_exposure",
+    "summary": {
+     "legacy_key_count": 2,
+     "total_utxos": 9,
+     "covered_utxos": 0,
+     "uncovered_utxos": 9,
+     "exposure_status": "no_known_exposure",
+     "coverage_status": "incomplete",
+     "coverage_percent": 0,
+     "total_batches": 0,
+     "funded_batches": 0,
+     "mature_batches": 0,
+     "ready_batches": 0,
+     "group_status": null,
+     "release_ready": false,
+     "blocking_reasons": [
+      "coverage_incomplete",
+      "no_group"
+     ]
+    },
+    "eligible": [
+     "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:0",
+     "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:7",
+     "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:5",
+     "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:3",
+     "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:1",
+     "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:8",
+     "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:6",
+     "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:4",
+     "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:2"
+    ],
+    "partition": [
+     {
+      "outpoints": [
+       "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:0",
+       "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:7",
+       "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:5",
+       "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:3",
+       "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:1",
+       "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:8",
+       "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:6",
+       "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:4",
+       "69a7edb19cbddb8a125cb9dc188d13d43e183590dd78ffac6b5ec3d448fed7f2:2"
+      ],
+      "legacy_total": 900000036,
+      "weight": 6882,
+      "vsize": 1721,
+      "cost": 209,
+      "est_fee": 1721000
+     }
+    ]
+   }
+  }
+ ],
+ "group_ids": [
+  {
+   "outpoints": [
+    "4d4b0687ba1ba4b16e7c457af963e26b62b10a3a245efb49a33e45b3073f5fc2:1",
+    "4d4b0687ba1ba4b16e7c457af963e26b62b10a3a245efb49a33e45b3073f5fc2:0",
+    "ee6aeba0785f8c2b6918cdf5588bb400ed73134d501a399da87fcfe845fd714a:1"
+   ],
+   "migration_root": "85a06d14d0a02b34e8d2bd5442c6a3ca5a9fe4e324c9f90a674f8a2f8a90883b",
+   "expected": "e91b4babe4bdf037f030c003d3a1745709834d58b4f66173544aac70e793c574"
+  },
+  {
+   "outpoints": [
+    "d6d5309215c31fe4da2b14208c491c0bd706e6558f7ce9e9e3ab9ad89e5d79fe:0"
+   ],
+   "migration_root": "7d787d3902896a46b2b92603532dfc625393cec6b814b444e60ac625600e7e24",
+   "expected": "2c8f9a06e00ff5dbeb2d6feff26a3b8e36225b8ea4cea0dfa4f6d1e823708fe0"
+  }
+ ],
+ "synthetic_partitions": [
+  {
+   "count": 1,
+   "batch_params": "regtest_stateless",
+   "expected": {
+    "batch_sizes": [
+     1
+    ],
+    "first_batch_weight": 6967,
+    "last_batch_first_outpoint": "ac6341fef597653415a0c3f264041d7f1907143f2df0233d846c21fb42849564:0"
+   }
+  },
+  {
+   "count": 10,
+   "batch_params": "regtest_stateless",
+   "expected": {
+    "batch_sizes": [
+     10
+    ],
+    "first_batch_weight": 12468,
+    "last_batch_first_outpoint": "ac6341fef597653415a0c3f264041d7f1907143f2df0233d846c21fb42849564:0"
+   }
+  },
+  {
+   "count": 100,
+   "batch_params": "regtest_stateless",
+   "expected": {
+    "batch_sizes": [
+     100
+    ],
+    "first_batch_weight": 68502,
+    "last_batch_first_outpoint": "ac6341fef597653415a0c3f264041d7f1907143f2df0233d846c21fb42849564:0"
+   }
+  },
+  {
+   "count": 1000,
+   "batch_params": "regtest_stateless",
+   "expected": {
+    "batch_sizes": [
+     632,
+     368
+    ],
+    "first_batch_weight": 399682,
+    "last_batch_first_outpoint": "5f841d1333cf5d2083b3c58ef3f6a5d2186999d3b6f28de2fb6f8e229d0beb57:1"
+   }
+  },
+  {
+   "count": 5000,
+   "batch_params": "regtest_stateless",
+   "expected": {
+    "batch_sizes": [
+     632,
+     632,
+     632,
+     632,
+     632,
+     632,
+     632,
+     576
+    ],
+    "first_batch_weight": 399810,
+    "last_batch_first_outpoint": "32e5f20b60db78ecfafdef5dd44348f7d4e1255125c9b4971eba37b20c1142fa:0"
+   }
+  },
+  {
+   "count": 10000,
+   "batch_params": "regtest_stateless",
+   "expected": {
+    "batch_sizes": [
+     632,
+     632,
+     632,
+     632,
+     632,
+     632,
+     632,
+     632,
+     632,
+     632,
+     632,
+     632,
+     632,
+     632,
+     632,
+     520
+    ],
+    "first_batch_weight": 399938,
+    "last_batch_first_outpoint": "305133aa37a03e593b5a8ce38d0de2b881df001369d2db1083af44a534eb82f9:1"
+   }
+  },
+  {
+   "count": 50000,
+   "batch_params": "regtest_stateless",
+   "expected": {
+    "batch_sizes": [
+     631,
+     631,
+     633,
+     631,
+     632,
+     633,
+     631,
+     632,
+     632,
+     631,
+     633,
+     631,
+     631,
+     633,
+     631,
+     632,
+     633,
+     631,
+     632,
+     632,
+     631,
+     633,
+     631,
+     631,
+     633,
+     631,
+     632,
+     633,
+     631,
+     632,
+     632,
+     631,
+     633,
+     631,
+     631,
+     633,
+     631,
+     632,
+     633,
+     631,
+     632,
+     632,
+     631,
+     633,
+     631,
+     631,
+     633,
+     631,
+     632,
+     633,
+     631,
+     632,
+     632,
+     631,
+     633,
+     631,
+     631,
+     633,
+     631,
+     632,
+     633,
+     631,
+     632,
+     632,
+     631,
+     633,
+     631,
+     631,
+     633,
+     631,
+     632,
+     633,
+     631,
+     632,
+     632,
+     631,
+     633,
+     631,
+     631,
+     88
+    ],
+    "first_batch_weight": 399597,
+    "last_batch_first_outpoint": "1ef0de6d442e475b5233a099594d7486666c1b3d4a910ab09d4c8e7f7f16e03f:0"
+   }
+  },
+  {
+   "count": 100000,
+   "batch_params": "regtest_stateless",
+   "expected": {
+    "batch_sizes": [
+     629,
+     633,
+     633,
+     629,
+     633,
+     633,
+     629,
+     633,
+     633,
+     630,
+     632,
+     633,
+     631,
+     631,
+     633,
+     632,
+     631,
+     633,
+     632,
+     630,
+     633,
+     633,
+     629,
+     633,
+     633,
+     629,
+     633,
+     633,
+     629,
+     633,
+     633,
+     630,
+     632,
+     633,
+     631,
+     631,
+     633,
+     632,
+     630,
+     633,
+     633,
+     629,
+     633,
+     633,
+     629,
+     633,
+     633,
+     629,
+     633,
+     633,
+     630,
+     633,
+     633,
+     630,
+     632,
+     633,
+     631,
+     631,
+     633,
+     632,
+     630,
+     633,
+     633,
+     629,
+     633,
+     633,
+     629,
+     633,
+     633,
+     629,
+     633,
+     633,
+     630,
+     632,
+     633,
+     631,
+     632,
+     633,
+     631,
+     631,
+     633,
+     632,
+     630,
+     633,
+     633,
+     629,
+     633,
+     633,
+     629,
+     633,
+     633,
+     629,
+     633,
+     633,
+     630,
+     632,
+     633,
+     631,
+     631,
+     633,
+     632,
+     631,
+     633,
+     632,
+     630,
+     633,
+     633,
+     629,
+     633,
+     633,
+     629,
+     633,
+     633,
+     629,
+     633,
+     633,
+     630,
+     632,
+     633,
+     631,
+     631,
+     633,
+     632,
+     630,
+     633,
+     633,
+     629,
+     633,
+     633,
+     629,
+     633,
+     633,
+     629,
+     633,
+     633,
+     630,
+     633,
+     633,
+     630,
+     632,
+     633,
+     631,
+     631,
+     633,
+     632,
+     630,
+     633,
+     633,
+     629,
+     633,
+     633,
+     629,
+     633,
+     633,
+     629,
+     633,
+     633,
+     630,
+     184
+    ],
+    "first_batch_weight": 399683,
+    "last_batch_first_outpoint": "f1bbe0b74be91d4ba085df2b10fb0f734d3b78fcfdaed615fb7cdd45bf8c9db6:0"
+   }
+  },
+  {
+   "count": 10000,
+   "batch_params": "regtest_stateful",
+   "expected": {
+    "batch_sizes": [
+     640,
+     640,
+     640,
+     640,
+     640,
+     640,
+     640,
+     640,
+     640,
+     640,
+     640,
+     640,
+     640,
+     640,
+     640,
+     400
+    ],
+    "first_batch_weight": 399597,
+    "last_batch_first_outpoint": "88ccea658cc0acc1239d1099feaf562a5309af7f25f0c91716461a22fdf3c6f4:0"
+   }
+  }
+ ]
+}
