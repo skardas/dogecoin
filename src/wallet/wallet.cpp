@@ -1536,7 +1536,7 @@ CBlockIndex* CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, bool f
 {
 #ifdef ENABLE_DIP_REGTEST
     // A rescan from the start: the history of imported keys is known again.
-    if (this == pwalletMain && pindexStart && pindexStart->nHeight <= 1)
+    if (fFileBacked && pindexStart && pindexStart->nHeight <= 1)
         dipwallet::NoteFullRescan();
 #endif
     CBlockIndex* ret = nullptr;

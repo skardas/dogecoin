@@ -837,7 +837,8 @@ void OnImport(const CScript& script, bool rescanned)
 void OnFullRescan()
 {
     // Also at startup (-rescan), before OnLoad read the records.
-    if (!pwalletMain || pwalletMain->strWalletFile.empty()) return; // a wallet without a file (unit tests)
+    // Called only for a wallet with a file (CWallet::fFileBacked), also at
+    // startup before pwalletMain is set.
     noScan.clear();
     ++localChanges;
     try {
