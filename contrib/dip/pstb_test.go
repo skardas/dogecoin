@@ -81,7 +81,7 @@ func TestCorePSTBPreparationRefund(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitMempool(t, f, g, id, true)
+	waitCoreRelay(t, f, g, id)
 	g.GenerateAuxPow(1, fx.miner.Address)
 	checkAuxPayment(t, g, c, 419, id)
 	checkDeployment(t, c, "pstb", 500, false)
@@ -406,7 +406,7 @@ func TestCorePSTBAuxRefund(t *testing.T) {
 	if _, err := c.SendRawTransaction(sweeps[1]); err != nil {
 		t.Fatal(err)
 	}
-	waitMempool(t, f, g, TxIDHex(decodeTx(t, sweeps[1])), true)
+	waitCoreRelay(t, f, g, TxIDHex(decodeTx(t, sweeps[1])))
 	g.GenerateAuxPow(1, fx.destAddr)
 	checkAuxPayment(t, g, c, 141, TxIDHex(decodeTx(t, sweeps[1])))
 

@@ -5,7 +5,9 @@ package regtest
 
 import (
 	"encoding/hex"
+	"fmt"
 	"testing"
+	"time"
 
 	"dogego/wire"
 )
@@ -88,7 +90,7 @@ func TestCorePSTBMultiSameKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	id1 := TxIDHex(f1)
-	waitMempool(t, f, g, id1, true)
+	waitCoreRelay(t, f, g, id1)
 	mineCore(t, c, dest)
 	checkAuxPayment(t, g, c, 131, id1)
 	// DogeGo funds A a third time and mines it (AuxPoW); Core follows.
@@ -143,7 +145,7 @@ func TestCorePSTBMultiSameKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitMempool(t, f, g, idA, true)
+	waitCoreRelay(t, f, g, idA)
 	waitMempool(t, f, c, idB, true)
 	sendExpectErr(t, c, sS, "", "conflicting sweep on Core")
 	sendExpectErr(t, g, sS, "", "conflicting sweep on DogeGo")
@@ -178,7 +180,7 @@ func TestCorePSTBMultiSameKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitMempool(t, f, g, rid1, true)
+	waitCoreRelay(t, f, g, rid1)
 	waitMempool(t, f, c, rid2, true)
 	if err := g.RPC.Call(nil, "createpstbrefund", ref(a, id2, 0), coin/50); err == nil {
 		t.Fatal("refund of the later funding at 431")
@@ -193,7 +195,7 @@ func TestCorePSTBMultiSameKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitMempool(t, f, g, ridLate, true)
+	waitCoreRelay(t, f, g, ridLate)
 	mineCore(t, c, dest)
 	checkAuxPayment(t, g, c, 433, ridLate)
 	for _, n := range []*Node{g, c} {
@@ -207,4 +209,17 @@ func TestCorePSTBMultiSameKey(t *testing.T) {
 		}
 	}
 	sameTip(t, g, c)
+}
+
+// waitCoreRelay waits for a transaction that Core relays to DogeGo.
+// Core sends transaction announcements on a random timer
+// (PoissonNextSend with INVENTORY_BROADCAST_INTERVAL = 5 s, the full
+// interval for an inbound peer, and DogeGo dials Core here). Measured
+// delays reached 17 s, so the 15 s of waitMempool is too short for this
+// direction. 60 s matches the other Core relay waits in this folder.
+func waitCoreRelay(t *testing.T, f *Framework, n *Node, txid string) {
+	t.Helper()
+	f.WaitFor(fmt.Sprintf("node%d mempool has %s (Core relay)", n.Index, txid), 60*time.Second, func() bool {
+		return inMempool(t, n, txid)
+	})
 }
