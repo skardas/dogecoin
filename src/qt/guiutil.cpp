@@ -13,7 +13,7 @@
 
 #include "base58.h"
 #ifdef ENABLE_DIP_REGTEST
-#include "dipaddress.h"
+#include "dipgui.h"
 #endif
 #include "primitives/transaction.h"
 #include "init.h"
@@ -249,7 +249,7 @@ bool isDust(const QString& address, const CAmount& amount)
     CTxDestination dest = CBitcoinAddress(address.toStdString()).Get();
     CScript script = GetScriptForDestination(dest);
 #ifdef ENABLE_DIP_REGTEST
-    DecodeP2MR(address.toStdString(), script);
+    dipgui::P2MRScript(address, script);
 #endif
     CTxOut txOut(amount, script);
     return txOut.IsDust(CWallet::discardThreshold);

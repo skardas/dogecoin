@@ -18,6 +18,10 @@ static const int WITNESS_SCALE_FACTOR = 4;
 
 /** An amount smaller than this is considered dust */
 extern CAmount nDustLimit;
+#ifdef ENABLE_DIP_REGTEST
+/** True on a regtest chain with DIP heights (set at startup). */
+extern bool g_dip_strict_witness;
+#endif
 
 /** An outpoint - a combination of a transaction hash and an index n into its vout */
 class COutPoint
@@ -236,7 +240,8 @@ inline void UnserializeTransaction(TxType& tx, Stream& s) {
         }
 #ifdef ENABLE_DIP_REGTEST
         // BIP144: an entirely empty witness must use legacy serialization.
-        if (!tx.HasWitness()) throw std::ios_base::failure("Superfluous witness record");
+        // Set only on a regtest chain with DIP heights, as in DogeGo.
+        if (g_dip_strict_witness && !tx.HasWitness()) throw std::ios_base::failure("Superfluous witness record");
 #endif
     }
     if (flags) {

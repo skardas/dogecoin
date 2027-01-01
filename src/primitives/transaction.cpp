@@ -8,6 +8,9 @@
 #include "hash.h"
 #include "tinyformat.h"
 #include "utilstrencodings.h"
+#ifdef ENABLE_DIP_REGTEST
+bool g_dip_strict_witness = false;
+#endif
 
 std::string COutPoint::ToString() const
 {

@@ -14,6 +14,9 @@
 #include "util.h"
 #include "utiltime.h"
 #include "wallet/wallet.h"
+#ifdef ENABLE_DIP_REGTEST
+#include "wallet/dipwallet.h"
+#endif
 
 #include <atomic>
 
@@ -850,8 +853,8 @@ bool CWalletDB::Recover(CDBEnv& dbenv, const std::string& filename, bool fOnlyKe
 {
     // Recovery procedure:
     // move wallet file to wallet.timestamp.bak
-    // Call Salvage (with fAggressive=true if the file
-    // fails verification) to get as much data as possible.
+    // Call Salvage with fAggressive=true to
+    // get as much data as possible.
     // Rewrite salvaged data to fresh wallet file
     // Set -rescan so any missing transactions will be
     // found.
@@ -868,26 +871,18 @@ bool CWalletDB::Recover(CDBEnv& dbenv, const std::string& filename, bool fOnlyKe
         return false;
     }
 
-    // Aggressive salvage also returns deleted and half-overwritten records from
-    // free space, even from an intact file (Berkeley DB DB_AGGRESSIVE). A stale
-    // "ckey" or "dipp2mr" among them breaks the wallet ("Some keys decrypt but
-    // not all", a key that is not there). Go aggressive only if the file fails
-    // verification.
-    bool fIntact;
-    {
-        LOCK(dbenv.cs_db);
-        Db db(dbenv.dbenv, 0);
-        fIntact = db.verify(newFilename.c_str(), NULL, NULL, 0) == 0;
-    }
-    const char* mode = fIntact ? "" : "(aggressive)";
     std::vector<CDBEnv::KeyValPair> salvagedData;
-    bool fSuccess = dbenv.Salvage(newFilename, !fIntact, salvagedData);
+#ifdef ENABLE_DIP_REGTEST
+    bool fSuccess = dbenv.Salvage(newFilename, dipwallet::SalvageAggressive(dbenv, newFilename), salvagedData);
+#else
+    bool fSuccess = dbenv.Salvage(newFilename, true, salvagedData);
+#endif
     if (salvagedData.empty())
     {
-        LogPrintf("Salvage%s found no records in %s.\n", mode, newFilename);
+        LogPrintf("Salvage(aggressive) found no records in %s.\n", newFilename);
         return false;
     }
-    LogPrintf("Salvage%s found %u records\n", mode, salvagedData.size());
+    LogPrintf("Salvage(aggressive) found %u records\n", salvagedData.size());
 
     std::unique_ptr<Db> pdbCopy(new Db(dbenv.dbenv, 0));
     int ret = pdbCopy->open(NULL,               // Txn pointer
@@ -919,8 +914,11 @@ bool CWalletDB::Recover(CDBEnv& dbenv, const std::string& filename, bool fOnlyKe
                 fReadOK = ReadKeyValue(&dummyWallet, ssKey, ssValue,
                                         wss, strType, strErr);
             }
-            // Keep DIP P2MR/PSTB records: their keys are useless without them.
-            if (!IsKeyType(strType) && strType != "hdchain" && strType.compare(0, 3, "dip") != 0)
+#ifdef ENABLE_DIP_REGTEST
+            // Keep the DIP wallet records: their keys are useless without them.
+            if (strType.compare(0, 3, "dip") != 0)
+#endif
+            if (!IsKeyType(strType) && strType != "hdchain")
                 continue;
             if (!fReadOK)
             {

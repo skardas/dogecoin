@@ -357,9 +357,23 @@ std::string CheckLegacyTx(const CTransaction& tx)
     return std::string();
 }
 
+bool SalvageAggressive(CDBEnv& dbenv, const std::string& filename)
+{
+    if (!P2MRScheduled()) return true;
+    bool intact;
+    {
+        LOCK(dbenv.cs_db);
+        Db db(dbenv.dbenv, 0);
+        intact = db.verify(filename.c_str(), NULL, NULL, 0) == 0;
+    }
+    if (intact) LogPrintf("DIP regtest: %s verifies, normal salvage\n", filename);
+    return !intact;
+}
+
 void OnWalletLoaded()
 {
-    if (!pwalletMain) return;
+    // Nothing to load where no DIP is scheduled (main, testnet, plain regtest).
+    if (!pwalletMain || !P2MRScheduled()) return;
     CScript probe = CScript() << OP_2 << std::vector<unsigned char>(32, 0);
     IsMineScript(probe); // load the root set
     for (auto hook : LoadHooks()) hook();
@@ -873,6 +887,9 @@ const CRPCCommand commands[] = {
 
 void RegisterRPCCommands(CRPCTable& t)
 {
+    // The DIP RPCs exist only where a DIP is scheduled (a regtest with
+    // -p2mrheight). Main and testnet never see them.
+    if (!P2MRScheduled()) return;
     for (const CRPCCommand& c : commands) t.appendCommand(c.name, &c);
     dipseed::RegisterRPCCommands(t);
 }

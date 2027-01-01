@@ -1,0 +1,28 @@
+# Copyright (c) 2026 The Dogecoin Core developers
+# Distributed under the MIT software license, see COPYING.
+#
+# Regtest DIP build, only with --enable-dip-regtest. Included at the end of
+# Makefile.am so that the base Makefiles stay unchanged.
+
+BITCOIN_CORE_H += dip.h dipaddress.h dipchain.h dipflags.h dipinit.h rpc/dipclient.h
+
+libdogecoin_server_a_SOURCES += dipchain.cpp dipinit.cpp \
+  script/dipverify.cpp script/dipverify.h script/dip_kat.h script/shrincs.cpp script/shrincs.h
+
+libdogecoin_wallet_a_SOURCES += wallet/dipseed.cpp wallet/dipseed.h wallet/bip39_english.h \
+  wallet/dipsign.cpp wallet/dipsign.h wallet/dipwallet.cpp wallet/dipwallet.h
+
+if ENABLE_TESTS
+BITCOIN_TESTS += test/dip_witness_tests.cpp
+if ENABLE_WALLET
+BITCOIN_TESTS += wallet/test/dipsign_tests.cpp
+endif
+endif
+
+if ENABLE_QT
+BITCOIN_QT_H += qt/p2mrdialog.h qt/dipgui.h
+if ENABLE_WALLET
+BITCOIN_QT_CPP += qt/p2mrdialog.cpp qt/dipgui.cpp
+QT_MOC_CPP += qt/moc_p2mrdialog.cpp
+endif
+endif

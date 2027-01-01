@@ -18,6 +18,7 @@
 #include <vector>
 
 class CCoinControl;
+class CDBEnv;
 class CCoinsViewCache;
 class CMutableTransaction;
 class CRPCTable;
@@ -155,6 +156,12 @@ bool PSTBEnabled();
 // Called once the wallet is loaded. Branch modules add their own hooks.
 void AddLoadHook(void (*hook)());
 void OnWalletLoaded();
+
+// -salvagewallet (CWalletDB::Recover): aggressive Berkeley DB salvage, as in
+// base, except on a regtest with a DIP height where an intact file gets a
+// normal salvage. Aggressive salvage also returns deleted and half-written
+// records from free space, for example a stale DIP record.
+bool SalvageAggressive(CDBEnv& dbenv, const std::string& filename);
 }
 
 #endif

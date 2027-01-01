@@ -4,8 +4,10 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include "dipaddress.h"
 #include "rpc/mining.h"
+#ifdef ENABLE_DIP_REGTEST
+#include "dipchain.h"
+#endif
 
 #include "base58.h"
 #include "amount.h"
@@ -101,7 +103,12 @@ UniValue getnetworkhashps(const JSONRPCRequest& request)
 
 UniValue generateBlocks(std::shared_ptr<CReserveScript> coinbaseScript, int nGenerate, uint64_t nMaxTries, bool keepScript, int nMineAuxPow)
 {
+    // Dogecoin: Never mine witness tx
+#ifdef ENABLE_DIP_REGTEST
     const bool fMineWitnessTx = P2MRScheduled();
+#else
+    const bool fMineWitnessTx = false;
+#endif
     static const int nInnerLoopCount = 0x10000;
     int nHeightStart = 0;
     int nHeightEnd = 0;
@@ -243,12 +250,16 @@ UniValue generatetoaddress(const JSONRPCRequest& request)
     }
 
     CBitcoinAddress address(request.params[1].get_str());
-    CScript payout;
-    if (!address.IsValid() && !DecodeP2MR(request.params[1].get_str(), payout))
+#ifdef ENABLE_DIP_REGTEST
+    std::shared_ptr<CReserveScript> dipPayout;
+    if (!address.IsValid() && dipchain::P2MRPayout(request.params[1].get_str(), dipPayout))
+        return generateBlocks(dipPayout, nGenerate, nMaxTries, false, nMineAuxPow);
+#endif
+    if (!address.IsValid())
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Error: Invalid address");
 
     std::shared_ptr<CReserveScript> coinbaseScript(new CReserveScript());
-    coinbaseScript->reserveScript = payout.empty() ? GetScriptForDestination(address.Get()) : payout;
+    coinbaseScript->reserveScript = GetScriptForDestination(address.Get());
 
     return generateBlocks(coinbaseScript, nGenerate, nMaxTries, false, nMineAuxPow);
 }
@@ -355,7 +366,12 @@ std::string gbt_vb_name(const Consensus::DeploymentPos pos) {
 
 UniValue getblocktemplate(const JSONRPCRequest& request)
 {
+    // Dogecoin: Never mine witness tx
+#ifdef ENABLE_DIP_REGTEST
     const bool fMineWitnessTx = P2MRScheduled();
+#else
+    const bool fMineWitnessTx = false;
+#endif
     if (request.fHelp || request.params.size() > 1)
         throw runtime_error(
             "getblocktemplate ( TemplateRequest )\n"
@@ -586,7 +602,11 @@ UniValue getblocktemplate(const JSONRPCRequest& request)
 
         // Create new block
         CScript scriptDummy = CScript() << OP_TRUE;
+#ifdef ENABLE_DIP_REGTEST
         pblocktemplate = BlockAssembler(Params()).CreateNewBlock(scriptDummy, fMineWitnessTx && fSupportsSegwit);
+#else
+        pblocktemplate = BlockAssembler(Params()).CreateNewBlock(scriptDummy, fMineWitnessTx);
+#endif
         if (!pblocktemplate)
             throw JSONRPCError(RPC_OUT_OF_MEMORY, "Out of memory");
 
@@ -601,7 +621,11 @@ UniValue getblocktemplate(const JSONRPCRequest& request)
     pblock->nNonce = 0;
 
     // NOTE: If at some point we support pre-segwit miners post-segwit-activation, this needs to take segwit support into consideration
-    const bool fPreSegWit = !IsWitnessEnabled(pindexPrev, consensusParams);
+#ifdef ENABLE_DIP_REGTEST
+    const bool fPreSegWit = !dipchain::UseWitnessCommitment(pindexPrev, consensusParams, THRESHOLD_ACTIVE == VersionBitsState(pindexPrev, consensusParams, Consensus::DEPLOYMENT_SEGWIT, versionbitscache));
+#else
+    const bool fPreSegWit = (THRESHOLD_ACTIVE != VersionBitsState(pindexPrev, consensusParams, Consensus::DEPLOYMENT_SEGWIT, versionbitscache));
+#endif
 
     UniValue aCaps(UniValue::VARR); aCaps.push_back("proposal");
 

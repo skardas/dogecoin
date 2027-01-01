@@ -100,7 +100,6 @@ private:
     QAction *sendCoinsMenuAction;
     QAction *usedSendingAddressesAction;
     QAction *usedReceivingAddressesAction;
-    QAction *p2mrKeysAction = nullptr; // DIP-P2MR builds only
     QAction *importPrivateKeyAction;
     QAction *signMessageAction;
     QAction *verifyMessageAction;

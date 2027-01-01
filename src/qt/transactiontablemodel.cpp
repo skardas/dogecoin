@@ -417,10 +417,11 @@ QString TransactionTableModel::formatTxToAddress(const TransactionRecord *wtx, b
     case TransactionRecord::SendToOther:
         return QString::fromStdString(wtx->address) + watchAddress;
     case TransactionRecord::SendToSelf:
+#ifdef ENABLE_DIP_REGTEST
         // Set only for P2MR outputs (a PSTB sweep or refund, for example).
         if (!wtx->address.empty())
             return QString::fromStdString(wtx->address) + watchAddress;
-        return tr("(n/a)") + watchAddress;
+#endif
     default:
         return tr("(n/a)") + watchAddress;
     }

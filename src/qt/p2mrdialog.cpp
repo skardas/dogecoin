@@ -205,8 +205,8 @@ void P2MRDialog::refresh()
     }
     create->setEnabled(active);
     sendButton->setEnabled(active && confirmed > 0);
-    createSeedButton->setEnabled(!haveSeed);
-    restoreSeedButton->setEnabled(!haveSeed);
+    createSeedButton->setEnabled(!haveSeed && P2MRScheduled());
+    restoreSeedButton->setEnabled(!haveSeed && P2MRScheduled());
     shownHeight = height;
     seedStatus->setText(haveSeed ? tr("New keys come from the wallet's seed words (account %1).").arg(account)
                                  : tr("No seed words: new keys come from the wallet's key pool. Back up wallet.dat."));
@@ -378,7 +378,8 @@ void ShowMnemonic(QWidget* parent, const QString& words)
 
 void P2MRDialog::createSeed()
 {
-    if (!model) return;
+    // Seed words only where P2MR is scheduled (never main or testnet).
+    if (!model || !P2MRScheduled()) return;
     if (QMessageBox::question(this, tr("Create seed words"),
             tr("Create 24 new seed words for this wallet's P2MR keys? A wallet can have only one set of seed words. "
                "Keys created before stay valid but cannot be restored from them."),
@@ -404,7 +405,8 @@ void P2MRDialog::createSeed()
 
 void P2MRDialog::restoreSeed()
 {
-    if (!model) return;
+    // Seed words only where P2MR is scheduled (never main or testnet).
+    if (!model || !P2MRScheduled()) return;
     QDialog dlg(this);
     dlg.setWindowTitle(tr("Restore from seed words"));
     QPlainTextEdit* words = new QPlainTextEdit(&dlg);

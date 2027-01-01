@@ -5,10 +5,6 @@
 
 #include "walletview.h"
 
-#ifdef ENABLE_DIP_REGTEST
-#include "p2mrdialog.h"
-#endif
-
 #include "addressbookpage.h"
 #include "askpassphrasedialog.h"
 #include "bitcoingui.h"
@@ -313,16 +309,6 @@ void WalletView::usedReceivingAddresses()
     usedReceivingAddressesPage->show();
     usedReceivingAddressesPage->raise();
     usedReceivingAddressesPage->activateWindow();
-}
-
-void WalletView::p2mrKeys()
-{
-#ifdef ENABLE_DIP_REGTEST
-    if (!walletModel)
-        return;
-    P2MRDialog dlg(walletModel, this);
-    dlg.exec();
-#endif
 }
 
 void WalletView::importPrivateKey()

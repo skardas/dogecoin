@@ -142,12 +142,9 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "echojson", 7, "arg7" },
     { "echojson", 8, "arg8" },
     { "echojson", 9, "arg9" },
-    // DIP wallet RPCs
-    { "getnewp2mraddress", 1, "options" },
-    { "listp2mrunspent", 0, "minconf" },
-    { "listp2mrunspent", 1, "scan" },
-    { "sendp2mr", 0, "outputs" },
-    { "setp2mrseed", 2, "options" },
+#ifdef ENABLE_DIP_REGTEST
+#include "rpc/dipclient.h"
+#endif
 };
 
 class CRPCConvertTable

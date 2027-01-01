@@ -5,8 +5,10 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include "dipaddress.h"
 #include "rpc/mining.h"
+#ifdef ENABLE_DIP_REGTEST
+#include "dipaddress.h"
+#endif
 
 #include "base58.h"
 #include "chain.h"
@@ -67,7 +69,12 @@ static UniValue AuxMiningCreateBlock(const CScript& scriptPubKey)
     static uint64_t nStart;
     static unsigned nExtraNonce = 0;
 
+    // Dogecoin: Never mine witness tx
+#ifdef ENABLE_DIP_REGTEST
     const bool fMineWitnessTx = P2MRScheduled();
+#else
+    const bool fMineWitnessTx = false;
+#endif
 
     /* Search for cached blocks with given scriptPubKey and assign it to pBlock
      * if we find a match. This allows for creating multiple aux templates with
@@ -192,8 +199,10 @@ UniValue createauxblock(const JSONRPCRequest& request)
     // Check coinbase payout address
     CBitcoinAddress coinbaseAddress(request.params[0].get_str());
 
-    CScript payout;
-    if (DecodeP2MR(request.params[0].get_str(), payout)) return AuxMiningCreateBlock(payout);
+#ifdef ENABLE_DIP_REGTEST
+    CScript dipPayout;
+    if (DecodeP2MR(request.params[0].get_str(), dipPayout)) return AuxMiningCreateBlock(dipPayout);
+#endif
     if (!coinbaseAddress.IsValid())
         throw JSONRPCError(RPC_INVALID_PARAMETER,"Invalid coinbase payout address");
 
