@@ -3,6 +3,8 @@
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+from test_framework.dogecoin_profile import DogecoinProfile
+from test_framework.dogecoin_activation import VB_PERIOD, VB_THRESHOLD, block_version
 from test_framework.mininode import *
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import *
@@ -17,10 +19,9 @@ Generate chains with block versions that appear to be signalling unknown
 soft-forks, and test that warning alerts are generated.
 '''
 
-VB_PERIOD = 144 # versionbits period length for regtest
-VB_THRESHOLD = 108 # versionbits activation threshold for regtest
-VB_TOP_BITS = 0x20000000
-VB_UNKNOWN_BIT = 27 # Choose a bit unassigned to any deployment
+DOGE_VERSION = block_version(4)
+# Use an unassigned low bit. Bit 27 would change the Dogecoin chain ID.
+VB_UNKNOWN_BIT = 5
 
 WARN_UNKNOWN_RULES_MINED = "Unknown block versions being mined! It's possible unknown rules are in effect"
 WARN_UNKNOWN_RULES_ACTIVE = "unknown new rules activated (versionbit {})".format(VB_UNKNOWN_BIT)
@@ -63,7 +64,8 @@ class TestNode(NodeConnCB):
         return received_pong
 
 
-class VersionBitsWarningTest(BitcoinTestFramework):
+class VersionBitsWarningTest(DogecoinProfile, BitcoinTestFramework):
+    hp = 4 * VB_PERIOD
     whitelist_local_peers = False  # connects mininode peers from 127.0.0.1
 
     def __init__(self):
@@ -94,12 +96,14 @@ class VersionBitsWarningTest(BitcoinTestFramework):
             block_time += 1
             height += 1
             tip = block.sha256
-        peer.sync_with_ping()
+        assert peer.sync_with_ping()
+        assert_equal(self.nodes[0].getblockcount(), height)
+        assert_equal(int(self.nodes[0].getbestblockhash(), 16), tip)
 
     def test_versionbits_in_alert_file(self):
         with open(self.alert_filename, 'r', encoding='utf8') as f:
             alert_text = f.read()
-        assert(VB_PATTERN.match(alert_text))
+        assert not VB_PATTERN.search(alert_text)
 
     def run_test(self):
         # Setup the p2p connection and start up the network thread.
@@ -119,7 +123,7 @@ class VersionBitsWarningTest(BitcoinTestFramework):
 
         # 2. Now build one period of blocks on the tip, with < VB_THRESHOLD
         # blocks signaling some unknown bit.
-        nVersion = VB_TOP_BITS | (1<<VB_UNKNOWN_BIT)
+        nVersion = DOGE_VERSION | (1<<VB_UNKNOWN_BIT)
         self.send_blocks_with_version(test_node, VB_THRESHOLD-1, nVersion)
 
         # Fill rest of period with regular version blocks
@@ -143,8 +147,7 @@ class VersionBitsWarningTest(BitcoinTestFramework):
         assert(WARN_UNKNOWN_RULES_MINED in self.nodes[0].getnetworkinfo()["warnings"])
 
         # Mine a period worth of expected blocks so the generic block-version warning
-        # is cleared, and restart the node. This should move the versionbit state
-        # to ACTIVE.
+        # is cleared, and restart the node. Chain ID 98 excludes the BIP9 prefix.
         self.nodes[0].generate(VB_PERIOD)
         stop_nodes(self.nodes)
         # Empty out the alert file
@@ -152,16 +155,17 @@ class VersionBitsWarningTest(BitcoinTestFramework):
             pass
         self.nodes = start_nodes(self.num_nodes, self.options.tmpdir, self.extra_args)
 
-        # Connecting one block should be enough to generate an error.
+        # The low bit alone must never produce an activation alert.
         self.nodes[0].generate(1)
-        assert(WARN_UNKNOWN_RULES_ACTIVE in self.nodes[0].getinfo()["errors"])
-        assert(WARN_UNKNOWN_RULES_ACTIVE in self.nodes[0].getmininginfo()["errors"])
-        assert(WARN_UNKNOWN_RULES_ACTIVE in self.nodes[0].getnetworkinfo()["warnings"])
+        assert(WARN_UNKNOWN_RULES_ACTIVE not in self.nodes[0].getinfo()["errors"])
+        assert(WARN_UNKNOWN_RULES_ACTIVE not in self.nodes[0].getmininginfo()["errors"])
+        assert(WARN_UNKNOWN_RULES_ACTIVE not in self.nodes[0].getnetworkinfo()["warnings"])
         stop_nodes(self.nodes)
         self.test_versionbits_in_alert_file()
 
         # Test framework expects the node to still be running...
         self.nodes = start_nodes(self.num_nodes, self.options.tmpdir, self.extra_args)
+        self.finish_profile(self.nodes[0])
 
 if __name__ == '__main__':
     VersionBitsWarningTest().main()

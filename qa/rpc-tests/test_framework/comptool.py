@@ -83,7 +83,7 @@ class TestNode(NodeConnCB):
         for i in message.inv:
             if i.type == 1:
                 self.tx_request_map[i.hash] = True
-            elif i.type == 2:
+            elif i.type in (2, 2 | MSG_WITNESS_FLAG):
                 self.block_request_map[i.hash] = True
 
     def on_inv(self, conn, message):
@@ -173,12 +173,12 @@ class TestManager(object):
         self.tx_store       = TxStore(datadir)
         self.ping_counter   = 1
 
-    def add_all_connections(self, nodes):
+    def add_all_connections(self, nodes, services=NODE_NETWORK):
         for i in range(len(nodes)):
             # Create a p2p connection to each node
             test_node = TestNode(self.block_store, self.tx_store)
             self.test_nodes.append(test_node)
-            self.connections.append(NodeConn('127.0.0.1', p2p_port(i), nodes[i], test_node))
+            self.connections.append(NodeConn('127.0.0.1', p2p_port(i), nodes[i], test_node, services=services))
             # Make sure the TestNode (callback class) has a reference to its
             # associated NodeConn
             test_node.add_connection(self.connections[-1])

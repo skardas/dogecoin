@@ -79,6 +79,16 @@ class TestNode(NodeConnCB):
         self.ping_counter += 1
         return success
 
+def mine_upload_block(node, utxos):
+    # Pay enough for all fourteen 66 kB transactions at the mining floor.
+    if len(utxos) < 14:
+        utxos[:] = node.listunspent()
+    create_lots_of_big_transactions(node, gen_return_txouts(), utxos, 14, fee=Decimal("1"))
+    block = node.getblock(node.generate(1)[0])
+    assert_equal(len(block['tx']), 15)
+    assert 900000 < block['size'] < 1000000
+
+
 class MaxUploadTest(BitcoinTestFramework):
     whitelist_local_peers = False  # connects mininode peers from 127.0.0.1
 
@@ -92,7 +102,7 @@ class MaxUploadTest(BitcoinTestFramework):
         self.utxo_cache = []
 
     def setup_network(self):
-        # Start a node with maxuploadtarget of 200 MB (/24h)
+        # Start a node with maxuploadtarget of 800 MB (/24h)
         self.nodes = []
         self.nodes.append(start_node(0, self.options.tmpdir, ["-debug", "-maxuploadtarget=800", "-blockmaxsize=999000"]))
 
@@ -123,7 +133,7 @@ class MaxUploadTest(BitcoinTestFramework):
         # Test logic begins here
 
         # Now mine a big block
-        mine_large_block(self.nodes[0], self.utxo_cache)
+        mine_upload_block(self.nodes[0], self.utxo_cache)
 
         # Store the hash; we'll request this later
         big_old_block = self.nodes[0].getbestblockhash()
@@ -134,7 +144,7 @@ class MaxUploadTest(BitcoinTestFramework):
         self.nodes[0].setmocktime(int(time.time()) - 2*60*60*24)
 
         # Mine one more block, so that the prior block looks old
-        mine_large_block(self.nodes[0], self.utxo_cache)
+        mine_upload_block(self.nodes[0], self.utxo_cache)
 
         # We'll be requesting this new block too
         big_new_block = self.nodes[0].getbestblockhash()
@@ -148,11 +158,16 @@ class MaxUploadTest(BitcoinTestFramework):
 
         max_bytes_per_day = 800*1024*1024
         daily_buffer = 144 * 4000000
-        max_bytes_available = max_bytes_per_day - daily_buffer
-        success_count = max_bytes_available // old_block_size
+        target = self.nodes[0].getnettotals()['uploadtarget']
+        assert_equal(target['target'], max_bytes_per_day)
+        assert_equal(target['time_left_in_cycle'], 86400)
+        # Each response includes the 24-byte message header and a 32-byte pong.
+        max_bytes_available = target['bytes_left_in_cycle'] - daily_buffer
+        success_count = max_bytes_available // (old_block_size + 24 + 32)
+        assert success_count >= 260
 
         # 576MB will be reserved for relaying new blocks, so expect this to
-        # succeed for ~235 tries.
+        # succeed for at least 260 full-size responses.
         for i in range(success_count):
             test_nodes[0].send_message(getdata_request)
             test_nodes[0].sync_with_ping()
@@ -163,7 +178,7 @@ class MaxUploadTest(BitcoinTestFramework):
         # the test has been running so far).
         for i in range(3):
             test_nodes[0].send_message(getdata_request)
-        test_nodes[0].wait_for_disconnect()
+        assert test_nodes[0].wait_for_disconnect()
         assert_equal(len(self.nodes[0].getpeerinfo()), 2)
         print("Peer 0 disconnected after downloading old block too many times")
 
@@ -181,7 +196,7 @@ class MaxUploadTest(BitcoinTestFramework):
         # But if test_nodes[1] tries for an old block, it gets disconnected too.
         getdata_request.inv = [CInv(2, big_old_block)]
         test_nodes[1].send_message(getdata_request)
-        test_nodes[1].wait_for_disconnect()
+        assert test_nodes[1].wait_for_disconnect()
         assert_equal(len(self.nodes[0].getpeerinfo()), 1)
 
         print("Peer 1 disconnected after trying to download old block")
@@ -226,7 +241,8 @@ class MaxUploadTest(BitcoinTestFramework):
 
         getdata_request.inv = [CInv(2, big_old_block)]
         test_nodes[1].send_message(getdata_request)
-        test_nodes[1].wait_for_disconnect()
+        assert not test_nodes[1].wait_for_disconnect()
+        assert_equal(test_nodes[1].block_receive_map[big_old_block], 1)
         assert_equal(len(self.nodes[0].getpeerinfo()), 3) #node is still connected because of the whitelist
 
         print("Peer 1 still connected after trying to download old block (whitelisted)")

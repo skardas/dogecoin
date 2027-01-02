@@ -17,8 +17,8 @@ transactions:
               output can be spent
     102:      a block containing a transaction spending the coinbase
               transaction output. The transaction has an invalid signature. 
-    103-2202: bury the bad block with just over two weeks' worth of blocks
-              (2100 blocks)
+    103-2202: retain 2100 full descendants, then extend the header chain
+              past two weeks of equivalent regtest work
 
 Start three nodes:
 
@@ -72,18 +72,22 @@ class SendHeadersTest(BitcoinTestFramework):
         self.num_nodes = 3
 
     def setup_network(self):
+        # On the two deep branches run the full index consistency audit
+        # on restart instead of scanning a million entries after each header.
+        # All header, work and transaction checks run normally.
         # Start node0. We don't start the other nodes yet since
         # we need to pre-mine a block with an invalid transaction
         # signature so we can pass in the block hash as assumevalid.
         self.nodes = []
-        self.nodes.append(start_node(0, self.options.tmpdir, ["-debug"]))
+        self.nodes.append(start_node(0, self.options.tmpdir, ["-debug", "-checkblockindex=0"]))
 
     def run_test(self):
 
-        # Connect to node0
+        # Announce headers as clients. These peers do not serve getdata
+        # during the long header-only phase, and send full blocks explicitly.
         node0 = BaseNode()
         connections = []
-        connections.append(NodeConn('127.0.0.1', p2p_port(0), self.nodes[0], node0))
+        connections.append(NodeConn('127.0.0.1', p2p_port(0), self.nodes[0], node0, services=0))
         node0.add_connection(connections[0])
 
         NetworkThread().start() # Start up network handling in another thread
@@ -140,7 +144,6 @@ class SendHeadersTest(BitcoinTestFramework):
         # Bury the assumed valid block 2100 deep
         for i in range(2100):
             block = create_block(self.tip, create_coinbase(height), self.block_time)
-            block.nVersion = 4
             block.solve()
             self.blocks.append(block)
             self.tip = block.sha256
@@ -149,16 +152,16 @@ class SendHeadersTest(BitcoinTestFramework):
 
         # Start node1 and node2 with assumevalid so they accept a block with a bad signature.
         self.nodes.append(start_node(1, self.options.tmpdir,
-                                     ["-debug", "-assumevalid=" + hex(block102.sha256)]))
+                                     ["-debug", "-checkblockindex=0", "-assumevalid=" + hex(block102.sha256)]))
         node1 = BaseNode()  # connects to node1
-        connections.append(NodeConn('127.0.0.1', p2p_port(1), self.nodes[1], node1))
+        connections.append(NodeConn('127.0.0.1', p2p_port(1), self.nodes[1], node1, services=0))
         node1.add_connection(connections[1])
         node1.wait_for_verack()
 
         self.nodes.append(start_node(2, self.options.tmpdir,
                                      ["-debug", "-assumevalid=" + hex(block102.sha256)]))
         node2 = BaseNode()  # connects to node2
-        connections.append(NodeConn('127.0.0.1', p2p_port(2), self.nodes[2], node2))
+        connections.append(NodeConn('127.0.0.1', p2p_port(2), self.nodes[2], node2, services=0))
         node2.add_connection(connections[2])
         node2.wait_for_verack()
 
@@ -169,25 +172,58 @@ class SendHeadersTest(BitcoinTestFramework):
         node1.send_header_for_blocks(self.blocks[2000:])
         node2.send_header_for_blocks(self.blocks[0:200])
 
+        # Regtest has one second of work per block. Keep the full block
+        # checks below and stream additional headers in bounded batches.
+        target = 102 + 14 * 24 * 60 * 60 + 1
+        while height <= target:
+            batch = []
+            for _ in range(min(2000, target - height + 1)):
+                block = create_block(self.tip, create_coinbase(height), self.block_time)
+                block.solve()
+                batch.append(block)
+                self.tip = block.sha256
+                self.block_time += 1
+                height += 1
+            for peer in (node0, node1):
+                peer.send_header_for_blocks(batch)
+            if len(batch) < 2000 or height % 20000 < 2000:
+                for peer, rpc in zip((node0, node1), self.nodes):
+                    assert peer.sync_with_ping(timeout=120)
+                    assert_equal(rpc.getblockchaininfo()['headers'], height - 1)
+                assert node2.sync_with_ping()
+                print("Verified header height", height - 1)
+
         # Send 102 blocks to node0. Block 102 will be rejected.
         for i in range(101):
             node0.send_message(msg_block(self.blocks[i]))
-        node0.sync_with_ping() # make sure the most recent block is synced
+        assert node0.sync_with_ping() # make sure the most recent block is synced
         node0.send_message(msg_block(self.blocks[101]))
+        node0.wait_for_disconnect()
         assert_equal(self.nodes[0].getblock(self.nodes[0].getbestblockhash())['height'], 101)
 
-        # Send 3102 blocks to node1. All blocks will be accepted.
+        # Send 2202 blocks to node1. All blocks will be accepted.
         for i in range(2202):
             node1.send_message(msg_block(self.blocks[i]))
-        node1.sync_with_ping() # make sure the most recent block is synced
+        assert node1.sync_with_ping(timeout=120) # make sure the most recent block is synced
         assert_equal(self.nodes[1].getblock(self.nodes[1].getbestblockhash())['height'], 2202)
 
         # Send 102 blocks to node2. Block 102 will be rejected.
         for i in range(101):
             node2.send_message(msg_block(self.blocks[i]))
-        node2.sync_with_ping() # make sure the most recent block is synced
+        assert node2.sync_with_ping() # make sure the most recent block is synced
         node2.send_message(msg_block(self.blocks[101]))
+        node2.wait_for_disconnect()
         assert_equal(self.nodes[2].getblock(self.nodes[2].getbestblockhash())['height'], 101)
+
+        # Reopen both deep indexes with consistency checks enabled.
+        for i, expected in enumerate((101, 2202)):
+            stop_node(self.nodes[i], i)
+            args = ["-checkblockindex=1"]
+            if i == 1:
+                args.append("-assumevalid=" + hex(block102.sha256))
+            self.nodes[i] = start_node(i, self.options.tmpdir, args)
+            assert_equal(self.nodes[i].getblockcount(), expected)
+            assert_equal(self.nodes[i].getbestblockhash(), self.blocks[expected - 1].hash)
 
 if __name__ == '__main__':
     SendHeadersTest().main()

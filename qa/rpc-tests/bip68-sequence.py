@@ -7,6 +7,8 @@
 # Test BIP68 implementation
 #
 
+from test_framework.dogecoin_profile import DogecoinProfile
+from test_framework.dogecoin_activation import VB_PERIOD, block_version
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import *
 from test_framework.script import *
@@ -21,11 +23,13 @@ SEQUENCE_LOCKTIME_MASK = 0x0000ffff
 # RPC error for non-BIP68 final transactions
 NOT_FINAL_ERROR = "64: non-BIP68-final"
 
-class BIP68Test(BitcoinTestFramework):
+
+class BIP68Test(DogecoinProfile, BitcoinTestFramework):
+    sunset_delay = 120
     def __init__(self):
         super().__init__()
         self.num_nodes = 2
-        self.setup_clean_chain = False
+        self.setup_clean_chain = True
 
     def setup_network(self):
         self.nodes = []
@@ -36,8 +40,12 @@ class BIP68Test(BitcoinTestFramework):
         connect_nodes(self.nodes[0], 1)
 
     def run_test(self):
-        # Generate some coins
-        self.nodes[0].generate(110)
+        # Both wallets need mature coins. Build from genesis with the
+        # requested activation schedule rather than reusing a cached chain.
+        self.nodes[1].generate(50)
+        sync_blocks(self.nodes)
+        self.nodes[0].generate(260)
+        sync_blocks(self.nodes)
 
         print("Running test disable flag")
         self.test_disable_flag()
@@ -48,18 +56,20 @@ class BIP68Test(BitcoinTestFramework):
         print("Running test sequence-lock-unconfirmed-inputs")
         self.test_sequence_lock_unconfirmed_inputs()
 
-        print("Running test BIP68 not consensus before versionbits activation")
-        self.test_bip68_not_consensus()
+        print("Running test BIP68 not consensus before the P2MR boundary")
+        self.test_bip68_block()
 
-        print("Verifying nVersion=2 transactions aren't standard")
+        print("Verifying nVersion=2 transactions relay before the boundary")
         self.test_version2_relay(before_activation=True)
 
-        print("Activating BIP68 (and 112/113)")
-        self.activateCSV()
+        print("Advancing to the P2MR boundary")
+        self.advance_to_profile()
 
-        print("Verifying nVersion=2 transactions are now standard")
+        print("Verifying nVersion=2 transactions still relay after the boundary")
         self.test_version2_relay(before_activation=False)
 
+        self.test_bip68_block(self.active)
+        self.finish_profile(self.nodes[0])
         print("Passed\n")
 
     # Test that BIP68 is not in effect if tx version is 1, or if
@@ -225,7 +235,9 @@ class BIP68Test(BitcoinTestFramework):
         tx2 = CTransaction()
         tx2.nVersion = 2
         tx2.vin = [CTxIn(COutPoint(tx1.sha256, 0), nSequence=0)]
-        tx2.vout = [CTxOut(int(tx1.vout[0].nValue - self.relayfee*COIN), CScript([b'a']))]
+        # A signed child must also clear the default 0.01 DOGE/kB mining floor.
+        child_fee = Decimal("0.01")
+        tx2.vout = [CTxOut(int(tx1.vout[0].nValue - child_fee*COIN), CScript([b'a']))]
         tx2_raw = self.nodes[0].signrawtransaction(ToHex(tx2))["hex"]
         tx2 = FromHex(tx2, tx2_raw)
         tx2.rehash()
@@ -261,7 +273,7 @@ class BIP68Test(BitcoinTestFramework):
 
         # Now mine some blocks, but make sure tx2 doesn't get mined.
         # Use prioritisetransaction to lower the effective feerate to 0
-        self.nodes[0].prioritisetransaction(tx2.hash, -1e15, int(-self.relayfee*COIN))
+        self.nodes[0].prioritisetransaction(tx2.hash, -1e15, int(-child_fee*COIN))
         cur_time = int(time.time())
         for i in range(10):
             self.nodes[0].setmocktime(cur_time + 600)
@@ -274,7 +286,7 @@ class BIP68Test(BitcoinTestFramework):
         test_nonzero_locks(tx2, self.nodes[0], self.relayfee, use_height_lock=False)
 
         # Mine tx2, and then try again
-        self.nodes[0].prioritisetransaction(tx2.hash, 1e15, int(self.relayfee*COIN))
+        self.nodes[0].prioritisetransaction(tx2.hash, 1e15, int(child_fee*COIN))
 
         # Advance the time on the node so that we can test timelocks
         self.nodes[0].setmocktime(cur_time+600)
@@ -330,7 +342,7 @@ class BIP68Test(BitcoinTestFramework):
         height = self.nodes[0].getblockcount()
         for i in range(2):
             block = create_block(tip, create_coinbase(height), cur_time)
-            block.nVersion = 3
+            block.nVersion = block_version(3)
             block.rehash()
             block.solve()
             tip = block.sha256
@@ -351,7 +363,7 @@ class BIP68Test(BitcoinTestFramework):
     # versionbits activation.  If more blocks are mined prior to this test
     # being run, then it's possible the test has activated the soft fork, and
     # this test should be moved to run earlier, or deleted.
-    def test_bip68_not_consensus(self):
+    def test_bip68_block(self, enforce=False):
         assert(get_bip9_status(self.nodes[0], 'csv')['status'] != 'active')
         txid = self.nodes[0].sendtoaddress(self.nodes[0].getnewaddress(), 2)
 
@@ -390,26 +402,43 @@ class BIP68Test(BitcoinTestFramework):
         # make a block that violates bip68; ensure that the tip updates
         tip = int(self.nodes[0].getbestblockhash(), 16)
         block = create_block(tip, create_coinbase(self.nodes[0].getblockcount()+1))
-        block.nVersion = 3
+        block.nVersion = block_version(4)
         block.vtx.extend([tx1, tx2, tx3])
         block.hashMerkleRoot = block.calc_merkle_root()
         block.rehash()
         block.solve()
 
-        self.nodes[0].submitblock(ToHex(block))
-        assert_equal(self.nodes[0].getbestblockhash(), block.hash)
+        node = self.nodes[0]
+        result = node.submitblock(ToHex(block))
+        if enforce:
+            assert_equal(result, 'bad-txns-nonfinal')
+            assert_equal(int(node.getbestblockhash(), 16), tip)
+            parent = create_block(tip, create_coinbase(node.getblockcount()+1))
+            parent.vtx.extend([tx1, tx2])
+            parent.hashMerkleRoot = parent.calc_merkle_root()
+            parent.rehash()
+            parent.solve()
+            assert_equal(node.submitblock(ToHex(parent)), None)
+            assert_equal(node.getbestblockhash(), parent.hash)
+            node.generate(sequence_value - 1)
+            assert_equal(node.sendrawtransaction(ToHex(tx3)), tx3.hash)
+            assert tx3.hash in node.getblock(node.generate(1)[0])['tx']
+        else:
+            assert_equal(result, None)
+            assert_equal(node.getbestblockhash(), block.hash)
 
-    def activateCSV(self):
-        # activation should happen at block height 432 (3 periods)
-        min_activation_height = 432
+    def advance_to_profile(self):
+        # Three Dogecoin regtest periods.
+        min_activation_height = 3 * VB_PERIOD
         height = self.nodes[0].getblockcount()
-        assert(height < 432)
-        self.nodes[0].generate(432-height)
-        assert(get_bip9_status(self.nodes[0], 'csv')['status'] == 'active')
+        assert(height < min_activation_height)
+        self.nodes[0].generate(min_activation_height-height)
+        assert_equal(get_bip9_status(self.nodes[0], 'csv')['status'], 'started')
         sync_blocks(self.nodes)
 
     # Use self.nodes[1] to test standardness relay policy
     def test_version2_relay(self, before_activation):
+        assert_equal(self.nodes[1].getblockcount() < self.hp, before_activation)
         inputs = [ ]
         outputs = { self.nodes[1].getnewaddress() : 1.0 }
         rawtx = self.nodes[1].createrawtransaction(inputs, outputs)
@@ -417,11 +446,8 @@ class BIP68Test(BitcoinTestFramework):
         tx = FromHex(CTransaction(), rawtxfund)
         tx.nVersion = 2
         tx_signed = self.nodes[1].signrawtransaction(ToHex(tx))["hex"]
-        try:
-            tx_id = self.nodes[1].sendrawtransaction(tx_signed)
-            assert(before_activation == False)
-        except:
-            assert(before_activation)
+        tx_id = self.nodes[1].sendrawtransaction(tx_signed)
+        assert tx_id in self.nodes[1].getrawmempool()
 
 
 if __name__ == '__main__':

@@ -22,6 +22,9 @@ class BlockStore(object):
 
     def erase(self, blockhash):
         del self.blockDB[repr(blockhash)]
+        full_key = 'witness-' + repr(blockhash)
+        if full_key in self.blockDB:
+            del self.blockDB[full_key]
 
     # lookup an entry and return the item as raw bytes
     def get(self, blockhash):
@@ -81,6 +84,11 @@ class BlockStore(object):
         block.calc_sha256()
         try:
             self.blockDB[repr(block.sha256)] = bytes(block.serialize())
+            full_key = 'witness-' + repr(block.sha256)
+            if any(not tx.wit.is_null() for tx in block.vtx):
+                self.blockDB[full_key] = block.serialize(True)
+            elif full_key in self.blockDB:
+                del self.blockDB[full_key]
         except TypeError as e:
             print("Unexpected error: ", sys.exc_info()[0], e.args)
         self.currentBlock = block.sha256
@@ -94,8 +102,10 @@ class BlockStore(object):
     def get_blocks(self, inv):
         responses = []
         for i in inv:
-            if (i.type == 2): # MSG_BLOCK
+            if i.type in (2, 2 | MSG_WITNESS_FLAG):
                 data = self.get(i.hash)
+                if i.type & MSG_WITNESS_FLAG:
+                    data = self.blockDB.get('witness-' + repr(i.hash), data)
                 if data is not None:
                     # Use msg_generic to avoid re-serialization
                     responses.append(msg_generic(b"block", data))
