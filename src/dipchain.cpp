@@ -133,6 +133,10 @@ bool ConnectBlockPrepass(const CBlock& block, CValidationState& state, CCoinsVie
         int64_t budget = 0;
         for (const auto& ref : block.vtx) {
             const auto& candidate = *ref;
+            // Report the same block rejection as ConnectBlock before the
+            // generic input check can return an empty reject reason.
+            if (!candidate.IsCoinBase() && !scratch.HaveInputs(candidate))
+                return state.Invalid(false, REJECT_INVALID, "bad-txns-inputs-missingorspent");
             if (!candidate.IsCoinBase() && !Consensus::CheckTxInputs(chainparams, candidate, state, scratch, pindex->nHeight))
                 return false;
             if (!dip::Check(candidate, scratch, pindex->nHeight, budget, false, false))
