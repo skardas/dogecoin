@@ -409,7 +409,7 @@ PSTBPlanInfo PreparePSTB(const std::vector<COutPoint>& inputs, CAmount amount, c
 {
     AssertLockHeld(cs_main);
     AssertLockHeld(pwalletMain->cs_wallet);
-    if (PSTBPhaseAt(chainActive.Height() + 1) == PSTBPhase::INACTIVE || PSTBHeight() <= 0)
+    if (PSTBPhaseAt(chainActive.Height()) == PSTBPhase::INACTIVE || PSTBHeight() <= 0)
         throw JSONRPCError(RPC_MISC_ERROR, "PSTB commitments are not protected yet on this chain");
     const int64_t hs = PSTBHeight();
     if (amount <= 0 || !MoneyRange(amount)) throw JSONRPCError(RPC_INVALID_PARAMETER, "Commitment must be positive");

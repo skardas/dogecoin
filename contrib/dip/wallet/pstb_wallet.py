@@ -17,6 +17,8 @@ node.start()
 try:
     mine_to(node, 116)
     expect_error(lambda: node.pstbprepare([], 1), "not protected yet")
+    mine_to(node, 117)
+    expect_error(lambda: node.pstbprepare([], 1), "not protected yet")
     mine_to(node, 118)
     a1, a2, a3, a4 = (node.getnewaddress() for _ in range(4))
     t = fund(node, {a1: Decimal("5"), a2: Decimal("7"), a3: Decimal("2"), a4: Decimal("3")})
