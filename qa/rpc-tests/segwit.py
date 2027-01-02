@@ -8,6 +8,8 @@
 # Test the SegWit changeover logic
 #
 
+from test_framework.dogecoin_profile import DogecoinProfile
+from test_framework.dogecoin_activation import VB_PERIOD
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import *
 from test_framework.mininode import sha256, CTransaction, CTxIn, COutPoint, CTxOut
@@ -15,6 +17,7 @@ from test_framework.ripemd160 import ripemd160
 from test_framework.address import script_to_p2sh, key_to_p2pkh
 from test_framework.script import CScript, OP_HASH160, OP_CHECKSIG, OP_0, hash160, OP_EQUAL, OP_DUP, OP_EQUALVERIFY, OP_1, OP_2, OP_CHECKMULTISIG, OP_TRUE
 from io import BytesIO
+from test_framework.blocktools import create_block, create_coinbase, add_witness_commitment
 from test_framework.mininode import ToHex, FromHex, COIN
 
 NODE_0 = 0
@@ -73,12 +76,14 @@ def getutxo(txid):
     utxo["txid"] = txid
     return utxo
 
-def find_unspent(node, min_value):
+def find_unspent(node, amount):
     for utxo in node.listunspent():
-        if utxo['amount'] >= min_value:
+        if utxo['amount'] == amount:
             return utxo
+    raise AssertionError("Missing exact funding output of %s DOGE" % amount)
 
-class SegWitTest(BitcoinTestFramework):
+
+class SegWitTest(DogecoinProfile, BitcoinTestFramework):
 
     def __init__(self):
         super().__init__()
@@ -87,9 +92,9 @@ class SegWitTest(BitcoinTestFramework):
 
     def setup_network(self):
         self.nodes = []
-        self.nodes.append(start_node(0, self.options.tmpdir, ["-logtimemicros", "-debug", "-walletprematurewitness", "-rpcserialversion=0"]))
-        self.nodes.append(start_node(1, self.options.tmpdir, ["-logtimemicros", "-debug", "-blockversion=4", "-promiscuousmempoolflags=517", "-prematurewitness", "-walletprematurewitness", "-rpcserialversion=1"]))
-        self.nodes.append(start_node(2, self.options.tmpdir, ["-logtimemicros", "-debug", "-blockversion=536870915", "-promiscuousmempoolflags=517", "-prematurewitness", "-walletprematurewitness"]))
+        self.nodes.append(start_node(0, self.options.tmpdir, ["-txindex", "-logtimemicros", "-debug", "-walletprematurewitness", "-rpcserialversion=0"]))
+        self.nodes.append(start_node(1, self.options.tmpdir, ["-txindex", "-logtimemicros", "-debug", "-blockversion=4", "-promiscuousmempoolflags=517", "-prematurewitness", "-walletprematurewitness", "-rpcserialversion=1"]))
+        self.nodes.append(start_node(2, self.options.tmpdir, ["-txindex", "-logtimemicros", "-debug", "-blockversion=7", "-promiscuousmempoolflags=517", "-prematurewitness", "-walletprematurewitness"]))
         connect_nodes(self.nodes[1], 0)
         connect_nodes(self.nodes[2], 1)
         connect_nodes(self.nodes[0], 2)
@@ -97,27 +102,27 @@ class SegWitTest(BitcoinTestFramework):
         self.sync_all()
 
     def success_mine(self, node, txid, sign, redeem_script=""):
-        send_to_witness(1, node, getutxo(txid), self.pubkey[0], False, Decimal("49.998"), sign, redeem_script)
+        send_to_witness(1, node, getutxo(txid), self.pubkey[0], False, Decimal("49.98"), sign, redeem_script)
         block = node.generate(1)
         assert_equal(len(node.getblock(block[0])["tx"]), 2)
         sync_blocks(self.nodes)
 
     def skip_mine(self, node, txid, sign, redeem_script=""):
-        send_to_witness(1, node, getutxo(txid), self.pubkey[0], False, Decimal("49.998"), sign, redeem_script)
+        send_to_witness(1, node, getutxo(txid), self.pubkey[0], False, Decimal("49.98"), sign, redeem_script)
         block = node.generate(1)
         assert_equal(len(node.getblock(block[0])["tx"]), 1)
         sync_blocks(self.nodes)
 
     def fail_accept(self, node, txid, sign, redeem_script=""):
         try:
-            send_to_witness(1, node, getutxo(txid), self.pubkey[0], False, Decimal("49.998"), sign, redeem_script)
+            send_to_witness(1, node, getutxo(txid), self.pubkey[0], False, Decimal("49.98"), sign, redeem_script)
         except JSONRPCException as exp:
             assert(exp.error["code"] == -26)
         else:
             raise AssertionError("Tx should not have been accepted")
 
     def fail_mine(self, node, txid, sign, redeem_script=""):
-        send_to_witness(1, node, getutxo(txid), self.pubkey[0], False, Decimal("49.998"), sign, redeem_script)
+        send_to_witness(1, node, getutxo(txid), self.pubkey[0], False, Decimal("49.98"), sign, redeem_script)
         try:
             node.generate(1)
         except JSONRPCException as exp:
@@ -127,7 +132,12 @@ class SegWitTest(BitcoinTestFramework):
         sync_blocks(self.nodes)
 
     def run_test(self):
-        self.nodes[0].generate(161) #block 161
+        # Fund exact 50 DOGE inputs instead of spending a whole subsidy
+        # into a single 49.99 DOGE output without change.
+        self.nodes[0].generate(160)
+        self.nodes[0].sendmany("", {self.nodes[0].getnewaddress(): 50 for _ in range(64)})
+        self.nodes[0].generate(1)
+        assert_equal(sum(u["amount"] == 50 for u in self.nodes[0].listunspent()), 64)
 
         print("Verify sigops are counted in GBT with pre-BIP141 rules before the fork")
         txid = self.nodes[0].sendtoaddress(self.nodes[0].getnewaddress(), 1)
@@ -164,18 +174,19 @@ class SegWitTest(BitcoinTestFramework):
         for i in range(5):
             for n in range(3):
                 for v in range(2):
-                    wit_ids[n][v].append(send_to_witness(v, self.nodes[0], find_unspent(self.nodes[0], 50), self.pubkey[n], False, Decimal("49.999")))
-                    p2sh_ids[n][v].append(send_to_witness(v, self.nodes[0], find_unspent(self.nodes[0], 50), self.pubkey[n], True, Decimal("49.999")))
+                    wit_ids[n][v].append(send_to_witness(v, self.nodes[0], find_unspent(self.nodes[0], 50), self.pubkey[n], False, Decimal("49.99")))
+                    p2sh_ids[n][v].append(send_to_witness(v, self.nodes[0], find_unspent(self.nodes[0], 50), self.pubkey[n], True, Decimal("49.99")))
 
         self.nodes[0].generate(1) #block 163
         sync_blocks(self.nodes)
 
         # Make sure all nodes recognize the transactions as theirs
-        assert_equal(self.nodes[0].getbalance(), balance_presetup - 60*50 + 20*Decimal("49.999") + 50)
-        assert_equal(self.nodes[1].getbalance(), 20*Decimal("49.999"))
-        assert_equal(self.nodes[2].getbalance(), 20*Decimal("49.999"))
+        assert_equal(self.nodes[0].getbalance(), balance_presetup - 60*50 + 20*Decimal("49.99") + 500000)
+        assert_equal(self.nodes[1].getbalance(), 20*Decimal("49.99"))
+        assert_equal(self.nodes[2].getbalance(), 20*Decimal("49.99"))
 
-        self.nodes[0].generate(260) #block 423
+        assert_equal(self.nodes[0].getblockcount(), 163)
+        self.nodes[0].generate(3 * VB_PERIOD - 9 - 163)
         sync_blocks(self.nodes)
 
         print("Verify default node can't accept any witness format txs before fork")
@@ -194,114 +205,127 @@ class SegWitTest(BitcoinTestFramework):
         self.fail_accept(self.nodes[0], p2sh_ids[NODE_0][WIT_V1][0], True)
 
         print("Verify witness txs are skipped for mining before the fork")
-        self.skip_mine(self.nodes[2], wit_ids[NODE_2][WIT_V0][0], True) #block 424
-        self.skip_mine(self.nodes[2], wit_ids[NODE_2][WIT_V1][0], True) #block 425
-        self.skip_mine(self.nodes[2], p2sh_ids[NODE_2][WIT_V0][0], True) #block 426
-        self.skip_mine(self.nodes[2], p2sh_ids[NODE_2][WIT_V1][0], True) #block 427
+        self.skip_mine(self.nodes[2], wit_ids[NODE_2][WIT_V0][0], True)
+        self.skip_mine(self.nodes[2], wit_ids[NODE_2][WIT_V1][0], True)
+        self.skip_mine(self.nodes[2], p2sh_ids[NODE_2][WIT_V0][0], True)
+        self.skip_mine(self.nodes[2], p2sh_ids[NODE_2][WIT_V1][0], True)
 
         # TODO: An old node would see these txs without witnesses and be able to mine them
 
         print("Verify unsigned bare witness txs in versionbits-setting blocks are valid before the fork")
-        self.success_mine(self.nodes[2], wit_ids[NODE_2][WIT_V0][1], False) #block 428
-        self.success_mine(self.nodes[2], wit_ids[NODE_2][WIT_V1][1], False) #block 429
+        self.success_mine(self.nodes[2], wit_ids[NODE_2][WIT_V0][1], False)
+        self.success_mine(self.nodes[2], wit_ids[NODE_2][WIT_V1][1], False)
 
         print("Verify unsigned p2sh witness txs without a redeem script are invalid")
         self.fail_accept(self.nodes[2], p2sh_ids[NODE_2][WIT_V0][1], False)
         self.fail_accept(self.nodes[2], p2sh_ids[NODE_2][WIT_V1][1], False)
 
         print("Verify unsigned p2sh witness txs with a redeem script in versionbits-settings blocks are valid before the fork")
-        self.success_mine(self.nodes[2], p2sh_ids[NODE_2][WIT_V0][1], False, addlength(witness_script(0, self.pubkey[2]))) #block 430
-        self.success_mine(self.nodes[2], p2sh_ids[NODE_2][WIT_V1][1], False, addlength(witness_script(1, self.pubkey[2]))) #block 431
+        self.success_mine(self.nodes[2], p2sh_ids[NODE_2][WIT_V0][1], False, addlength(witness_script(0, self.pubkey[2])))
+        self.success_mine(self.nodes[2], p2sh_ids[NODE_2][WIT_V1][1], False, addlength(witness_script(1, self.pubkey[2])))
 
-        print("Verify previous witness txs skipped for mining can now be mined")
-        assert_equal(len(self.nodes[2].getrawmempool()), 4)
-        block = self.nodes[2].generate(1) #block 432 (first block with new rules; 432 = 144 * 3)
+        print("Verify v0 witnesses cannot be mined at the P2MR boundary")
+        miner = self.nodes[2]
+        pending = set(miner.getrawmempool())
+        assert_equal(len(pending), 4)
+        assert_equal(miner.getblockcount(), self.hp - 1)
+        tip = miner.getbestblockhash()
+        if self.active:
+            assert_raises_jsonrpc(-1, 'Witness program has incorrect length', miner.generate, 1)
+            assert_equal(miner.getbestblockhash(), tip)
+        for txid in pending:
+            tx = FromHex(CTransaction(), miner.getrawtransaction(txid))
+            assert not tx.wit.is_null()
+            candidate = create_block(int(tip, 16), create_coinbase(self.hp),
+                                     miner.getblockheader(tip)['time'] + 1)
+            candidate.vtx.append(tx)
+            add_witness_commitment(candidate)
+            candidate.solve()
+            result = miner.submitblock(candidate.serialize(True).hex())
+            assert_equal(result, 'non-mandatory-script-verify-flag (Witness program has incorrect length)' if self.active else 'unexpected-witness')
+            assert_equal(miner.getbestblockhash(), tip)
+        if not self.active:
+            h = miner.generate(1)[0]
+            assert_equal(len(miner.getblock(h)['tx']), 1)
+            assert_equal(set(miner.getrawmempool()), pending)
+            sync_blocks(self.nodes)
+
+        # Reload without the permissive pre-activation mempool flags.
+        stop_nodes(self.nodes)
+        self.nodes = start_nodes(3, self.options.tmpdir, [
+            ['-txindex', '-walletprematurewitness', '-rpcserialversion=%d' % int(i != 0)] for i in range(3)])
+        connect_nodes(self.nodes[1], 0)
+        connect_nodes(self.nodes[2], 1)
+        connect_nodes(self.nodes[0], 2)
+        self.sync_all()
+        node = self.nodes[0]
+        assert_equal(node.getrawmempool(), [])
+        if self.active:
+            node.generate(1)
+        assert_equal(node.getblockcount(), self.hp)
+        for version in (WIT_V0, WIT_V1):
+            for ids in (wit_ids, p2sh_ids):
+                self.fail_accept(node, ids[0][version][0], True)
+                redeem = addlength(witness_script(version, self.pubkey[2])) if ids is p2sh_ids else ''
+                raw = create_witnessprogram(1, node, getutxo(ids[2][version][2]),
+                                            self.pubkey[0], False, Decimal("49.98"))
+                if redeem:
+                    raw = raw[:82] + addlength(redeem) + raw[84:]
+                block = create_block(int(node.getbestblockhash(), 16), create_coinbase(node.getblockcount()+1))
+                block.vtx.append(FromHex(CTransaction(), raw))
+                block.hashMerkleRoot = block.calc_merkle_root()
+                block.solve()
+                prev = node.getbestblockhash()
+                result = node.submitblock(block.serialize().hex())
+                assert_equal(result, 'non-mandatory-script-verify-flag (Witness program has incorrect length)' if self.active else None)
+                assert_equal(node.getbestblockhash(), prev if self.active else block.hash)
         sync_blocks(self.nodes)
-        assert_equal(len(self.nodes[2].getrawmempool()), 0)
-        segwit_tx_list = self.nodes[2].getblock(block[0])["tx"]
-        assert_equal(len(segwit_tx_list), 5)
 
-        print("Verify block and transaction serialization rpcs return differing serializations depending on rpc serialization flag")
-        assert(self.nodes[2].getblock(block[0], False) !=  self.nodes[0].getblock(block[0], False))
-        assert(self.nodes[1].getblock(block[0], False) ==  self.nodes[2].getblock(block[0], False))
-        for i in range(len(segwit_tx_list)):
-            tx = FromHex(CTransaction(), self.nodes[2].gettransaction(segwit_tx_list[i])["hex"])
-            assert(self.nodes[2].getrawtransaction(segwit_tx_list[i]) != self.nodes[0].getrawtransaction(segwit_tx_list[i]))
-            assert(self.nodes[1].getrawtransaction(segwit_tx_list[i], 0) == self.nodes[2].getrawtransaction(segwit_tx_list[i]))
-            assert(self.nodes[0].getrawtransaction(segwit_tx_list[i]) != self.nodes[2].gettransaction(segwit_tx_list[i])["hex"])
-            assert(self.nodes[1].getrawtransaction(segwit_tx_list[i]) == self.nodes[2].gettransaction(segwit_tx_list[i])["hex"])
-            assert(self.nodes[0].getrawtransaction(segwit_tx_list[i]) == bytes_to_hex_str(tx.serialize_without_witness()))
+        print("Check template limits and serialization against the actual witness profile")
+        txid = node.sendtoaddress(node.getnewaddress(), 1)
+        tmpl = node.getblocktemplate({'rules':['segwit']})
+        assert_equal(tmpl['sizelimit'], 4000000 if self.active else 1000000)
+        assert_equal(tmpl.get('weightlimit'), 4000000 if self.active else None)
+        assert_equal(tmpl['sigoplimit'], 80000 if self.active else 20000)
+        assert_equal(tmpl['transactions'][0]['txid'], txid)
+        assert_equal(tmpl['transactions'][0]['sigops'], 8 if self.active else 2)
+        node.generate(1)
+        # Only the parent can appear in a non-witness template when
+        # the middle transaction spends a P2MR output.
+        destination = node.getnewp2mraddress('B')['address'] if self.active else node.getnewaddress()
+        addresses = [destination, node.getnewaddress(), node.getnewaddress()]
+        chain = []
+        inputs = []
+        for index, address in enumerate(addresses):
+            raw = node.createrawtransaction(inputs, {address: 10 - index})
+            if not inputs:
+                raw = node.fundrawtransaction(raw)['hex']
+            signed = node.signrawtransaction(raw)
+            assert signed['complete'], signed
+            txid = node.sendrawtransaction(signed['hex'])
+            chain.append(txid)
+            vout, = [out['n'] for out in node.decoderawtransaction(signed['hex'])['vout']
+                     if out['value'] == 10 - index]
+            inputs = [{'txid': txid, 'vout': vout}]
+        assert_equal([t['txid'] for t in node.getblocktemplate()['transactions']],
+                     chain[:1] if self.active else chain)
+        assert_equal([t['txid'] for t in node.getblocktemplate({'rules':['segwit']})['transactions']], chain)
+        h = node.generate(1)[0]
+        sync_blocks(self.nodes)
+        assert_equal(node.getblock(h)['tx'][1:], chain)
+        full = self.nodes[2].getblock(h, False)
+        assert_equal(self.nodes[1].getblock(h, False), full)
+        assert_equal(node.getblock(h, False) != full, self.active)
+        for txid in node.getblock(h)['tx']:
+            raw = self.nodes[2].getrawtransaction(txid)
+            assert_equal(self.nodes[1].getrawtransaction(txid), raw)
+            tx = FromHex(CTransaction(), raw)
+            assert_equal(node.getrawtransaction(txid), tx.serialize_without_witness().hex())
+            assert_equal(not tx.wit.is_null(), self.active and txid not in (chain[0], chain[2]))
 
-        print("Verify witness txs without witness data are invalid after the fork")
-        self.fail_mine(self.nodes[2], wit_ids[NODE_2][WIT_V0][2], False)
-        self.fail_mine(self.nodes[2], wit_ids[NODE_2][WIT_V1][2], False)
-        self.fail_mine(self.nodes[2], p2sh_ids[NODE_2][WIT_V0][2], False, addlength(witness_script(0, self.pubkey[2])))
-        self.fail_mine(self.nodes[2], p2sh_ids[NODE_2][WIT_V1][2], False, addlength(witness_script(1, self.pubkey[2])))
-
-        print("Verify default node can now use witness txs")
-        self.success_mine(self.nodes[0], wit_ids[NODE_0][WIT_V0][0], True) #block 432
-        self.success_mine(self.nodes[0], wit_ids[NODE_0][WIT_V1][0], True) #block 433
-        self.success_mine(self.nodes[0], p2sh_ids[NODE_0][WIT_V0][0], True) #block 434
-        self.success_mine(self.nodes[0], p2sh_ids[NODE_0][WIT_V1][0], True) #block 435
-
-        print("Verify sigops are counted in GBT with BIP141 rules after the fork")
-        txid = self.nodes[0].sendtoaddress(self.nodes[0].getnewaddress(), 1)
-        tmpl = self.nodes[0].getblocktemplate({'rules':['segwit']})
-        assert(tmpl['sizelimit'] >= 3999577)  # actual maximum size is lower due to minimum mandatory non-witness data
-        assert(tmpl['weightlimit'] == 4000000)
-        assert(tmpl['sigoplimit'] == 80000)
-        assert(tmpl['transactions'][0]['txid'] == txid)
-        assert(tmpl['transactions'][0]['sigops'] == 8)
-
-        self.nodes[0].generate(1) # Mine a block to clear the gbt cache
-
-        print("Non-segwit miners are able to use GBT response after activation.")
-        # Create a 3-tx chain: tx1 (non-segwit input, paying to a segwit output) ->
-        #                      tx2 (segwit input, paying to a non-segwit output) ->
-        #                      tx3 (non-segwit input, paying to a non-segwit output).
-        # tx1 is allowed to appear in the block, but no others.
-        txid1 = send_to_witness(1, self.nodes[0], find_unspent(self.nodes[0], 50), self.pubkey[0], False, Decimal("49.996"))
-        hex_tx = self.nodes[0].gettransaction(txid)['hex']
-        tx = FromHex(CTransaction(), hex_tx)
-        assert(tx.wit.is_null()) # This should not be a segwit input
-        assert(txid1 in self.nodes[0].getrawmempool())
-
-        # Now create tx2, which will spend from txid1.
-        tx = CTransaction()
-        tx.vin.append(CTxIn(COutPoint(int(txid1, 16), 0), b''))
-        tx.vout.append(CTxOut(int(49.99*COIN), CScript([OP_TRUE])))
-        tx2_hex = self.nodes[0].signrawtransaction(ToHex(tx))['hex']
-        txid2 = self.nodes[0].sendrawtransaction(tx2_hex)
-        tx = FromHex(CTransaction(), tx2_hex)
-        assert(not tx.wit.is_null())
-
-        # Now create tx3, which will spend from txid2
-        tx = CTransaction()
-        tx.vin.append(CTxIn(COutPoint(int(txid2, 16), 0), b""))
-        tx.vout.append(CTxOut(int(49.95*COIN), CScript([OP_TRUE]))) # Huge fee
-        tx.calc_sha256()
-        txid3 = self.nodes[0].sendrawtransaction(ToHex(tx))
-        assert(tx.wit.is_null())
-        assert(txid3 in self.nodes[0].getrawmempool())
-
-        # Now try calling getblocktemplate() without segwit support.
-        template = self.nodes[0].getblocktemplate()
-
-        # Check that tx1 is the only transaction of the 3 in the template.
-        template_txids = [ t['txid'] for t in template['transactions'] ]
-        assert(txid2 not in template_txids and txid3 not in template_txids)
-        assert(txid1 in template_txids)
-
-        # Check that running with segwit support results in all 3 being included.
-        template = self.nodes[0].getblocktemplate({"rules": ["segwit"]})
-        template_txids = [ t['txid'] for t in template['transactions'] ]
-        assert(txid1 in template_txids)
-        assert(txid2 in template_txids)
-        assert(txid3 in template_txids)
-
-        # Mine a block to clear the gbt cache again.
-        self.nodes[0].generate(1)
-
+        node.sendmany("", {node.getnewaddress(): 50 for _ in range(32)})
+        node.generate(1)
+        sync_blocks(self.nodes)
         print("Verify behaviour of importaddress, addwitnessaddress and listunspent")
 
         # Some public keys to be used later
@@ -591,6 +615,7 @@ class SegWitTest(BitcoinTestFramework):
         self.nodes[0].importprivkey("cQGtcm34xiLjB1v7bkRa4V3aAc9tS2UTuBZ1UnZGeSeNy627fN66")
         self.nodes[0].importprivkey("cTW5mR5M45vHxXkeChZdtSPozrFwFgmEvTNnanCW6wrqwaCZ1X7K")
         self.create_and_mine_tx_from_txids(solvable_txid)
+        self.finish_profile(self.nodes[0])
 
     def mine_and_test_listunspent(self, script_list, ismine):
         utxo = find_unspent(self.nodes[0], 50)
@@ -651,9 +676,20 @@ class SegWitTest(BitcoinTestFramework):
                 tx.vin.append(CTxIn(COutPoint(int('0x'+i,0), j)))
         tx.vout.append(CTxOut(0, CScript()))
         tx.rehash()
-        signresults = self.nodes[0].signrawtransaction(bytes_to_hex_str(tx.serialize_without_witness()))['hex']
-        self.nodes[0].sendrawtransaction(signresults, True)
-        self.nodes[0].generate(1)
+        node = self.nodes[0]
+        signed = node.signrawtransaction(tx.serialize().hex())
+        assert signed['complete'], signed
+        spend = FromHex(CTransaction(), signed['hex'])
+        assert not spend.wit.is_null()
+        error = 'Witness program has incorrect length' if self.active else 'no-witness-yet'
+        assert_raises_jsonrpc(-26, error, node.sendrawtransaction, signed['hex'], True)
+        # Keep the wallet spendability check for all legacy inputs.
+        tx.vin = [vin for vin, witness in zip(tx.vin, spend.wit.vtxinwit) if witness.is_null()]
+        assert tx.vin
+        signed = node.signrawtransaction(tx.serialize().hex())
+        assert signed['complete']
+        txid = node.sendrawtransaction(signed['hex'], True)
+        assert txid in node.getblock(node.generate(1)[0])['tx']
         sync_blocks(self.nodes)
 
 

@@ -3,6 +3,8 @@
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+from test_framework.dogecoin_profile import DogecoinProfile
+from test_framework.dogecoin_activation import VB_PERIOD
 from test_framework.mininode import *
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import *
@@ -110,21 +112,24 @@ class TestNode(SingleNodeConnCB):
             return (block_hash in self.set_announced_blockhashes)
         return wait_until(received_hash, timeout=timeout)
 
-class CompactBlocksTest(BitcoinTestFramework):
+
+class CompactBlocksTest(DogecoinProfile, BitcoinTestFramework):
+    legacy_nodes = (0, 1)
+    check_delay = 350
     whitelist_local_peers = False  # connects mininode peers from 127.0.0.1
 
     def __init__(self):
         super().__init__()
         self.setup_clean_chain = True
         # Node0 = pre-segwit, node1 = segwit-aware
-        self.num_nodes = 2
+        self.num_nodes = 3
         self.utxos = []
 
     def setup_network(self):
         self.nodes = []
 
         # Start up node0 to be a version 1, pre-segwit node.
-        self.nodes = start_nodes(self.num_nodes, self.options.tmpdir, 
+        self.nodes = start_nodes(2, self.options.tmpdir,
                 [["-debug", "-logtimemicros=1", "-bip9params=segwit:0:0"], 
                  ["-debug", "-logtimemicros", "-txindex"]])
         connect_nodes(self.nodes[0], 1)
@@ -134,7 +139,6 @@ class CompactBlocksTest(BitcoinTestFramework):
         tip = node.getbestblockhash()
         mtp = node.getblockheader(tip)['mediantime']
         block = create_block(int(tip, 16), create_coinbase(height + 1), mtp + 1)
-        block.nVersion = 4
         if segwit:
             add_witness_commitment(block)
         block.solve()
@@ -279,7 +283,8 @@ class CompactBlocksTest(BitcoinTestFramework):
         # This index will be too high
         prefilled_txn = PrefilledTransaction(1, block.vtx[0])
         cmpct_block.prefilled_txn = [prefilled_txn]
-        self.test_node.send_and_ping(msg_cmpctblock(cmpct_block))
+        self.test_node.send_message(msg_cmpctblock(cmpct_block))
+        assert wait_until(lambda: self.test_node.connection.state == "closed", timeout=30)
         assert(int(self.nodes[0].getbestblockhash(), 16) == block.hashPrevBlock)
 
     # Compare the generated shortids to what we expect based on BIP 152, given
@@ -289,24 +294,19 @@ class CompactBlocksTest(BitcoinTestFramework):
         node.generate(101)
         num_transactions = 25
         address = node.getnewaddress()
-        if use_witness_address:
-            # Want at least one segwit spend, so move all funds to
-            # a witness address.
-            address = node.addwitnessaddress(address)
-            value_to_send = node.getbalance()
-            node.sendtoaddress(address, satoshi_round(value_to_send-Decimal(0.1)))
-            node.generate(1)
-
+        witness_hex = self.signed_p2mr(node) if use_witness_address else None
         segwit_tx_generated = False
         for i in range(num_transactions):
-            txid = node.sendtoaddress(address, 0.1)
+            if i == 0 and witness_hex:
+                txid = node.sendrawtransaction(witness_hex)
+            else:
+                txid = node.sendtoaddress(address, 0.1)
             hex_tx = node.gettransaction(txid)["hex"]
             tx = FromHex(CTransaction(), hex_tx)
             if not tx.wit.is_null():
                 segwit_tx_generated = True
 
-        if use_witness_address:
-            assert(segwit_tx_generated) # check that our test is not broken
+        assert_equal(segwit_tx_generated, use_witness_address)
 
         # Wait until we've seen the block announcement for the resulting tip
         tip = int(node.getbestblockhash(), 16)
@@ -460,7 +460,7 @@ class CompactBlocksTest(BitcoinTestFramework):
         for i in range(num_transactions):
             tx = CTransaction()
             tx.vin.append(CTxIn(COutPoint(utxo[0], utxo[1]), b''))
-            tx.vout.append(CTxOut(utxo[2] - 1000, CScript([OP_TRUE])))
+            tx.vout.append(CTxOut(utxo[2] - 1000000, CScript([OP_TRUE])))
             tx.rehash()
             utxo = [tx.sha256, 0, tx.vout[0].nValue]
             block.vtx.append(tx)
@@ -717,9 +717,9 @@ class CompactBlocksTest(BitcoinTestFramework):
         with mininode_lock:
             assert(test_node.last_blocktxn is None)
 
-    def activate_segwit(self, node):
-        node.generate(144*3)
-        assert_equal(get_bip9_status(node, "segwit")["status"], 'active')
+    def advance_to_boundary(self, node):
+        node.generate(self.hp - node.getblockcount())
+        assert_equal(get_bip9_status(node, "segwit")["status"], 'started')
 
     def test_end_to_end_block_relay(self, node, listeners):
         utxo = self.utxos.pop(0)
@@ -764,7 +764,7 @@ class CompactBlocksTest(BitcoinTestFramework):
         test_node.send_and_ping(msg)
 
         # Check that the tip didn't advance
-        assert(int(node.getbestblockhash(), 16) is not block.sha256)
+        assert_equal(int(node.getbestblockhash(), 16), block.hashPrevBlock)
         test_node.sync_with_ping()
 
     # Helper for enabling cb announcements
@@ -851,7 +851,7 @@ class CompactBlocksTest(BitcoinTestFramework):
         # We will need UTXOs to construct transactions in later tests.
         self.make_utxos()
 
-        print("Running tests, pre-segwit activation:")
+        print("Running tests, before the third period:")
 
         print("\tTesting SENDCMPCT p2p message... ")
         self.test_sendcmpct(self.nodes[0], self.test_node, 1)
@@ -914,33 +914,27 @@ class CompactBlocksTest(BitcoinTestFramework):
         self.test_compactblock_reconstruction_multiple_peers(self.nodes[1], self.segwit_node, self.old_node)
         sync_blocks(self.nodes)
 
-        # Advance to segwit activation
-        print ("\nAdvancing to segwit activation\n")
-        self.activate_segwit(self.nodes[1])
-        print ("Running tests, post-segwit activation...")
+        # Cross the third period boundary without BIP9 activation
+        print ("\nAdvancing to the third period boundary\n")
+        self.advance_to_boundary(self.nodes[1])
+        print ("Running tests, after the third period...")
 
         print("\tTesting compactblock construction...")
-        self.test_compactblock_construction(self.nodes[1], self.old_node, 1, True)
-        self.test_compactblock_construction(self.nodes[1], self.segwit_node, 2, True)
+        self.test_compactblock_construction(self.nodes[1], self.old_node, 1, False)
+        self.test_compactblock_construction(self.nodes[1], self.segwit_node, 2, False)
         sync_blocks(self.nodes)
 
         print("\tTesting compactblock requests (unupgraded node)... ")
-        self.test_compactblock_requests(self.nodes[0], self.test_node, 1, True)
+        self.test_compactblock_requests(self.nodes[0], self.test_node, 1, False)
 
         print("\tTesting getblocktxn requests (unupgraded node)...")
         self.test_getblocktxn_requests(self.nodes[0], self.test_node, 1)
 
-        # Need to manually sync node0 and node1, because post-segwit activation,
-        # node1 will not download blocks from node0.
-        print("\tSyncing nodes...")
-        assert(self.nodes[0].getbestblockhash() != self.nodes[1].getbestblockhash())
-        while (self.nodes[0].getblockcount() > self.nodes[1].getblockcount()):
-            block_hash = self.nodes[0].getblockhash(self.nodes[1].getblockcount()+1)
-            self.nodes[1].submitblock(self.nodes[0].getblock(block_hash, False))
+        sync_blocks(self.nodes)
         assert_equal(self.nodes[0].getbestblockhash(), self.nodes[1].getbestblockhash())
 
         print("\tTesting compactblock requests (segwit node)... ")
-        self.test_compactblock_requests(self.nodes[1], self.segwit_node, 2, True)
+        self.test_compactblock_requests(self.nodes[1], self.segwit_node, 2, False)
 
         print("\tTesting getblocktxn requests (segwit node)...")
         self.test_getblocktxn_requests(self.nodes[1], self.segwit_node, 2)
@@ -952,8 +946,6 @@ class CompactBlocksTest(BitcoinTestFramework):
 
         # Test that if we submitblock to node1, we'll get a compact block
         # announcement to all peers.
-        # (Post-segwit activation, blocks won't propagate from node0 to node1
-        # automatically, so don't bother testing a block announced to node0.)
         print("\tTesting end-to-end block relay...")
         self.request_cb_announcements(self.test_node, self.nodes[0], 1)
         self.request_cb_announcements(self.old_node, self.nodes[1], 1)
@@ -967,6 +959,47 @@ class CompactBlocksTest(BitcoinTestFramework):
 
         print("\tTesting invalid index in cmpctblock message...")
         self.test_invalid_cmpctblock_message()
+        self.test_profile_relay()
+
+    def test_profile_relay(self):
+        # A scheduled node deliberately ignores SENDCMPCT even before H_P.
+        # Keep the full v1/v2 suite above on its two unscheduled controls.
+        node = start_node(2, self.options.tmpdir, ['-debug'])
+        self.nodes.append(node)
+        peer = TestNode()
+        peer.add_connection(NodeConn('127.0.0.1', p2p_port(2), node, peer,
+                                     services=NODE_NETWORK | NODE_WITNESS))
+        peer.wait_for_verack()
+        node.generate(self.hp)
+        tip = int(node.getbestblockhash(), 16)
+        peer.request_headers_and_sync(locator=[tip])
+        msg = msg_sendcmpct()
+        msg.version = 2
+        msg.announce = True
+        peer.send_and_ping(msg)
+        peer.clear_block_announcement()
+        if self.active:
+            signed = self.signed_p2mr(node)
+            txid = node.sendrawtransaction(signed)
+            peer.clear_block_announcement()
+        h = node.generate(1)[0]
+        assert peer.wait_for_block_announcement(int(h, 16))
+        assert_equal(peer.last_cmpctblock is None, self.active)
+        if self.active:
+            assert txid in node.getblock(h)['tx']
+            peer.send_and_ping(msg_getdata([CInv(2 | MSG_WITNESS_FLAG, int(h, 16))]))
+            assert_equal(peer.last_block.block.serialize(True).hex(), node.getblock(h, False))
+            assert any(not tx.wit.is_null() for tx in peer.last_block.block.vtx[1:])
+        candidate = self.build_block_on_tip(node, segwit=self.active)
+        peer.last_getdata = None
+        peer.send_header_for_blocks([candidate])
+        assert wait_until(lambda: peer.last_getdata is not None, timeout=30)
+        inv, = peer.last_getdata.inv
+        assert_equal(inv.hash, candidate.sha256)
+        assert_equal(inv.type, (2 | MSG_WITNESS_FLAG) if self.active else 4)
+        peer.send_and_ping(msg_witness_block(candidate))
+        assert_equal(node.getbestblockhash(), candidate.hash)
+        self.finish_profile(node)
 
 
 if __name__ == '__main__':

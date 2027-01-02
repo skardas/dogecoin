@@ -3,6 +3,8 @@
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+from test_framework.dogecoin_profile import DogecoinProfile
+from test_framework.dogecoin_activation import VB_PERIOD
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import *
 from test_framework.mininode import CTransaction, NetworkThread
@@ -29,14 +31,15 @@ def trueDummy(tx):
 This test is meant to exercise NULLDUMMY softfork.
 Connect to a single node.
 Generate 2 blocks (save the coinbases for later).
-Generate 427 more blocks.
-[Policy/Consensus] Check that NULLDUMMY compliant transactions are accepted in the 430th block.
+Generate 2155 more blocks.
+[Policy/Consensus] Check that NULLDUMMY compliant transactions are accepted in the 2158th block.
 [Policy] Check that non-NULLDUMMY transactions are rejected before activation.
-[Consensus] Check that the new NULLDUMMY rules are not enforced on the 431st block.
-[Policy/Consensus] Check that the new NULLDUMMY rules are enforced on the 432nd block.
+[Consensus] Check that the new NULLDUMMY rules are not enforced on the 2159th block.
+[Policy/Consensus] Only P2MR enforces NULLDUMMY in block 2160.
 '''
 
-class NULLDUMMYTest(BitcoinTestFramework):
+
+class NULLDUMMYTest(DogecoinProfile, BitcoinTestFramework):
 
     def __init__(self):
         super().__init__()
@@ -59,13 +62,14 @@ class NULLDUMMYTest(BitcoinTestFramework):
         coinbase_txid = []
         for i in self.coinbase_blocks:
             coinbase_txid.append(self.nodes[0].getblock(i)['tx'][0])
-        self.nodes[0].generate(427) # Block 429
+        self.nodes[0].generate(3 * VB_PERIOD - 5)
         self.lastblockhash = self.nodes[0].getbestblockhash()
         self.tip = int("0x" + self.lastblockhash, 0)
-        self.lastblockheight = 429
-        self.lastblocktime = int(time.time()) + 429
+        self.lastblockheight = self.nodes[0].getblockcount()
+        assert_equal(self.lastblockheight, 3 * VB_PERIOD - 3)
+        self.lastblocktime = int(time.time()) + self.lastblockheight
 
-        print ("Test 1: NULLDUMMY compliant base transactions should be accepted to mempool and mined before activation [430]")
+        print ("Test 1: NULLDUMMY compliant base transactions should be accepted to mempool and mined before activation [2158]")
         test1txs = [self.create_transaction(self.nodes[0], coinbase_txid[0], self.ms_address, 49)]
         txid1 = self.tx_submit(self.nodes[0], test1txs[0])
         test1txs.append(self.create_transaction(self.nodes[0], txid1, self.ms_address, 48))
@@ -79,28 +83,37 @@ class NULLDUMMYTest(BitcoinTestFramework):
         trueDummy(test2tx)
         txid4 = self.tx_submit(self.nodes[0], test2tx, NULLDUMMY_ERROR)
 
-        print ("Test 3: Non-NULLDUMMY base transactions should be accepted in a block before activation [431]")
+        print ("Test 3: Non-NULLDUMMY base transactions should be accepted in a block before activation [2159]")
         self.block_submit(self.nodes[0], [test2tx], False, True)
 
-        print ("Test 4: Non-NULLDUMMY base multisig transaction is invalid after activation")
+        print ("Test 4: Non-NULLDUMMY is consensus-invalid only under P2MR")
         test4tx = self.create_transaction(self.nodes[0], txid4, self.address, 47)
         test6txs=[CTransaction(test4tx)]
         trueDummy(test4tx)
         self.tx_submit(self.nodes[0], test4tx, NULLDUMMY_ERROR)
-        self.block_submit(self.nodes[0], [test4tx])
+        self.block_submit(self.nodes[0], [test4tx], accept=not self.active)
+        if not self.active:
+            self.nodes[0].invalidateblock(self.lastblockhash)
+            self.lastblockhash = self.nodes[0].getbestblockhash()
+            self.tip = int(self.lastblockhash, 16)
+            self.lastblockheight -= 1
+            self.lastblocktime -= 1
 
-        print ("Test 5: Non-NULLDUMMY P2WSH multisig transaction invalid after activation")
+        print ("Test 5: P2WSH is disabled in both profiles")
         test5tx = self.create_transaction(self.nodes[0], txid3, self.wit_address, 48)
         test6txs.append(CTransaction(test5tx))
         test5tx.wit.vtxinwit[0].scriptWitness.stack[0] = b'\x01'
-        self.tx_submit(self.nodes[0], test5tx, NULLDUMMY_ERROR)
+        error = ('64: non-mandatory-script-verify-flag (Witness program has incorrect length)'
+                 if self.active else '64: no-witness-yet')
+        self.tx_submit(self.nodes[0], test5tx, error)
         self.block_submit(self.nodes[0], [test5tx], True)
 
-        print ("Test 6: NULLDUMMY compliant base/witness transactions should be accepted to mempool and in block after activation [432]")
-        for i in test6txs:
-            self.tx_submit(self.nodes[0], i)
-        self.block_submit(self.nodes[0], test6txs, True, True)
-
+        print("Test 6: clean dummy does not enable v0 witness")
+        self.tx_submit(self.nodes[0], test6txs[1], error)
+        self.block_submit(self.nodes[0], [test6txs[1]], True)
+        self.tx_submit(self.nodes[0], test6txs[0])
+        self.block_submit(self.nodes[0], [test6txs[0]], accept=True)
+        self.finish_profile(self.nodes[0])
 
     def create_transaction(self, node, txid, to_address, amount):
         inputs = [{ "txid" : txid, "vout" : 0}]
@@ -126,7 +139,6 @@ class NULLDUMMYTest(BitcoinTestFramework):
 
     def block_submit(self, node, txs, witness = False, accept = False):
         block = create_block(self.tip, create_coinbase(self.lastblockheight + 1), self.lastblocktime + 1)
-        block.nVersion = 4
         for tx in txs:
             tx.rehash()
             block.vtx.append(tx)
@@ -134,7 +146,14 @@ class NULLDUMMYTest(BitcoinTestFramework):
         witness and add_witness_commitment(block)
         block.rehash()
         block.solve()
-        node.submitblock(bytes_to_hex_str(block.serialize(True)))
+        result = node.submitblock(bytes_to_hex_str(block.serialize(True)))
+        if accept:
+            assert_equal(result, None)
+        elif witness:
+            assert_equal(result, 'non-mandatory-script-verify-flag (Witness program has incorrect length)'
+                         if self.active else 'unexpected-witness')
+        else:
+            assert_equal(result, NULLDUMMY_ERROR[4:])
         if (accept):
             assert_equal(node.getbestblockhash(), block.hash)
             self.tip = block.sha256

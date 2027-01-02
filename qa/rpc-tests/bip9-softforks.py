@@ -3,10 +3,12 @@
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+from test_framework.dogecoin_profile import DogecoinProfile
+from test_framework.dogecoin_activation import VB_PERIOD, block_version
 from test_framework.blockstore import BlockStore
 from test_framework.test_framework import ComparisonTestFramework
 from test_framework.util import *
-from test_framework.mininode import CTransaction, NetworkThread
+from test_framework.mininode import CTransaction, NetworkThread, NODE_NETWORK, NODE_WITNESS
 from test_framework.blocktools import create_coinbase, create_block
 from test_framework.comptool import TestInstance, TestManager
 from test_framework.script import CScript, OP_1NEGATE, OP_CHECKSEQUENCEVERIFY, OP_DROP
@@ -15,21 +17,15 @@ import time
 import itertools
 
 '''
-This test is meant to exercise BIP forks
-Connect to a single node.
-regtest lock-in with 108/144 block signalling
-activation after a further 144 blocks
-mine 2 block and save coinbases for later use
-mine 141 blocks to transition from DEFINED to STARTED
-mine 100 blocks signalling readiness and 44 not in order to fail to change state this period
-mine 108 blocks signalling readiness and 36 blocks not signalling readiness (STARTED->LOCKED_IN)
-mine a further 143 blocks (LOCKED_IN)
-test that enforcement has not triggered (which triggers ACTIVE)
-test that enforcement has triggered
+Dogecoin enforces chain ID 98. Setting low version bits in 500 or
+540 blocks per 720-block window cannot set the BIP9 top bits.
+CSV stays STARTED. P2MR independently enables BIP68 at height 2880.
+BIP112 and BIP113 retain their original deployment conditions.
 '''
 
 
-class BIP9SoftForksTest(ComparisonTestFramework):
+class BIP9SoftForksTest(DogecoinProfile, ComparisonTestFramework):
+    hp = 4 * VB_PERIOD
 
     def __init__(self):
         super().__init__()
@@ -42,7 +38,7 @@ class BIP9SoftForksTest(ComparisonTestFramework):
 
     def run_test(self):
         self.test = TestManager(self, self.options.tmpdir)
-        self.test.add_all_connections(self.nodes)
+        self.test.add_all_connections(self.nodes, NODE_NETWORK | NODE_WITNESS)
         NetworkThread().start() # Start up network handling in another thread
         self.test.run()
 
@@ -64,10 +60,12 @@ class BIP9SoftForksTest(ComparisonTestFramework):
         tx.deserialize(f)
         return tx
 
-    def generate_blocks(self, number, version, test_blocks = []):
+    def generate_blocks(self, number, version, test_blocks=None):
+        if test_blocks is None:
+            test_blocks = []
         for i in range(number):
             block = create_block(self.tip, create_coinbase(self.height), self.last_block_time + 1)
-            block.nVersion = version
+            block.nVersion = block_version(version)
             block.rehash()
             block.solve()
             test_blocks.append([block, True])
@@ -97,59 +95,59 @@ class BIP9SoftForksTest(ComparisonTestFramework):
         assert(bipName not in tmpl['rules'])
         assert(bipName not in tmpl['vbavailable'])
         assert_equal(tmpl['vbrequired'], 0)
-        assert_equal(tmpl['version'], 0x20000000)
+        assert_equal(tmpl['version'], block_version(4))
 
         # Test 1
         # Advance from DEFINED to STARTED
-        test_blocks = self.generate_blocks(141, 4)
+        test_blocks = self.generate_blocks(VB_PERIOD - self.height, 4)
         yield TestInstance(test_blocks, sync_every_block=False)
 
         assert_equal(self.get_bip9_status(bipName)['status'], 'started')
-        assert_equal(self.get_bip9_status(bipName)['since'], 144)
+        assert_equal(self.get_bip9_status(bipName)['since'], VB_PERIOD)
         tmpl = self.nodes[0].getblocktemplate({})
         assert(bipName not in tmpl['rules'])
         assert_equal(tmpl['vbavailable'][bipName], bitno)
         assert_equal(tmpl['vbrequired'], 0)
-        assert(tmpl['version'] & activated_version)
+        assert_equal(tmpl['version'], block_version(4))
 
         # Test 2
-        # Fail to achieve LOCKED_IN 100 out of 144 signal bit 1
+        # Fail without the BIP9 prefix 500 out of 720 signal bit 0
         # using a variety of bits to simulate multiple parallel softforks
-        test_blocks = self.generate_blocks(50, activated_version) # 0x20000001 (signalling ready)
-        test_blocks = self.generate_blocks(20, 4, test_blocks) # 0x00000004 (signalling not)
-        test_blocks = self.generate_blocks(50, activated_version, test_blocks) # 0x20000101 (signalling ready)
-        test_blocks = self.generate_blocks(24, 4, test_blocks) # 0x20010000 (signalling not)
+        test_blocks = self.generate_blocks(250, activated_version)
+        test_blocks = self.generate_blocks(100, 4, test_blocks)
+        test_blocks = self.generate_blocks(250, activated_version, test_blocks)
+        test_blocks = self.generate_blocks(120, 4, test_blocks)
         yield TestInstance(test_blocks, sync_every_block=False)
 
         assert_equal(self.get_bip9_status(bipName)['status'], 'started')
-        assert_equal(self.get_bip9_status(bipName)['since'], 144)
+        assert_equal(self.get_bip9_status(bipName)['since'], VB_PERIOD)
         tmpl = self.nodes[0].getblocktemplate({})
         assert(bipName not in tmpl['rules'])
         assert_equal(tmpl['vbavailable'][bipName], bitno)
         assert_equal(tmpl['vbrequired'], 0)
-        assert(tmpl['version'] & activated_version)
+        assert_equal(tmpl['version'], block_version(4))
 
         # Test 3
-        # 108 out of 144 signal bit 1 to achieve LOCKED_IN
+        # 540 out of 720 signal bit 0 without the BIP9 prefix
         # using a variety of bits to simulate multiple parallel softforks
-        test_blocks = self.generate_blocks(58, activated_version) # 0x20000001 (signalling ready)
-        test_blocks = self.generate_blocks(26, 4, test_blocks) # 0x00000004 (signalling not)
-        test_blocks = self.generate_blocks(50, activated_version, test_blocks) # 0x20000101 (signalling ready)
-        test_blocks = self.generate_blocks(10, 4, test_blocks) # 0x20010000 (signalling not)
+        test_blocks = self.generate_blocks(290, activated_version)
+        test_blocks = self.generate_blocks(130, 4, test_blocks)
+        test_blocks = self.generate_blocks(250, activated_version, test_blocks)
+        test_blocks = self.generate_blocks(50, 4, test_blocks)
         yield TestInstance(test_blocks, sync_every_block=False)
 
-        assert_equal(self.get_bip9_status(bipName)['status'], 'locked_in')
-        assert_equal(self.get_bip9_status(bipName)['since'], 432)
+        assert_equal(self.get_bip9_status(bipName)['status'], 'started')
+        assert_equal(self.get_bip9_status(bipName)['since'], VB_PERIOD)
         tmpl = self.nodes[0].getblocktemplate({})
         assert(bipName not in tmpl['rules'])
 
         # Test 4
-        # 143 more version 536870913 blocks (waiting period-1)
-        test_blocks = self.generate_blocks(143, 4)
+        # 719 more blocks with Dogecoin base version 4
+        test_blocks = self.generate_blocks(VB_PERIOD - 1, 4)
         yield TestInstance(test_blocks, sync_every_block=False)
 
-        assert_equal(self.get_bip9_status(bipName)['status'], 'locked_in')
-        assert_equal(self.get_bip9_status(bipName)['since'], 432)
+        assert_equal(self.get_bip9_status(bipName)['status'], 'started')
+        assert_equal(self.get_bip9_status(bipName)['since'], VB_PERIOD)
         tmpl = self.nodes[0].getblocktemplate({})
         assert(bipName not in tmpl['rules'])
 
@@ -163,7 +161,7 @@ class BIP9SoftForksTest(ComparisonTestFramework):
         invalidatePostSignature(spendtx)
         spendtx.rehash()
         block = create_block(self.tip, create_coinbase(self.height), self.last_block_time + 1)
-        block.nVersion = activated_version
+        block.nVersion = block_version(activated_version)
         block.vtx.append(spendtx)
         block.hashMerkleRoot = block.calc_merkle_root()
         block.rehash()
@@ -174,11 +172,11 @@ class BIP9SoftForksTest(ComparisonTestFramework):
         self.height += 1
         yield TestInstance([[block, True]])
 
-        assert_equal(self.get_bip9_status(bipName)['status'], 'active')
-        assert_equal(self.get_bip9_status(bipName)['since'], 576)
+        assert_equal(self.get_bip9_status(bipName)['status'], 'started')
+        assert_equal(self.get_bip9_status(bipName)['since'], VB_PERIOD)
         tmpl = self.nodes[0].getblocktemplate({})
-        assert(bipName in tmpl['rules'])
-        assert(bipName not in tmpl['vbavailable'])
+        assert(bipName not in tmpl['rules'])
+        assert_equal(tmpl['vbavailable'][bipName], bitno)
         assert_equal(tmpl['vbrequired'], 0)
         assert(not (tmpl['version'] & (1 << bitno)))
 
@@ -193,13 +191,19 @@ class BIP9SoftForksTest(ComparisonTestFramework):
         spendtx.rehash()
 
         block = create_block(self.tip, create_coinbase(self.height), self.last_block_time + 1)
-        block.nVersion = 5
+        block.nVersion = block_version(5)
         block.vtx.append(spendtx)
         block.hashMerkleRoot = block.calc_merkle_root()
         block.rehash()
         block.solve()
         self.last_block_time += 1
-        yield TestInstance([[block, False]])
+        reject = self.active and invalidate == self.sequence_lock_invalidate
+        yield TestInstance([[block, not reject]])
+        node = self.nodes[0]
+        assert_equal(node.getbestblockhash(), '%064x' % self.tip if reject else block.hash)
+        if reject:
+            node.generate(1)
+        self.finish_profile(node)
 
         # Restart all
         self.test.block_store.close()
@@ -209,15 +213,15 @@ class BIP9SoftForksTest(ComparisonTestFramework):
         self.setup_network()
         self.test.block_store = BlockStore(self.options.tmpdir)
         self.test.clear_all_connections()
-        self.test.add_all_connections(self.nodes)
+        self.test.add_all_connections(self.nodes, NODE_NETWORK | NODE_WITNESS)
         NetworkThread().start() # Start up network handling in another thread
 
 
     def get_tests(self):
         for test in itertools.chain(
-                self.test_BIP('csv', 0x20000001, self.sequence_lock_invalidate, self.donothing, 0),
-                self.test_BIP('csv', 0x20000001, self.mtp_invalidate, self.donothing, 0),
-                self.test_BIP('csv', 0x20000001, self.donothing, self.csv_invalidate, 0)
+                self.test_BIP('csv', 5, self.sequence_lock_invalidate, self.donothing, 0),
+                self.test_BIP('csv', 5, self.mtp_invalidate, self.donothing, 0),
+                self.test_BIP('csv', 5, self.donothing, self.csv_invalidate, 0)
         ):
             yield test
 
